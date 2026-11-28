@@ -1261,6 +1261,7 @@
     <Clear boss="Dr Terrible" route="realm-exit" portal="Realm Portal" provenance="authored" origin="data/reference/release-7.0/xml/dungeons/madLab.xml:35; 0639842e:src/world/xml/terminal.rs:570-578,695-722" reason="Authored Realm-return continuity; no implicit portal fallback." />
     <Visibility provenance="recovered" origin="data/reference/release-7.0/xml/dungeons.xml:Mad Lab" reason="Recovered world-service settings reserved for explicit world integration, not inert geometry parameters.">Path</Visibility>
     <Difficulty provenance="recovered" origin="data/reference/release-7.0/xml/dungeons.xml:Mad Lab" reason="Recovered world-service settings reserved for explicit world integration, not inert geometry parameters.">5</Difficulty>
+    <AllowTeleport provenance="authored" origin="https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/World.cs#L35" reason="Recovered dungeons.xml is silent; the pinned comparator lets every dungeon teleport by default (live #1567).">true</AllowTeleport>
   </World>
   <World id="davy-jones-locker" map="davy-jones-locker" clearKey="davy_lockers">
     <Instance entrance="Davy Jones's Locker Portal" name="Davy Jones's Locker" provenance="authored" origin="0639842e:src/dungeon.rs:61-90" reason="Preserve the existing selected portal binding and instance name." />
@@ -1268,6 +1269,7 @@
     <Visibility provenance="recovered" origin="data/reference/release-7.0/xml/dungeons.xml:Davy Jones's Locker" reason="Recovered world-service settings reserved for explicit world integration, not inert geometry parameters.">Path</Visibility>
     <Difficulty provenance="recovered" origin="data/reference/release-7.0/xml/dungeons.xml:Davy Jones's Locker" reason="Recovered world-service settings reserved for explicit world integration, not inert geometry parameters.">4</Difficulty>
     <HelloNotification provenance="recovered" origin="data/reference/release-7.0/xml/dungeons.xml:Davy Jones's Locker" reason="Recovered world-service settings reserved for explicit world integration, not inert geometry parameters.">showKeyUI</HelloNotification>
+    <AllowTeleport provenance="authored" origin="https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/World.cs#L35" reason="Recovered dungeons.xml is silent; the pinned comparator lets every dungeon teleport by default (live #1567).">true</AllowTeleport>
   </World>
   <World id="manor-of-the-immortals" map="manor-of-the-immortals" clearKey="manors" exitKey="manor_of_the_immortals">
     <AllowTeleport provenance="authored" origin="cd755e49:src/world/cooperative.rs:106-126" reason="Preserve the existing ordinary player teleport permission.">true</AllowTeleport>
@@ -1281,6 +1283,7 @@
     <Instance entrance="Forbidden Jungle Portal" name="Forbidden Jungle" provenance="authored" origin="0639842e:src/dungeon.rs:61-90" reason="Preserve the existing selected portal binding and instance name." />
     <Clear boss="Mixcoatl the Masked God" route="realm-exit" portal="Realm Portal" provenance="authored" origin="data/reference/release-7.0/xml/dungeons/forbiddenJungle.xml:157; 0639842e:src/world/xml/terminal.rs:570-578,695-722" reason="Authored Realm-return continuity; no implicit portal fallback." />
     <Difficulty provenance="recovered" origin="data/reference/release-7.0/xml/dungeons.xml:Forbidden Jungle" reason="Recovered world-service settings reserved for explicit world integration, not inert geometry parameters.">2</Difficulty>
+    <AllowTeleport provenance="authored" origin="https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/World.cs#L35" reason="Recovered dungeons.xml is silent; the pinned comparator lets every dungeon teleport by default (live #1567).">true</AllowTeleport>
   </World>
   <World id="ocean-trench" map="ocean-trench" clearKey="trenches" exitKey="ocean_trench">
     <AllowTeleport provenance="authored" origin="cd755e49:src/world/cooperative.rs:106-126" reason="Preserve the existing ordinary player teleport permission.">true</AllowTeleport>
