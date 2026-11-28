@@ -1,6 +1,109 @@
 use super::*;
 use rand::SeedableRng;
 
+#[test]
+fn realm_clear_exits_stay_visible_and_usable_until_instance_retirement() {
+    use crate::content::game::ClearRoute;
+
+    let content = Arc::new(crate::world::test_content());
+    let mut d = Directory::fixture(content.clone(), 2, 1, Some(1), 1).unwrap();
+    for spec in &content.game.as_ref().unwrap().worlds {
+        let Some(clear) = &spec.clear else { continue };
+        let ClearRoute::RealmExit(kind) = clear.route else {
+            continue;
+        };
+        let template = &spec.id;
+        let seed = if template == "mad-lab" {
+            12756984986915669354 // Issue #1570's generated layout
+        } else {
+            12351
+        };
+        d.prepared_seed = Some(seed ^ d.next_world as u64);
+        let world = d
+            .instance(template, None, Some(DungeonReturn::Realm(-3)))
+            .unwrap();
+        let w = d.worlds.get_mut(&world).unwrap();
+        let boss = w.entities.values().find(|e| e.kind == clear.boss).unwrap();
+        let (boss, corpse, hp) = (boss.id, boss.pos, boss.hp);
+        let (packets, mut inbox) = mpsc::channel(256);
+        let (lost, _observed) = tokio::sync::watch::channel(None);
+        let mut ch = Character::fresh(content.get(crate::content::WIZARD).unwrap()).unwrap();
+        ch.account = world;
+        ch.id = world;
+        ch.name = "Clear Tester".into();
+        let player = w.enter(ch, Some(Output { packets, lost })).unwrap();
+        let entrance = w.players[&player].pos;
+        if template == "mad-lab" {
+            assert_eq!((entrance.x, entrance.y), (164.5, 253.5));
+            assert!(
+                w.entities
+                    .values()
+                    .any(|e| e.kind == crate::dungeon::lab::EMERGENCY)
+            );
+        }
+        w.players.get_mut(&player).unwrap().pos = corpse;
+        w.updates(player, false).unwrap();
+        while inbox.try_recv().is_ok() {}
+
+        if template == "mad-lab" {
+            assert_eq!(
+                w.damage_enemy(player, boss, hp, true, &[], None).unwrap(),
+                hp
+            );
+        } else {
+            // The other encounters' combat gates are independent of clear publication.
+            w.defeat_entity(boss).unwrap();
+        }
+        assert!(!w.cleared && !w.entities.values().any(|e| e.kind == kind));
+        super::drain_events(w).unwrap();
+        assert!(w.cleared && !w.entities.contains_key(&boss), "{template}");
+        let exits: Vec<_> = w.entities.values().filter(|e| e.kind == kind).collect();
+        assert_eq!(exits.len(), 1, "{template}");
+        let exit = exits[0];
+        let (id, pos) = (exit.id, exit.pos);
+        assert_eq!((kind, exit.name.as_str()), (0x704, "Realm Portal"));
+        assert!(
+            exit.published && w.walkable(pos) && corpse.distance(pos) <= 2.001,
+            "{template}"
+        );
+        let mut object = Writer::new();
+        object.i16(kind as i16).i32(id).f32(pos.x).f32(pos.y);
+        let assert_update = |inbox: &mut mpsc::Receiver<Packet>| {
+            assert!(
+                std::iter::from_fn(|| inbox.try_recv().ok()).any(|p| p.id == wire::UPDATE
+                    && p.body
+                        .windows(object.0.len())
+                        .any(|bytes| bytes == object.0)),
+                "{template}: {id} missing from UPDATE"
+            );
+        };
+        w.updates(player, false).unwrap();
+        assert_update(&mut inbox);
+        w.players.get_mut(&player).unwrap().pos = pos;
+        assert_eq!(d.destination(player, Some(id)).unwrap().2, -3);
+
+        let w = d.worlds.get_mut(&world).unwrap();
+        w.players.get_mut(&player).unwrap().pos = entrance;
+        w.updates(player, false).unwrap();
+        assert!(!w.players[&player].known.contains(&id), "{template}");
+        w.now += 5 * 60_000;
+        w.xml_step().unwrap();
+        assert!(
+            w.entities.contains_key(&id),
+            "{template}: exit at {},{} expired before return (boss at {},{})",
+            pos.x,
+            pos.y,
+            corpse.x,
+            corpse.y
+        );
+        assert_eq!(w.xml_portal_expiry(id), None, "{template}");
+        w.players.get_mut(&player).unwrap().pos = pos;
+        w.updates(player, false).unwrap();
+        assert_update(&mut inbox);
+        assert_eq!(d.destination(player, Some(id)).unwrap().2, -3);
+    }
+}
+
 #[tokio::test]
 async fn xml_hard_scripted_birth_preflight_replays_without_reroll() {
     use crate::store::Store;

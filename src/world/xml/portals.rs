@@ -1,5 +1,5 @@
 use super::*;
-use crate::content::game::{PortalDestination, PortalRule};
+use crate::content::game::{ClearRoute, PortalDestination, PortalRule};
 
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub(super) struct Intent {
@@ -29,10 +29,15 @@ impl World {
             self.xml.template,
             route.destination
         );
+        // The dungeon clear exit must remain available after players finish looting or side encounters.
+        let clear_exit = self
+            .xml_world_template()
+            .and_then(|world| world.clear.as_ref())
+            .is_some_and(|clear| clear.route == ClearRoute::RealmExit(kind));
         Ok(Intent {
             destination: route.destination.clone(),
             earned_exit: route.earned_exit,
-            native_lifetime: (d.native_service == Some(NativeService::Portal))
+            native_lifetime: (d.native_service == Some(NativeService::Portal) && !clear_exit)
                 .then_some(DUNGEON_PORTAL_TICKS * 50),
         })
     }
