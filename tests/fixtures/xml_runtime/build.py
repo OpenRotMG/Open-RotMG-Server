@@ -271,15 +271,12 @@ def overlay(name, rows, legend, reason):
 for name, ground, decoration in [
     ('encounter_maps/sphinx_map.jm','Light Sand','Sphinx Artifact 1'),
     ('encounter_maps/skull_shrine_map.jm','Dark Cobblestone','Rock Grey'),
-    ('encounter_maps/pentaract_map.jm','Grass','Pentaract Tower Corpse'),
     ('ghost_ship/encounter/beachbum.jm','Light Sand','Palm Tree'),
     ('ghost_ship/encounter/wp_full_lake2.jm','Dark Water','Beach Spectre Spawner'),
     ('ghost_ship/encounter/storm_clouds.jm','Dark Water','Tempest Cloud'),
     ('ghost_ship/encounter/davyisland.jm','Light Sand',"Davy Jones's Locker Portal"),
     ('jungle/totem_floor.jm','Undergrowth','Jungle Ground Flowers'),
     ('courtyard_maps/map1.jm','Lab Floor','Lab Equipment Wall')]:
-    # Existing event ownership supplies its own boss/towers; decoration only.
-    if name=='encounter_maps/pentaract_map.jm': decoration=None
     if name=='jungle/totem_floor.jm': decoration=None
     t=arena(name,ground,None,None,8,motif=(ground,decoration))
     if name=='encounter_maps/skull_shrine_map.jm':

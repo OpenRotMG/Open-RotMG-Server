@@ -249,7 +249,9 @@ executor_fields! {
     HealZap: [Range, Healing] {Cooldown = "1", Range = "5", Healing = "25"};
     KeepDistance: [AcquireRange, Distance, Speed] {AcquireRange = "15", Distance = "10", Speed = "1"};
     MaintainProtectors: [NumChildren, Distance, Cooldown] {Cooldown = "30", Distance = "0"};
-    MakeMinions: [MaxChildren, StartWithMinions] {StartWithMinions = "true", Cooldown = "30"};
+    MakeMinions: [MaxChildren, MinOffset, MaxOffset, StartWithMinions] {
+        StartWithMinions = "true", Cooldown = "30", MinOffset = "0", MaxOffset = "0"
+    };
     Metamorphose: [Time, DropLoot, GiveXP] {DropLoot = "false", GiveXP = "false"};
     MetamorphoseAtDeath: [PosJitter] {PosJitter = "0.1"};
     Move: [Speed, Angle, Distance] {Speed = "1", Distance = "3", Angle = "0", Cooldown = "10"};
@@ -952,6 +954,7 @@ impl Builder<'_, '_> {
         }
         for (min, max) in [
             (F::MinSize, F::MaxSize),
+            (F::MinOffset, F::MaxOffset),
             (F::Min, F::Max),
             (F::MinDamage, F::MaxDamage),
         ] {

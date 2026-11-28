@@ -488,6 +488,15 @@
     ]
   },
   {
+    "object": "0d5e",
+    "name": "Pentaract Tower",
+    "origin": "data/reference/release-7.0/xml/encounters.xml:904",
+    "changes": [
+      "omit PlaceMap with missing original arena asset; the Realm already paints five Scorch Blend pads (moistosaurus/realm-src@1855c017:wServer/realm/setpieces/Pentaract.cs)",
+      "author a one-tile radial Eye birth offset from Kithio offset births (Zolmex/kithio-as3-source@d15f321ed:Server Source/wServer/logic/db/BehaviorDb.Pentaract.cs and logic/SpawnMinionImmediate.cs)"
+    ]
+  },
+  {
     "object": "0d61",
     "name": "Hermit God",
     "origin": "data/reference/release-7.0/xml/encounters.xml:1026",

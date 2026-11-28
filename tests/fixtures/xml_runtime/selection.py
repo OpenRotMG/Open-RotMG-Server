@@ -129,6 +129,17 @@ def actors(ids):
                     changes.append('authored malformed Shoot cooldownJitter2 -> true under DOCX9/DECA boolean contract; original numeric jitter intent unresolved')
         if k == 0x954:
             changes.append('recovered Bandit Enemy is selected Bandit at the same numeric identity')
+        if k == 0xd5e:
+            stamp = next(n for n in body if n.tag == 'Behavior' and n.text.strip() == 'PlaceMap')
+            assert stamp.attrib['map'] == 'encounter_maps/pentaract_map.jm'
+            body.remove(stamp)
+            spawn = next(n for n in body if n.tag == 'Behavior' and n.text.strip() == 'MakeMinions')
+            spawn.set('minOffset', '1')
+            spawn.set('maxOffset', '1')
+            changes.extend([
+                'omit PlaceMap with missing original arena asset; the Realm already paints five Scorch Blend pads (moistosaurus/realm-src@1855c017:wServer/realm/setpieces/Pentaract.cs)',
+                'author a one-tile radial Eye birth offset from Kithio offset births (Zolmex/kithio-as3-source@d15f321ed:Server Source/wServer/logic/db/BehaviorDb.Pentaract.cs and logic/SpawnMinionImmediate.cs)',
+            ])
         if k==0xd61:
             no_pools=next(n for n in body if n.tag=='State' and n.attrib.get('id')=='NoPools')
             wait=no_pools[0]

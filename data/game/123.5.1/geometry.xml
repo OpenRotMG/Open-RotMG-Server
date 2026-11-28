@@ -8472,30 +8472,6 @@
     </Pattern>
     <Anchor x="8" y="8" />
   </Template>
-  <Template id="encounter_maps/pentaract_map.jm" width="17" height="17" rotation="fixed" rooms="1" provenance="authored" origin="authored absent encounter_maps/pentaract_map.jm; selected-client definitions; data/README.md candidate geometry qualifications" reason="Independently authored bounded circular arena with explicit selected ground/actor/cover. Original map bytes absent; radius and placement are authored, not authenticated historical values.">
-    <CharMap char="." ground="Grass" />
-    <CharMap char="m" ground="Grass" />
-    <Pattern>
-      <Row value="        .        " />
-      <Row value="     .......     " />
-      <Row value="   ...........   " />
-      <Row value="  .............  " />
-      <Row value="  ......m......  " />
-      <Row value=" ............... " />
-      <Row value=" ............... " />
-      <Row value=" ............... " />
-      <Row value="....m.......m...." />
-      <Row value=" ............... " />
-      <Row value=" ............... " />
-      <Row value=" ............... " />
-      <Row value="  ......m......  " />
-      <Row value="  .............  " />
-      <Row value="   ...........   " />
-      <Row value="     .......     " />
-      <Row value="        .        " />
-    </Pattern>
-    <Anchor x="8" y="8" />
-  </Template>
   <Template id="ghost_ship/encounter/beachbum.jm" width="17" height="17" rotation="fixed" rooms="1" provenance="authored" origin="authored absent ghost_ship/encounter/beachbum.jm; selected-client definitions; data/README.md candidate geometry qualifications" reason="Independently authored bounded circular arena with explicit selected ground/actor/cover. Original map bytes absent; radius and placement are authored, not authenticated historical values.">
     <CharMap char="." ground="Light Sand" />
     <CharMap char="m" ground="Light Sand" object="Palm Tree" />

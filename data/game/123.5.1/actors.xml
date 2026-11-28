@@ -8293,9 +8293,8 @@
     <Behavior bucket="movement">Swirl</Behavior>
     <Behavior projectileId="0" range="10" arcDegrees="30" cooldown=".2">Shoot</Behavior>
   </Object>
-  <Object type="0x0d5e" id="Pentaract Tower" disposition="active" provenance="recovered" origin="data/reference/release-7.0/xml/encounters.xml:904" reason="Recovered server rules only; selected client owns properties.">
-    <Behavior map="encounter_maps/pentaract_map.jm">PlaceMap</Behavior>
-    <Behavior childIds="Pentaract Eye" cooldown="5" maxChildren="5">MakeMinions</Behavior>
+  <Object type="0x0d5e" id="Pentaract Tower" disposition="active" provenance="corrected" origin="data/reference/release-7.0/xml/encounters.xml:904" reason="Recovered server rules only; selected client owns properties. Corrections: omit PlaceMap with missing original arena asset; the Realm already paints five Scorch Blend pads (moistosaurus/realm-src@1855c017:wServer/realm/setpieces/Pentaract.cs); author a one-tile radial Eye birth offset from Kithio offset births (Zolmex/kithio-as3-source@d15f321ed:Server Source/wServer/logic/db/BehaviorDb.Pentaract.cs and logic/SpawnMinionImmediate.cs).">
+    <Behavior childIds="Pentaract Eye" cooldown="5" maxChildren="5" minOffset="1" maxOffset="1">MakeMinions</Behavior>
     <Behavior range="8" cooldown="5" damage="100" radius="4">GrenadeToss</Behavior>
     <XpMult>0.1</XpMult>
   </Object>

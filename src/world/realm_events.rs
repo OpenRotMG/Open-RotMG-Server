@@ -347,14 +347,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn realm_place_map_encounters_are_reachable_on_foot() -> Result<()> {
-        use crate::content::game::BehaviorKind;
-        use std::collections::VecDeque;
-
-        let content = Arc::new(crate::world::test_content());
-        let game = content.game.as_ref().unwrap();
-        let map = Arc::new(Map {
+    fn inland_realm_test_map() -> Arc<Map> {
+        Arc::new(Map {
             elevation: Some(vec![200; 192 * 192].into()),
             width: 192,
             height: 192,
@@ -369,7 +363,100 @@ mod tests {
                 192 * 192
             ],
             spawns: vec![(8.5, 8.5)],
-        });
+        })
+    }
+
+    #[test]
+    fn pentaract_admission_preserves_scorch_pads_and_spreads_eyes() -> Result<()> {
+        let content = Arc::new(crate::world::test_content());
+        let map = inland_realm_test_map();
+        let mut world = World::in_domain(content.clone(), map.clone(), WorldDomain::Realm)?;
+        world.allocate_site(content.game.as_ref().unwrap().named_site(0xd5f).unwrap())?;
+        world.reserve_realm_events()?;
+        let grounds = |map: &Map| map.cells.iter().map(|cell| cell.ground).collect::<Vec<_>>();
+        let mut expected = grounds(&map);
+        assert_eq!(
+            grounds(&world.map),
+            expected,
+            "arena painted before admission"
+        );
+        let pads = &world.event_reserves[0].site.cells;
+        assert_eq!(pads.len(), 5 * 37);
+        for (index, cell) in pads {
+            assert_eq!(cell.ground, 0xf2);
+            expected[*index] = cell.ground;
+        }
+        world.event_waiting = Some(1);
+        world.event_choice = Some(0xd5f);
+        let EventAdmission::Spawned(root) = world.earn_realm_event(1)? else {
+            bail!("reserved Pentaract did not summon");
+        };
+        let center = world.entities[&root].pos;
+        let mut character = Character::fresh(content.get(crate::content::WIZARD)?)?;
+        character.id = 1;
+        character.account = 1;
+        let player = world.enter(character, None)?;
+        world.players.get_mut(&player).unwrap().pos = center;
+        for _ in 0..10 {
+            world.now += 50;
+            world.xml_step()?;
+        }
+
+        let towers: Vec<_> = world
+            .child_entities(root)
+            .filter(|e| e.kind == 0xd5e)
+            .collect();
+        let ground = |x, y| world.map.cell(x, y).unwrap().ground;
+        println!("Pentaract controller at {center:?}; arena (# = Scorch Blend):");
+        for y in -23..=23 {
+            let row: String = (-23..=23)
+                .map(|x| match ground(center.x + x as f32, center.y + y as f32) {
+                    0xf2 => '#',
+                    0x18 => ' ',
+                    _ => '.',
+                })
+                .collect();
+            println!("{row}");
+        }
+        assert_eq!(towers.len(), 5);
+        for (slot, tower) in towers.iter().enumerate() {
+            let eyes: Vec<_> = world
+                .child_entities(tower.id)
+                .filter(|eye| eye.kind == 0xd5d)
+                .map(|eye| eye.home)
+                .collect();
+            println!("tower {:?}; Eye birth positions {eyes:?}", tower.pos);
+            assert!((tower.pos.distance(center) - 15.).abs() < 0.001);
+            assert!(
+                towers[..slot]
+                    .iter()
+                    .all(|other| tower.pos.distance(other.pos) > 1.)
+            );
+            assert_eq!(ground(tower.pos.x, tower.pos.y), 0xf2);
+            assert_eq!(eyes.len(), 5);
+            for (i, eye) in eyes.iter().enumerate() {
+                assert!(
+                    (eye.distance(tower.pos) - 1.).abs() < 0.001,
+                    "Eye spawned on its tower instead of one tile away: {eye:?}"
+                );
+                assert!(eyes[..i].iter().all(|other| eye.distance(*other) > 0.));
+            }
+        }
+        assert!(
+            grounds(&world.map) == expected,
+            "tower updates changed the event's Scorch Blend setpiece"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn realm_place_map_encounters_are_reachable_on_foot() -> Result<()> {
+        use crate::content::game::BehaviorKind;
+        use std::collections::VecDeque;
+
+        let content = Arc::new(crate::world::test_content());
+        let game = content.game.as_ref().unwrap();
+        let map = inland_realm_test_map();
         for rule in game.realm.as_ref().unwrap().sites.iter().filter(|rule| {
             rule.role == SiteRole::Event
                 || game.definitions[&rule.kind]

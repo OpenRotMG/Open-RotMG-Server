@@ -122,6 +122,9 @@ impl World {
             .checked_add(1500)
             .context("ObjectToss deadline overflow")?;
         let mut draw = rng.clone();
+        let offsets = (b.kind == K::MakeMinions)
+            .then(|| (n(b, F::MinOffset), n(b, F::MaxOffset)))
+            .filter(|(_, max)| *max > 0.);
         let mut births = vec![];
         for i in 0..count {
             let kind = kinds[draw.gen_range(0..kinds.len())];
@@ -158,6 +161,9 @@ impl World {
                     angle + (i as f64 - (count - 1) as f64 / 2.) * n(b, F::Angle),
                     0.1,
                 )
+            } else if let Some((min, max)) = offsets {
+                let distance = draw.gen_range(min..=max);
+                point(pos, draw.gen_range(0.0..std::f64::consts::TAU), distance)
             } else {
                 pos
             };
