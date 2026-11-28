@@ -1324,26 +1324,6 @@ fn portal_rule(e: &Element) -> Result<PortalRule> {
         evidence: realm::authored(e)?,
     })
 }
-fn coil_placement(e: &Element) -> Result<CoilPlacement> {
-    e.qualified_attributes(&["rooms", "perRoom", "order"])?;
-    let rooms = integer(e.required("rooms")?)? as usize;
-    let per_room = integer(e.required("perRoom")?)? as usize;
-    ensure!(
-        rooms > 0 && per_room > 0,
-        "CoilPlacement requires positive rooms and perRoom"
-    );
-    let boss_first = match e.required("order")? {
-        "boss-first" => true,
-        "entrance-first" => false,
-        other => bail!("unknown CoilPlacement order {other}"),
-    };
-    Ok(CoilPlacement {
-        rooms,
-        per_room,
-        boss_first,
-        evidence: realm::authored(e)?,
-    })
-}
 fn validate_portal_contexts(game: &GameData) -> Result<()> {
     let portal = |kind| game.properties[&kind].is_portal();
     let keys: Vec<_> = game
@@ -1598,13 +1578,6 @@ fn validate_world_routes(game: &GameData) -> Result<()> {
                 "{context}: instance requires explicit Clear intent"
             );
         }
-        let lab = matches!(&game.maps[world.map as usize].geometry,
-            geometry::Geometry::Generator(generator) if generator.kind == geometry::GeneratorKind::Lab);
-        ensure!(
-            lab == world.coils.is_some(),
-            "World {}: Lab generator requires exactly one CoilPlacement; other worlds cannot declare it",
-            world.id
-        );
         if let Some(clear) = &world.clear {
             let context = format!("World {} Clear: {}", world.id, clear.evidence.origin);
             let boss = game.admission(clear.boss, AdmissionRole::Scripted, &context)?;
@@ -2140,7 +2113,6 @@ pub(super) fn compile_at(
                     let mut services = WorldServices::default();
                     let mut instance = None;
                     let mut clear = None;
-                    let mut coils = None;
                     let mut corner_placement = None;
                     let mut required_actors = Vec::new();
                     let mut unlock = None;
@@ -2178,10 +2150,6 @@ pub(super) fn compile_at(
                                 Ok(())
                             })()
                             .with_context(|| c.context())?,
-                            "CoilPlacement" => {
-                                ensure!(coils.is_none(), "{} duplicate CoilPlacement", c.context());
-                                coils = Some(coil_placement(c).with_context(|| c.context())?);
-                            }
                             "Clear" => {
                                 ensure!(clear.is_none(), "{} duplicate Clear", c.context());
                                 clear = Some(clear_rule(c, &link).with_context(|| c.context())?);
@@ -2306,7 +2274,6 @@ pub(super) fn compile_at(
                         exit_key,
                         instance,
                         clear,
-                        coils,
                         corner_placement,
                         required_actors,
                         unlock,

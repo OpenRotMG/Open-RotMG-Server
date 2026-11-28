@@ -72,7 +72,6 @@ pub const DUNGEONS: [(u16, &str, &str, u16); 13] = [
 
 pub(crate) fn generate(
     content: &crate::content::Content,
-    world: &crate::content::game::World,
     generator: &crate::content::game::geometry::Generator,
     seed: impl FnOnce() -> u64,
 ) -> anyhow::Result<crate::content::Map> {
@@ -85,7 +84,7 @@ pub(crate) fn generate(
         Abyss => abyss::generate_for(content, generator, seed()),
         Trench => trench::generate_for(content, generator, seed()),
         Spider => spider::generate_for(content, generator, seed()),
-        Lab => lab::generate_for(content, world, generator, seed()),
+        Lab => lab::generate_for(content, generator, seed()),
         Jungle => jungle::generate_for(content, generator, seed()),
         Manor => manor::generate_for(content, generator, seed()),
         Beach => beach::generate_for(content, generator),
@@ -115,8 +114,7 @@ pub(crate) fn generate_selected(
     id: &str,
     seed: u64,
 ) -> anyhow::Result<crate::content::Map> {
-    let world = content.game.as_ref().unwrap().world_template(id).unwrap();
-    generate(content, world, test_generator(content, id), || seed)
+    generate(content, test_generator(content, id), || seed)
 }
 
 #[derive(Clone, Copy, Debug)]

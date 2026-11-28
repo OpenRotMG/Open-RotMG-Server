@@ -313,11 +313,10 @@ fn plan(rng: &mut StdRng) -> Option<(Vec<Node>, Vec<usize>)> {
 
 pub(crate) fn generate_for(
     content: &Content,
-    world: &crate::content::game::World,
     generator: &crate::content::game::geometry::Generator,
     seed: u64,
 ) -> Result<Map> {
-    Ok(build_for(content, world, generator, seed)?.0)
+    Ok(build_for(content, generator, seed)?.0)
 }
 
 #[cfg(test)]
@@ -327,15 +326,8 @@ pub(crate) fn generate(content: &Content, seed: u64) -> Result<Map> {
 
 #[cfg(test)]
 fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
-    let world = content
-        .game
-        .as_ref()
-        .unwrap()
-        .world_template("mad-lab")
-        .unwrap();
     build_for(
         content,
-        world,
         crate::dungeon::test_generator(content, "mad-lab"),
         seed,
     )
@@ -344,16 +336,11 @@ fn build(content: &Content, seed: u64) -> Result<(Map, Vec<Node>, Vec<usize>)> {
 // Both selected room sets share the start, boss and kit; the tree is drawn per run.
 fn build_for(
     content: &Content,
-    world: &crate::content::game::World,
     generator: &crate::content::game::geometry::Generator,
     seed: u64,
 ) -> Result<(Map, Vec<Node>, Vec<usize>)> {
     let [hex, cleanse, coil, emergency, open_wall, table] = generator.placements("mechanics")?;
     let inhabitants = generator.placements::<5>("inhabitants")?;
-    let coils = world
-        .coils
-        .as_ref()
-        .context("missing linked CoilPlacement")?;
     use tuning::*;
     const EMPTY: u8 = 0xff;
     const WALL: u16 = 0x188c;
@@ -608,39 +595,6 @@ fn build_for(
             }
         }
     }
-    let mut power_rooms: Vec<_> = path
-        .iter()
-        .map(|&i| {
-            let r = nodes[i].rect;
-            (r.y..r.y + r.h)
-                .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
-                .filter(|&q| map.cells[at(q)].object == Some(coil))
-                .collect()
-        })
-        .filter(|coils: &Vec<_>| !coils.is_empty())
-        .collect();
-    if coils.boss_first {
-        power_rooms.reverse();
-    }
-    ensure!(
-        power_rooms.len() >= coils.rooms
-            && power_rooms[..coils.rooms]
-                .iter()
-                .all(|dots| dots.len() >= coils.per_room),
-        "World mad-lab CoilPlacement ({}): route lacks {} rooms with {} Tesla Coil dots (seed={seed})",
-        coils.evidence.origin,
-        coils.rooms,
-        coils.per_room,
-    );
-    for c in map.cells.iter_mut().filter(|c| c.object == Some(coil)) {
-        c.object = None;
-    }
-    for room in &mut power_rooms[..coils.rooms] {
-        room.shuffle(&mut rng);
-        for &q in &room[..coils.per_room] {
-            map.cells[at(q)].object = Some(coil);
-        }
-    }
     // No recovered layout places the opener; the sealed neck cell north of the second wall keeps all four in reach.
     let walls: Vec<_> = (0..map.cells.len())
         .filter(|&i| map.cells[i].object == Some(emergency))
@@ -816,8 +770,6 @@ mod tests {
                         .all(|&(x, y)| y == dr.1 - 11 && (dr.0 - 1..=dr.0 + 2).contains(&x)),
                 "seed {seed}: neck"
             );
-            // Two Tesla Coils on Lab Floor Power dots of each of the route's last power rooms (Dr Terrible's included) and
-            // nowhere else; the other dots stay bare.
             let power = content
                 .ground_names
                 .iter()
@@ -825,42 +777,39 @@ mod tests {
                 .map(|(k, _)| *k)
                 .unwrap();
             let coils = find(&map, TESLA);
-            assert!(coils.iter().all(|&(x, y)| cell(x, y).ground == power));
             assert!(
-                (0..map.cells.len())
-                    .filter(|&i| map.cells[i].ground == power)
-                    .all(|i| matches!(map.cells[i].object, None | Some(TESLA | 0x993..=0x996))),
-                "seed {seed}: covered Lab Floor Power"
+                coils
+                    .iter()
+                    .all(|&(x, y)| cell(x, y).ground == power && sealed[at((x, y))]),
+                "seed {seed}: coil off power or inaccessible before the wall opens"
             );
-            assert_eq!(coils.len(), 10);
-            let dots = |n: &Node| {
-                LIBRARY.templates[n.name]
+            assert!(
+                map.cells
+                    .iter()
+                    .filter(|c| c.ground == power)
+                    .all(|c| matches!(c.object, Some(TESLA | 0x993..=0x996))),
+                "seed {seed}: bare Lab Floor Power"
+            );
+            for n in &nodes {
+                let expected = LIBRARY.templates[n.name]
                     .rows
                     .iter()
-                    .any(|r| r.contains(['o', 'T']))
-            };
-            let guarded: Vec<_> = path
+                    .map(|r| r.matches(['o', 'T']).count())
+                    .sum::<usize>();
+                let actual = coils.iter().filter(|&&q| inside(n.rect, q)).count();
+                assert_eq!(actual, expected, "seed {seed}: {} coils", n.name);
+            }
+            let mut boss_coils: Vec<_> = coils
                 .iter()
-                .rev()
-                .filter(|&&i| dots(&nodes[i]))
-                .take(5)
+                .filter(|&&q| inside(nodes[boss].rect, q))
+                .map(|&(x, y)| (x - dr.0, y - dr.1))
                 .collect();
-            assert_eq!(nodes[*guarded[0]].name, "boss");
-            for (i, n) in nodes.iter().enumerate() {
-                let mine = coils.iter().filter(|&&q| inside(n.rect, q)).count();
-                let expected = usize::from(guarded.contains(&&i)) * 2;
-                assert_eq!(mine, expected, "seed {seed}: {}", n.name);
-            }
-            // The boss room's pair stands under the north wall, among the four dots beside the neck (x dr-1..dr+2).
-            for &(x, y) in coils
-                .iter()
-                .filter(|&&q| inside(nodes[*guarded[0]].rect, q))
-            {
-                assert!(
-                    y == dr.1 - 10 && [-8, -4, 5, 9].contains(&(x - dr.0)),
-                    "seed {seed}: boss coil"
-                );
-            }
+            boss_coils.sort_unstable();
+            assert_eq!(
+                boss_coils,
+                [(-8, -10), (-4, -10), (5, -10), (9, -10)],
+                "seed {seed}: boss coils"
+            );
         }
     }
 

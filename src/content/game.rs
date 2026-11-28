@@ -468,13 +468,6 @@ pub struct PortalRule {
     pub earned_exit: bool,
     pub evidence: RowOrigin,
 }
-#[derive(Clone, Debug, Serialize)]
-pub struct CoilPlacement {
-    pub rooms: usize,
-    pub per_room: usize,
-    pub boss_first: bool,
-    pub evidence: RowOrigin,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClearRoute {
@@ -502,7 +495,6 @@ pub struct World {
     pub exit_key: Option<ExitKey>,
     pub instance: Option<InstanceRule>,
     pub clear: Option<ClearRule>,
-    pub coils: Option<CoilPlacement>,
     pub corner_placement: Option<CornerPlacement>,
     pub required_actors: Vec<u16>,
     pub unlock: Option<UnlockRule>,

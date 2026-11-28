@@ -1435,7 +1435,7 @@ impl Directory {
                 Geometry::Generator(generator) => {
                     let seed =
                         || prepared_seed.map_or_else(rand::random, |s| s ^ next_world as u64);
-                    crate::dungeon::generate(&content, spec, generator, seed).map(Arc::new)
+                    crate::dungeon::generate(&content, generator, seed).map(Arc::new)
                 }
                 Geometry::Pool(_) => source
                     .as_ref()

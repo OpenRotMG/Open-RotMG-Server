@@ -1256,7 +1256,6 @@
     <Population object="Sand Phantom Wisp" min="0" max="1" />
   </World>
   <World id="mad-lab" map="mad-lab" clearKey="mad_labs">
-    <CoilPlacement rooms="5" perRoom="2" order="boss-first" provenance="authored" origin="2edfa131:src/dungeon/lab.rs:63-66,631-656; data/reference/release-7.0/xml/dungeons/madLab.xml:1145" reason="Owner-selected ten coils on existing power dots along the approach to the Creation; lost room maps, recovered Open Wall condition unchanged." />
     <Instance entrance="Mad Lab Portal" name="Mad Lab" provenance="authored" origin="0639842e:src/dungeon.rs:61-90" reason="Preserve the existing selected portal binding and instance name." />
     <Clear boss="Dr Terrible" route="realm-exit" portal="Realm Portal" provenance="authored" origin="data/reference/release-7.0/xml/dungeons/madLab.xml:35; 0639842e:src/world/xml/terminal.rs:570-578,695-722" reason="Authored Realm-return continuity; no implicit portal fallback." />
     <Visibility provenance="recovered" origin="data/reference/release-7.0/xml/dungeons.xml:Mad Lab" reason="Recovered world-service settings reserved for explicit world integration, not inert geometry parameters.">Path</Visibility>

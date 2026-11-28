@@ -73,7 +73,7 @@ fn xml_generator_rejects_wrong_placement_roster_cardinality() {
         .unwrap()
         .pop()
         .unwrap();
-    let err = crate::dungeon::generate(&content, world, &generator, || 1).unwrap_err();
+    let err = crate::dungeon::generate(&content, &generator, || 1).unwrap_err();
     assert!(
         err.to_string()
             .contains("Snake PlacementRoster rooms requires 4 entries"),
