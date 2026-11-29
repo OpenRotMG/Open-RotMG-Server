@@ -129,6 +129,11 @@ def actors(ids):
                     changes.append('authored malformed Shoot cooldownJitter2 -> true under DOCX9/DECA boolean contract; original numeric jitter intent unresolved')
         if k == 0x954:
             changes.append('recovered Bandit Enemy is selected Bandit at the same numeric identity')
+        if k == 0xd54:
+            stamp = next(n for n in body if n.tag == 'Behavior' and n.text.strip() == 'PlaceMap')
+            assert stamp.attrib['map'] == 'encounter_maps/sphinx_map.jm'
+            body.remove(stamp)
+            changes.append('omit missing encounter_maps/sphinx_map.jm: the existing Realm setpiece uses selected Gold Sand (0xf5), Sand Tile (0xf7) and Tomb Wall (0x01dd), corroborated by moistosaurus/realm-src@1855c017:wServer/realm/setpieces/Sphinx.cs and 2012 footage https://youtu.be/FCKIjsb0GSY?t=65 and https://youtu.be/Ok0ZFBTrthA?t=325')
         if k == 0xd5e:
             stamp = next(n for n in body if n.tag == 'Behavior' and n.text.strip() == 'PlaceMap')
             assert stamp.attrib['map'] == 'encounter_maps/pentaract_map.jm'

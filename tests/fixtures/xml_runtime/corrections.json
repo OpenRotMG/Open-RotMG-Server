@@ -488,6 +488,14 @@
     ]
   },
   {
+    "object": "0d54",
+    "name": "Grand Sphinx",
+    "origin": "data/reference/release-7.0/xml/encounters.xml:440",
+    "changes": [
+      "omit missing encounter_maps/sphinx_map.jm: the existing Realm setpiece uses selected Gold Sand (0xf5), Sand Tile (0xf7) and Tomb Wall (0x01dd), corroborated by moistosaurus/realm-src@1855c017:wServer/realm/setpieces/Sphinx.cs and 2012 footage https://youtu.be/FCKIjsb0GSY?t=65 and https://youtu.be/Ok0ZFBTrthA?t=325"
+    ]
+  },
+  {
     "object": "0d5e",
     "name": "Pentaract Tower",
     "origin": "data/reference/release-7.0/xml/encounters.xml:904",

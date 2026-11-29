@@ -269,7 +269,6 @@ def overlay(name, rows, legend, reason):
                     anchor=(len(rows[0])//2,len(rows)//2))
 
 for name, ground, decoration in [
-    ('encounter_maps/sphinx_map.jm','Light Sand','Sphinx Artifact 1'),
     ('encounter_maps/skull_shrine_map.jm','Dark Cobblestone','Rock Grey'),
     ('ghost_ship/encounter/beachbum.jm','Light Sand','Palm Tree'),
     ('ghost_ship/encounter/wp_full_lake2.jm','Dark Water','Beach Spectre Spawner'),

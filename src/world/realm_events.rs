@@ -450,6 +450,85 @@ mod tests {
     }
 
     #[test]
+    fn grand_sphinx_admission_keeps_the_realm_setpiece() -> Result<()> {
+        let content = Arc::new(crate::world::test_content());
+        let map = inland_realm_test_map();
+        let mut world = World::in_domain(content.clone(), map, WorldDomain::Realm)?;
+        world.rng = rand::rngs::StdRng::seed_from_u64(1579);
+        world.allocate_site(content.game.as_ref().unwrap().named_site(0xd54).unwrap())?;
+        world.reserve_realm_events()?;
+        let area = world.event_reserves[0].site.area;
+        world.event_waiting = Some(1);
+        world.event_choice = Some(0xd54);
+        let EventAdmission::Spawned(root) = world.earn_realm_event(1)? else {
+            bail!("reserved Grand Sphinx did not summon");
+        };
+        let center = world.entities[&root].pos;
+        let mut character = Character::fresh(content.get(crate::content::WIZARD)?)?;
+        character.id = 1;
+        character.account = 1;
+        let (packets, mut inbox) = mpsc::channel(64);
+        let (lost, _) = watch::channel(None);
+        let player = world.enter(character, Some(Output { packets, lost }))?;
+        world.players.get_mut(&player).unwrap().pos = center;
+        let mut read_terrain = || -> Result<BTreeMap<(i16, i16), u8>> {
+            let mut tiles = BTreeMap::new();
+            while let Ok(packet) = inbox.try_recv() {
+                if packet.id == wire::UPDATE {
+                    let mut reader = wire::Reader::new(&packet.body);
+                    for _ in 0..reader.i16()? {
+                        tiles.insert((reader.i16()?, reader.i16()?), reader.u8()?);
+                    }
+                }
+            }
+            Ok(tiles)
+        };
+        world.updates(player, true)?;
+        let center_tile = (center.x as i16, center.y as i16);
+        let mut received = read_terrain()?;
+        assert_eq!(received.get(&center_tile), Some(&0xf7));
+        for _ in 0..25 {
+            world.now += 50;
+            world.xml_step()?;
+        }
+        world.updates(player, false)?;
+        let changed = read_terrain()?;
+        let changed_count = changed.len();
+        received.extend(changed);
+        let mut tiles = BTreeMap::new();
+        for y in area.y..area.y + area.height {
+            for x in area.x..area.x + area.width {
+                let cell = world.map.cell(x as f32 + 0.5, y as f32 + 0.5).unwrap();
+                *tiles.entry((cell.ground, cell.object)).or_insert(0) += 1;
+            }
+        }
+        println!(
+            "Sphinx {}x{} (ground, object): {tiles:#x?}; UPDATE: {changed_count} changed tiles, center wire ground {:#x}",
+            area.width, area.height, received[&center_tile],
+        );
+        for ((x, y), ground) in received {
+            assert_eq!(
+                world.map.cell(f32::from(x), f32::from(y)).unwrap().ground,
+                ground
+            );
+        }
+        assert_eq!((area.width, area.height), (81, 81));
+        assert_eq!(tiles.get(&(0xf7, Some(0x01dd))), Some(&4));
+        assert_eq!(tiles.get(&(0xf5, Some(0x01dd))), Some(&20));
+        assert!(
+            !tiles
+                .keys()
+                .any(|(ground, object)| *ground == 0xbd || *object == Some(0x0d1c))
+        );
+        assert_eq!(
+            changed_count, 0,
+            "Sphinx shouldn't repaint the setpiece on entry"
+        );
+        assert!(world.walkable(center));
+        Ok(())
+    }
+
+    #[test]
     fn realm_place_map_encounters_are_reachable_on_foot() -> Result<()> {
         use crate::content::game::BehaviorKind;
         use std::collections::VecDeque;

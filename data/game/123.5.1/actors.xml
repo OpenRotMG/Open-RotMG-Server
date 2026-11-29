@@ -8075,14 +8075,13 @@
     <SoulboundLoot prob=".1">Health Potion</SoulboundLoot>
     <SoulboundLoot prob=".1">Magic Potion</SoulboundLoot>
   </Object>
-  <Object type="0x0d54" id="Grand Sphinx" disposition="active" provenance="recovered" origin="data/reference/release-7.0/xml/encounters.xml:440" reason="Recovered server rules only; selected client owns properties.">
+  <Object type="0x0d54" id="Grand Sphinx" disposition="active" provenance="corrected" origin="data/reference/release-7.0/xml/encounters.xml:440" reason="Recovered server rules only; selected client owns properties. Corrections: omit missing encounter_maps/sphinx_map.jm: the existing Realm setpiece uses selected Gold Sand (0xf5), Sand Tile (0xf7) and Tomb Wall (0x01dd), corroborated by moistosaurus/realm-src@1855c017:wServer/realm/setpieces/Sphinx.cs and 2012 footage https://youtu.be/FCKIjsb0GSY?t=65 and https://youtu.be/Ok0ZFBTrthA?t=325.">
     <XpMult>0.3</XpMult>
     <PerRealmMax>1</PerRealmMax>
     <SoulboundLoot prob=".12" threshold=".02">Potion of Vitality</SoulboundLoot>
     <SoulboundLoot prob=".2" threshold=".15">Potion of Wisdom</SoulboundLoot>
     <Behavior prob=".2" childId="Tomb of the Ancients Portal">MetamorphoseAtDeath</Behavior>
     <SoulboundLoot prob=".002" threshold=".075">Helm of the Juggernaut</SoulboundLoot>
-    <Behavior map="encounter_maps/sphinx_map.jm">PlaceMap</Behavior>
     <Behavior>OryxTaunt</Behavior>
     <Behavior childIds="Horrid Reaper" cooldown="100000000" maxChildren="4">MakeMinions</Behavior>
     <Behavior bucket="movement" range="12" speed="0.55">StayCloseToSpawn</Behavior>
