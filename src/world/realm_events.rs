@@ -366,6 +366,119 @@ mod tests {
         })
     }
 
+    fn site_test_player(world: &mut World, pos: Pos) -> Result<i32> {
+        let mut character = Character::fresh(world.content.get(crate::content::WIZARD)?)?;
+        character.id = 1;
+        character.account = 1;
+        character.name = "Site Tester".into();
+        let player = world.enter(character, None)?;
+        world.players.get_mut(&player).unwrap().pos = pos;
+        Ok(player)
+    }
+
+    #[test]
+    fn ghost_ship_and_grand_sphinx_defeats_publish_source_portal_rolls() -> Result<()> {
+        let content = Arc::new(crate::world::test_content());
+        let advance = |world: &mut World, ticks| {
+            for _ in 0..ticks {
+                world.now += 50;
+                world.xml_step()?;
+                xml::tests::drain_events(world)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        // Adjacent seeded outcomes protect the 25% Island (ghostShip.xml:757) and 20%
+        // death hook (encounters.xml:492) from being lost or turned into guarantees.
+        for (kind, portal, seed, expected) in [
+            (0xe37, 0x741, 1295, 4), // Anchor's second draw: .24949
+            (0xe37, 0x741, 1458, 0), // .25035
+            (0xd54, 0x72c, 522, 1),  // First death-local draw: .19935
+            (0xd54, 0x72c, 3725, 0), // .20056
+        ] {
+            let mut world =
+                World::in_domain(content.clone(), inland_realm_test_map(), WorldDomain::Realm)?;
+            world.rng = rand::rngs::StdRng::seed_from_u64(1370);
+            world.xml.template = Some("realm".into());
+            world.encounter = true;
+            world.allocate_site(content.game.as_ref().unwrap().named_site(kind).unwrap())?;
+            world.reserve_realm_events()?;
+            world.event_waiting = Some(1);
+            world.event_choice = Some(kind);
+            let EventAdmission::Spawned(root) = world.earn_realm_event(1)? else {
+                bail!("reserved event {kind:#x} did not summon");
+            };
+            let center = world.entities[&root].pos;
+            let anchor = *world.entities[&root].parent;
+            // Pin the roller's seed independently of the number of scenery actors allocated first.
+            world.prepared_seed = Some(seed ^ anchor.unwrap_or(root) as u64);
+            let player = site_test_player(
+                &mut world,
+                Pos {
+                    x: center.x,
+                    y: center.y + 7.,
+                },
+            )?;
+            if let Some(anchor) = anchor {
+                advance(&mut world, 65)?;
+                assert!(world.damage_enemy(player, root, 3000, true, &[], None)? > 0);
+                advance(&mut world, 90)?;
+                assert_eq!(
+                    world.xml_diagnostics(anchor).unwrap()["states"][1]["name"],
+                    "Battle"
+                );
+            } else {
+                advance(&mut world, 50)?;
+            }
+            let hp = world.entities[&root].hp;
+            assert_eq!(world.damage_enemy(player, root, hp, true, &[], None)?, hp);
+            assert!(
+                world.entities.of_kind(portal).next().is_none(),
+                "portal visible before receipt"
+            );
+            advance(&mut world, 30)?;
+            assert!(!world.entities.contains_key(&root));
+            assert!(anchor.is_none_or(|id| !world.entities.contains_key(&id)));
+            let portals: Vec<_> = world.entities.of_kind(portal).collect();
+            assert_eq!(portals.len(), expected, "{kind:#x} seed={seed}");
+            assert!(
+                portals
+                    .iter()
+                    .all(|e| e.accessible(2) && world.portal_ids.contains(&e.id))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dead_forest_grave_reveals_its_preplaced_kage_kami_after_damage() -> Result<()> {
+        let content = Arc::new(crate::world::test_content());
+        let mut world =
+            World::in_domain(content.clone(), inland_realm_test_map(), WorldDomain::Realm)?;
+        world.rng = rand::rngs::StdRng::seed_from_u64(1370);
+        let rule = content.game.as_ref().unwrap().named_site(0x6db).unwrap();
+        world.allocate_site(rule)?;
+        let grave = world.entities.of_kind(0x6db).next().unwrap();
+        let (id, pos, threshold) = (grave.id, grave.pos, grave.hp / 100);
+        let player = site_test_player(&mut world, pos)?;
+        // monsters.xml:1612–1614 is strict: 1% damage alone leaves the disguised actor in Ini.
+        for (damage, phase) in [(0, "Ini"), (threshold, "Ini"), (1, "Start")] {
+            if damage > 0 {
+                assert_eq!(
+                    world.damage_enemy(player, id, damage, true, &[], None)?,
+                    damage
+                );
+            }
+            world.now += 50;
+            world.xml_step()?;
+            assert_eq!(
+                world.xml_diagnostics(id).unwrap()["states"][1]["name"],
+                phase
+            );
+            assert_eq!(world.entities.of_kind(0x6db).count(), 1);
+        }
+        Ok(())
+    }
+
     #[test]
     fn pentaract_admission_preserves_scorch_pads_and_spreads_eyes() -> Result<()> {
         let content = Arc::new(crate::world::test_content());
