@@ -358,6 +358,132 @@ fn medusa_wander_repicks_within_distance_budget() {
 }
 
 #[test]
+fn dungeon_wander_resumes_at_walls_without_entering_them() {
+    let content = Arc::new(crate::world::test_content());
+    let mut stalls = Vec::new();
+    for (dungeon, ordinary) in [
+        ("mad-lab", 0x979..=0x979),
+        ("abyss-of-demons", 0x66e..=0x670),
+        ("undead-lair", 0xd91..=0xd95),
+    ] {
+        let seed = 12351;
+        let map = crate::dungeon::generate_selected(&content, dungeon, seed).unwrap();
+        let mut w =
+            World::in_domain(content.clone(), Arc::new(map), WorldDomain::NonRealm).unwrap();
+        w.name = dungeon.into();
+        w.prepared_seed = Some(seed);
+        let blocked = |w: &World, p: Pos| {
+            w.map
+                .cell(p.x, p.y)
+                .is_none_or(|c| content.grounds[&c.ground] <= 0.)
+                || w.entities_at(p).any(|e| {
+                    let o = &content.objects[&e.kind];
+                    o.full_occupy || o.enemy_occupy_square
+                })
+        };
+        let walls_near = |w: &World, pos: Pos, offset: f32| {
+            [(offset, 0.), (-offset, 0.), (0., offset), (0., -offset)]
+                .into_iter()
+                .filter(|&(dx, dy)| {
+                    blocked(
+                        w,
+                        Pos {
+                            x: pos.x + dx,
+                            y: pos.y + dy,
+                        },
+                    )
+                })
+                .count()
+        };
+        let watched = w
+            .actor_ids
+            .iter()
+            .copied()
+            .filter(|id| ordinary.contains(&w.entities[id].kind))
+            .max_by_key(|id| walls_near(&w, w.entities[id].pos, 1.))
+            .expect("generated dungeon lacks ordinary enemies");
+        let mut ch = Character::fresh(content.get(crate::content::WIZARD).unwrap()).unwrap();
+        ch.id = 1;
+        ch.account = 1;
+        let player = w.enter(ch, None).unwrap();
+        w.players.get_mut(&player).unwrap().newbie_until = 0;
+        let mut prev = w.entities[&watched].pos;
+        let (mut still, mut longest, mut wall_ticks) = (0, 0, 0);
+        for at in (0..=10_000).step_by(50) {
+            // Stay in the watched enemy's Follow stop range to exercise its ordinary Wander.
+            w.players.get_mut(&player).unwrap().pos = prev;
+            w.now = at;
+            w.xml_step().unwrap();
+            for e in w.actor_ids.iter().map(|id| &w.entities[id]).filter(|e| {
+                let o = &content.objects[&e.kind];
+                e.hp > 0 && o.enemy && !o.static_object && !o.flying
+            }) {
+                assert!(
+                    !blocked(&w, e.pos),
+                    "{dungeon} tick {at}: enemy id={} kind={:#x} parent={:?} in blocked cell {:?}",
+                    e.id,
+                    e.kind,
+                    *e.parent,
+                    e.pos
+                );
+            }
+            let pos = w.entities[&watched].pos;
+            let at_wall = walls_near(&w, pos, 0.2) > 0;
+            wall_ticks += usize::from(at_wall);
+            if at_wall && pos.distance(prev) == 0. {
+                still += 1;
+                longest = longest.max(still);
+            } else {
+                still = 0;
+            }
+            prev = pos;
+        }
+        assert!(wall_ticks > 0, "{dungeon} did not exercise wall contact");
+        println!("{dungeon}: {wall_ticks} wall ticks, longest stall {longest} ticks");
+        if longest > 20 {
+            stalls.push((dungeon, w.entities[&watched].kind, longest, prev));
+        }
+    }
+    assert!(stalls.is_empty(), "Wander pinned at walls: {stalls:?}");
+}
+
+#[test]
+fn scripted_enemy_births_reject_no_walk_ground() {
+    let (mut w, _, parent) = fixture(
+        r#"<Behavior childIds="Piratess" maxChildren="1" minOffset="1.5" maxOffset="1.5">MakeMinions</Behavior>
+        <Behavior type="auto" childId="Piratess" range="3" defaultAngle="0">ObjectToss</Behavior>"#,
+    );
+    let map = Arc::make_mut(&mut w.map);
+    for y in 62..=66 {
+        for x in 62..=67 {
+            if (x, y) != (64, 64) {
+                map.cells[y * 128 + x].ground = 0xb7;
+            }
+        }
+    }
+    w.xml_step().unwrap();
+    w.now = 1500;
+    w.xml_step().unwrap();
+    assert_eq!(
+        w.child_entities(parent).count(),
+        0,
+        "birth on selected NoWalk ground"
+    );
+    assert!(w.xml.births.is_empty(), "toss reserved a blocked landing");
+
+    Arc::make_mut(&mut w.map).cells[64 * 128 + 63].ground = 0x18;
+    for at in (1550..=6500).step_by(50) {
+        w.now = at;
+        w.xml_step().unwrap();
+    }
+    let child = w
+        .child_entities(parent)
+        .next()
+        .expect("offset birth did not redraw");
+    assert_eq!((child.pos.x.floor(), child.pos.y.floor()), (63., 64.));
+}
+
+#[test]
 fn follow_cools_after_target_loss_or_duration_but_tracks_inside_stop_range() {
     for (duration, loses_target) in [("0", true), ("0.4", false)] {
         let (mut w, player, id) = fixture(&format!(

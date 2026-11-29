@@ -65,11 +65,10 @@ impl World {
         kind: u16,
         pos: Pos,
         ignored: &[i32],
-        ground: Option<u8>,
     ) -> Result<()> {
         self.xml_preflight_publication_kind_position(kind, pos)?;
         ensure!(
-            self.xml_placeable(kind, pos, ignored, ground)?,
+            self.xml_birth_placeable(kind, pos, ignored)?,
             "journaled publication geometry blocked kind={kind:#x} at {},{}",
             pos.x,
             pos.y

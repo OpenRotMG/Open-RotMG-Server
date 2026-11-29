@@ -525,6 +525,9 @@ impl World {
             next.y
         );
         if b.kind != K::BackAndForth && !self.xml_npc_walkable(step.token.scope, next)? {
+            if b.kind == K::Wander {
+                self.xml.motions.remove(&step.token);
+            }
             return Ok(false);
         }
         let count = (distance / 0.1).ceil().max(1.);
@@ -542,9 +545,13 @@ impl World {
         };
         let mut clear = true;
         for i in 1..=samples {
-            let p = Pos {
-                x: pos.x + (next.x - pos.x) * i as f32 / samples as f32,
-                y: pos.y + (next.y - pos.y) * i as f32 / samples as f32,
+            let p = if i == samples {
+                next
+            } else {
+                Pos {
+                    x: pos.x + (next.x - pos.x) * i as f32 / samples as f32,
+                    y: pos.y + (next.y - pos.y) * i as f32 / samples as f32,
+                }
             };
             if !self.xml_npc_walkable(step.token.scope, p)?
                 || ((b.kind == K::Wander && flag(b, F::AvoidWater)) && water(p))

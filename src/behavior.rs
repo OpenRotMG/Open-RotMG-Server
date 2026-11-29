@@ -167,6 +167,8 @@ pub enum ActionOutcome {
     /// motion/position, packets, conditions/tags, spawns/caps and terminal effects. Core rewinds
     /// only this attempt's local RNG; it spends no opportunity, cooldown or bucket claim.
     Blocked,
+    /// A geometric sample was rejected. Keep the draw so the next attempt can choose differently.
+    RejectedSample,
     /// Retained native operation: freeze this actor and retry only this opportunity until applied.
     Pending,
     Applied,
@@ -989,6 +991,7 @@ impl Actor {
                             }
                             return Ok(false);
                         }
+                        ActionOutcome::RejectedSample => return Ok(false),
                         ActionOutcome::Pending => {
                             self.waiting = Some(b.local);
                             local.rng = attempt_rng;

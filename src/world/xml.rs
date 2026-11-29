@@ -1324,7 +1324,6 @@ impl behavior::World for World {
         }
         match service {
             Service::Movement => {
-                let before = rng.clone();
                 let prior = self.xml.motions.get(&step.token).cloned();
                 let attempt = (|| -> Result<bool> {
                     if !self.xml_start_motion(b, step, rng)? {
@@ -1361,10 +1360,10 @@ impl behavior::World for World {
                         }
                     }
                     match attempt {
-                        Ok(false) => {
-                            *rng = before;
-                            return Ok(ActionOutcome::Blocked);
+                        Ok(false) if b.kind == K::Wander => {
+                            return Ok(ActionOutcome::RejectedSample);
                         }
+                        Ok(false) => return Ok(ActionOutcome::Blocked),
                         Err(error) => return Err(error),
                         _ => unreachable!(),
                     }
@@ -1905,7 +1904,7 @@ impl World {
     /// collision checks; a blocked offset takes the host's own position, which it occupied. Only a host on
     /// unplaceable ground reaches the bounded abandon.
     fn xml_terminal_birth_position(&self, kind: u16, host: &Entity, offset: Pos) -> Pos {
-        match self.xml_preflight_publication(kind, offset, &[host.id], None) {
+        match self.xml_preflight_publication(kind, offset, &[host.id]) {
             Ok(()) => offset,
             Err(error) => {
                 tracing::debug!(actor = host.id, kind, x = offset.x, y = offset.y, error = %format!("{error:#}"), "terminal birth offset blocked; placed at host position");
@@ -2107,7 +2106,7 @@ impl World {
         };
         let mut checked = Vec::with_capacity(births.len());
         for (kind, pos, replacement) in births {
-            let placement = self.xml_preflight_publication(kind, pos, &[e.id], None);
+            let placement = self.xml_preflight_publication(kind, pos, &[e.id]);
             if self
                 .terminal_physical(
                     e.id,
@@ -2132,7 +2131,7 @@ impl World {
             serde_json::from_value(self.xml.terminals[&e.id].event.terminal_payload()?.actions["publication"]["clear_portal"].clone())?
         };
         if let Some((kind, pos)) = clear_portal {
-            match self.xml_preflight_publication(kind, pos, &[e.id], None) {
+            match self.xml_preflight_publication(kind, pos, &[e.id]) {
                 Ok(()) => births.push((kind, pos, false)),
                 Err(error) if self.xml.abandon_physical.contains(&e.id) => {
                     tracing::error!(actor = e.id, event = %self.xml.terminals[&e.id].event.id, kind, x = pos.x, y = pos.y, error = %format!("{error:#}"), "journaled clear portal physical_effect_abandoned at publication");

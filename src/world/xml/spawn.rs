@@ -173,14 +173,20 @@ impl World {
                     y: p.y.floor() + 0.5,
                 };
             }
-            // Oryx 2's 10.8-tile Monstrosity Scarab tosses (actors.xml:4175) can land past a small map's edge: blocked like a wall.
-            if b.kind == K::ObjectToss && self.map.cell(p.x, p.y).is_none() {
+            ensure!(
+                p.x.is_finite() && p.y.is_finite(),
+                "nonfinite XML birth at {p:?}"
+            );
+            if !self.xml_birth_placeable(kind, p, &[])? {
+                if offsets.is_some()
+                    || (b.kind == K::ObjectToss && !targeted(b) && n(b, F::RangeJitter) > 0.)
+                {
+                    *rng = draw;
+                    return Ok(ActionOutcome::RejectedSample);
+                }
                 return Ok(ActionOutcome::Blocked);
             }
-            self.xml_preflight_admission(kind, p)?;
-            if !self.xml_placeable(kind, p, &[], None)? {
-                return Ok(ActionOutcome::Blocked);
-            }
+            self.xml_preflight_position(kind, p)?;
             births.push((kind, p));
         }
         if b.kind == K::ObjectToss {
@@ -240,7 +246,7 @@ impl World {
                     "ObjectToss reserved identity changed"
                 );
                 self.xml_preflight_admission(birth.kind, birth.pos)?;
-                self.xml_placeable(birth.kind, birth.pos, &[], None)?;
+                self.xml_birth_placeable(birth.kind, birth.pos, &[])?;
                 Ok(())
             })()
             .with_context(|| {
@@ -254,7 +260,7 @@ impl World {
         let mut index = 0;
         while index < self.xml.births.len() {
             let birth = &self.xml.births[index];
-            if birth.at > self.now || !self.xml_placeable(birth.kind, birth.pos, &[], None)? {
+            if birth.at > self.now || !self.xml_birth_placeable(birth.kind, birth.pos, &[])? {
                 index += 1;
                 continue;
             }
@@ -311,7 +317,7 @@ impl World {
             let kind = kinds(b)[draw.gen_range(0..kinds(b).len())];
             let p = slot_pos(b, pos, slot);
             self.xml_preflight_admission(kind, p)?;
-            if !self.xml_placeable(kind, p, &[], None)? {
+            if !self.xml_birth_placeable(kind, p, &[])? {
                 tracing::warn!(
                     host,
                     slot,
@@ -466,7 +472,7 @@ impl World {
                         };
                         let at = slot_pos(&p.behavior, pos, slot);
                         self.xml_preflight_admission(kind, at)?;
-                        if !self.xml_placeable(kind, at, &p.slots, None)?
+                        if !self.xml_birth_placeable(kind, at, &p.slots)?
                             || self.xml_live_count() >= ACTOR_LIMIT
                         {
                             tracing::warn!(
@@ -512,7 +518,7 @@ impl World {
                         let kind = kinds[p.rng.gen_range(0..kinds.len())];
                         let at = slot_pos(&p.behavior, pos, slot);
                         self.xml_preflight_admission(kind, at)?;
-                        if !self.xml_placeable(kind, at, &[], None)?
+                        if !self.xml_birth_placeable(kind, at, &[])?
                             || self.xml_live_count() >= ACTOR_LIMIT
                             || self.xml_owned_count(host) >= CHILD_LIMIT
                         {

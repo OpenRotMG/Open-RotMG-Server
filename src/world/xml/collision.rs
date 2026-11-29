@@ -1,5 +1,11 @@
 use super::*;
 
+enum GeometryUse {
+    Placement,
+    Birth,
+    Movement(i32),
+}
+
 fn grants_ground(
     definition: &crate::content::game::Definition,
     states: impl IntoIterator<Item = u32>,
@@ -23,41 +29,20 @@ impl World {
         ignored: &[i32],
         ground: Option<u8>,
     ) -> Result<bool> {
-        self.xml_geometry(kind, pos, true, ignored, ground)
+        self.xml_geometry(kind, pos, GeometryUse::Placement, ignored, ground)
+    }
+    pub(super) fn xml_birth_placeable(&self, kind: u16, pos: Pos, ignored: &[i32]) -> Result<bool> {
+        self.xml_geometry(kind, pos, GeometryUse::Birth, ignored, None)
     }
     pub(super) fn xml_npc_walkable(&self, scope: Scope, pos: Pos) -> Result<bool> {
         let actor = self.xml_scope(scope)?;
-        let flying = self.content.objects[&actor.kind].flying;
-        let allowed = self.map.cell(pos.x, pos.y).is_some_and(|cell| {
-            if flying
-                || self
-                    .content
-                    .grounds
-                    .get(&cell.ground)
-                    .is_none_or(|speed| *speed > 0.)
-            {
-                return false;
-            }
-            (self.xml.unstarted.contains(&actor.id)
-                && self
-                    .xml_game()
-                    .definitions
-                    .get(&actor.kind)
-                    .is_some_and(|d| {
-                        grants_ground(
-                            d,
-                            std::iter::successors(Some(d.root), |id| {
-                                d.states[*id as usize].children.first().copied()
-                            }),
-                            cell.ground,
-                        )
-                    }))
-                || self.xml_activations(actor.id).any(|(activation, states)| {
-                    self.xml_program(*activation)
-                        .is_some_and(|d| grants_ground(d, states.iter().copied(), cell.ground))
-                })
-        });
-        self.xml_geometry(actor.kind, pos, flying || allowed, &[actor.id], None)
+        self.xml_geometry(
+            actor.kind,
+            pos,
+            GeometryUse::Movement(actor.id),
+            &[actor.id],
+            None,
+        )
     }
     pub(super) fn xml_teleport_endpoint(&self, scope: Scope, pos: Pos) -> Result<bool> {
         ensure!(
@@ -117,11 +102,11 @@ impl World {
         }
         Ok(true)
     }
-    pub(super) fn xml_geometry(
+    fn xml_geometry(
         &self,
         kind: u16,
         pos: Pos,
-        allow_no_walk: bool,
+        usage: GeometryUse,
         ignored: &[i32],
         ground: Option<u8>,
     ) -> Result<bool> {
@@ -139,14 +124,41 @@ impl World {
         if self.content.void_grounds.contains(&ground) {
             return Ok(false);
         }
-        self.content.get(kind)?;
-        let is_npc = self
-            .xml_game()
-            .definitions
-            .get(&kind)
-            .is_some_and(|d| d.disposition == Disposition::Active);
-        if self.content.grounds[&ground] <= 0. && !allow_no_walk {
-            return Ok(false);
+        let object = self.content.get(kind)?;
+        let definition = self.xml_game().definitions.get(&kind);
+        let is_npc = definition.is_some_and(|d| d.disposition == Disposition::Active);
+        if self.content.grounds[&ground] <= 0. && !object.flying {
+            let initial_grant = || {
+                definition.is_some_and(|d| {
+                    grants_ground(
+                        d,
+                        std::iter::successors(Some(d.root), |id| {
+                            d.states[*id as usize].children.first().copied()
+                        }),
+                        ground,
+                    )
+                })
+            };
+            let allowed = match usage {
+                // Authored placement can deliberately put stationary guns or encounter anchors on NoWalk.
+                GeometryUse::Placement => true,
+                GeometryUse::Birth => {
+                    !object.enemy
+                        || object.static_object
+                        // Actors can spawn into their declared terrain before entering the movement state.
+                        || definition.is_some_and(|d| grants_ground(d, d.states.iter().map(|s| s.id), ground))
+                }
+                GeometryUse::Movement(id) => {
+                    (self.xml.unstarted.contains(&id) && initial_grant())
+                        || self.xml_activations(id).any(|(activation, states)| {
+                            self.xml_program(*activation)
+                                .is_some_and(|d| grants_ground(d, states.iter().copied(), ground))
+                        })
+                }
+            };
+            if !allowed {
+                return Ok(false);
+            }
         }
         let loot = crate::world::LOOT_BAGS.contains(&kind);
         let mut under_scenery = false;
