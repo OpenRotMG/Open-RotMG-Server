@@ -13,7 +13,7 @@ pub(super) fn generate_for(
 ) -> Result<Map> {
     let [retreat, boss_kind, grate, diggable_wall] = generator.placements("rooms")?;
     let snakes = generator.placements::<5>("room-snakes")?;
-    let treasure = generator.placements("treasure")?;
+    let [treasure_spawner] = generator.placements("treasure")?;
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
     let mut treasure_rng = rand::rngs::StdRng::seed_from_u64(seed ^ 0x7472_6561_7375_7265);
     let mut attempts = 0;
@@ -159,7 +159,7 @@ pub(super) fn generate_for(
     let boss = |x: i32, y: i32| x.abs().max(y.abs()) <= 15 && x.abs().min(y.abs()) < 12;
     for (i, &(cx, cy)) in centers.iter().enumerate() {
         if i >= ordinary {
-            treasure_room(&mut map, cx, cy, treasure);
+            treasure_room(&mut map, cx, cy, treasure_spawner);
             continue;
         }
         let radius = half[i].0;
@@ -288,7 +288,7 @@ pub(super) fn generate_for(
     Ok(map)
 }
 
-fn treasure_room(map: &mut Map, cx: i32, cy: i32, [button, spawner, dart]: [u16; 3]) {
+fn treasure_room(map: &mut Map, cx: i32, cy: i32, spawner: u16) {
     // Floor rails, a button alcove and a lower side entry are visible here; dimensions are reconstructed: https://www.youtube.com/watch?v=o90GtXTf9Mw&t=720
     let cy = cy - TREASURE_ENTRY_RISE;
     let inside = |x: i32, y: i32| {
@@ -316,11 +316,5 @@ fn treasure_room(map: &mut Map, cx: i32, cy: i32, [button, spawner, dart]: [u16;
             };
         }
     }
-    map.cells[((cy - 12) * map.width + cx) as usize].object = Some(button);
-    map.cells[(cy * map.width + cx) as usize].object = Some(spawner);
-    for dy in [-4, -2, 0, 2, 4] {
-        for dx in [-TREASURE_HALF_WIDTH, TREASURE_HALF_WIDTH] {
-            map.cells[((cy + dy) * map.width + cx + dx) as usize].object = Some(dart);
-        }
-    }
+    map.cells[((cy - 1) * map.width + cx) as usize].object = Some(spawner);
 }

@@ -37,6 +37,64 @@ fn flat_nonrealm(content: Arc<Content>) -> World {
     World::in_domain(content, Arc::new(flat_map(128)), WorldDomain::NonRealm).unwrap()
 }
 
+#[test]
+fn snake_pit_treasure_button_reveals_the_sourced_guard() -> Result<()> {
+    const DART: u16 = 0xe25;
+    const GUARD: u16 = 0xe26;
+    const BUTTON: u16 = 0xe27;
+    const SPAWNER: u16 = 0xe28;
+    let content = Arc::new(crate::world::test_content());
+    let map = crate::dungeon::generate_selected(&content, "snake-pit", 0)?;
+    let mut w = World::in_domain(content, Arc::new(map), WorldDomain::NonRealm)?;
+    let player = crate::world::movement_tests::test_player(&mut w);
+    let rooms: Vec<_> = w.entities.of_kind(SPAWNER).map(|e| e.pos).collect();
+    assert!(!rooms.is_empty(), "seed 0 must have a treasure room");
+    let advance = |w: &mut World, ticks| -> Result<()> {
+        for _ in 0..ticks {
+            w.now += 50;
+            w.xml_step()?;
+            drain_events(w)?;
+        }
+        Ok(())
+    };
+    for center in rooms {
+        w.players.get_mut(&player).unwrap().pos = center;
+        advance(&mut w, 30)?;
+        let guard = w
+            .entities
+            .of_kind(GUARD)
+            .find(|e| e.home.distance(center) < 1.)
+            .context("recovered MakeMinions did not create the treasure Guard")?;
+        assert_eq!(guard.size, 0, "Guard revealed before the switch");
+        let id = guard.id;
+        let button_pos = {
+            let mut buttons = w
+                .entities
+                .of_kind(BUTTON)
+                .filter(|e| e.home.distance(center) <= 12.);
+            let button = buttons.next().context("treasure room has no switch")?;
+            assert!(buttons.next().is_none(), "duplicate treasure switches");
+            assert_eq!(*button.parent, Some(id));
+            button.pos
+        };
+        assert_eq!(w.child_entities(id).filter(|e| e.kind == DART).count(), 10);
+        w.players.get_mut(&player).unwrap().pos = button_pos;
+        advance(&mut w, 10)?;
+        assert!(
+            w.entities[&id].size > 0,
+            "treasure switch left the Guard invisible"
+        );
+        assert_eq!(
+            w.entities
+                .of_kind(GUARD)
+                .filter(|e| e.home.distance(center) < 1.)
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn drain_events(w: &mut World) -> Result<()> {
     if w.pending_terminal_events().is_empty() && w.delivery_events().is_empty() {
         return Ok(());

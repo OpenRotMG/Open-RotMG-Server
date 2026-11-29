@@ -314,12 +314,12 @@ for step in (1,2,3):
     if step==2:attrs['object']='Red Wall'
     if step==3:attrs['clearObject']='true'
     overlay(f'abyss/exit{step}.jm',['...']*3,{'.':attrs},f'exit transition{step}: warning floor, closed wall, then explicit reopened object layer')
-rows=[list('.'*23) for _ in range(23)]
-legend={'.':dict(ground='Brown Closed'),'B':dict(ground='Brown Closed',object='Snakepit Button'),'D':dict(ground='Brown Closed',object='Snakepit Dart Thrower')}
-rows[11][5]='B'
-for y in (6,16):
-    for x in (6,11,16):rows[y][x]='D'
-overlay('snake_pit/snakepit_treasure2.jm',[''.join(r) for r in rows],legend,'authored rail chamber with1 button and6 dart actors; emitter supplies its guard')
+rows=[' '*5+'B'+' '*5]+[' '*11]*15
+for y in range(7,16,2):rows[y]='D'+' '*9+'D'
+template('snake_pit/snakepit_treasure2.jm',rows,{'B':dict(object='Snakepit Button'),'D':dict(object='Snakepit Dart Thrower')},
+         'data/reference/release-7.0/xml/dungeons/snakePit.xml:93-98,150; 1cacae53:src/dungeon/snake.rs::treasure_room; June 2012 footage https://www.youtube.com/watch?v=Sm5wbpLSd2A; https://web.archive.org/web/20130515200521/https://forums.wildshadow.com/wiki/realm-mad-god/snake-pit',
+         "One switch in the northern alcove, inside the Guard's 11-tile order range. Keep ten reconstructed dart positions on the rails and preserve the generated ground. The original JM is unavailable.",
+         anchor=(5,10))
 
 # Beach is genuinely unseeded. Retain the existing candidate's island,16 umbrellas,
 # 32 towels, partial wooden stage and4 braziers as concrete authored cells.

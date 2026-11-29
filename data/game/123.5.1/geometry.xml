@@ -8866,36 +8866,28 @@
     </Pattern>
     <Anchor x="1" y="1" />
   </Template>
-  <Template id="snake_pit/snakepit_treasure2.jm" width="23" height="23" rotation="fixed" rooms="1" provenance="authored" origin="authored absent snake_pit/snakepit_treasure2.jm; recovered PlaceMap call and selected properties" reason="Authored concrete overlay: authored rail chamber with1 button and6 dart actors; emitter supplies its guard; exact lost geometry unavailable, no historical acceptance.">
-    <CharMap char="." ground="Brown Closed" />
-    <CharMap char="B" ground="Brown Closed" object="Snakepit Button" />
-    <CharMap char="D" ground="Brown Closed" object="Snakepit Dart Thrower" />
+  <Template id="snake_pit/snakepit_treasure2.jm" width="11" height="16" rotation="fixed" rooms="1" provenance="authored" origin="data/reference/release-7.0/xml/dungeons/snakePit.xml:93-98,150; 1cacae53:src/dungeon/snake.rs::treasure_room; June 2012 footage https://www.youtube.com/watch?v=Sm5wbpLSd2A; https://web.archive.org/web/20130515200521/https://forums.wildshadow.com/wiki/realm-mad-god/snake-pit" reason="One switch in the northern alcove, inside the Guard's 11-tile order range. Keep ten reconstructed dart positions on the rails and preserve the generated ground. The original JM is unavailable.">
+    <CharMap char="B" object="Snakepit Button" />
+    <CharMap char="D" object="Snakepit Dart Thrower" />
     <Pattern>
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......D....D....D......" />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value=".....B................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......D....D....D......" />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
-      <Row value="......................." />
+      <Row value="     B     " />
+      <Row value="           " />
+      <Row value="           " />
+      <Row value="           " />
+      <Row value="           " />
+      <Row value="           " />
+      <Row value="           " />
+      <Row value="D         D" />
+      <Row value="           " />
+      <Row value="D         D" />
+      <Row value="           " />
+      <Row value="D         D" />
+      <Row value="           " />
+      <Row value="D         D" />
+      <Row value="           " />
+      <Row value="D         D" />
     </Pattern>
-    <Anchor x="11" y="11" />
+    <Anchor x="5" y="10" />
   </Template>
   <Template id="beachzone.jm" width="136" height="127" rotation="fixed" rooms="1" provenance="authored" origin="authored Beach candidate from src/dungeon/beach.rs::generate; selected123.5.0 guide citation and data/README.md" reason="Unseeded authored island geometry preserving16 Beach Umbrellas,32 towels,4 braziers,5 Bridge Light stage cells, Masked Party God and living return; no Beach Ball or palm placement is claimed; formula normalized independently, not authenticated original cells. Source dungeons.xml width256/centerStartRoom remain generator-owned.">
     <CharMap char="0" ground="Bright Grass" />
@@ -9768,7 +9760,7 @@
   <Generator id="snake-pit" kind="snake" seed="world" width="128" height="128" padding="1" start="start" boss="end" center="none" mainBranchMin="6" mainBranchMax="6" subBranchesMin="10" subBranchesMax="10" subBranchMin="1" subBranchMax="2" corridorLengthMin="3" corridorLengthMax="6" corridorWidthMin="4" corridorWidthMax="4" randomizeReplacements="true" provenance="corrected" origin="data/reference/release-7.0/xml/dungeons.xml:Snake Pit" reason="Selected recovered dungeon dimensions/branches/corridors/room probabilities/placements and paint literals; missing assets visibly authored. Geometry defaults below are authored, not recovered engine facts. Explicit Room MaxCount is retained; only absent caps default to1 for start/end and4096 for other room categories as an authored safety bound. Room padding carries literal MinPadding as the minimum spacing constraint; only absence uses authored1, never replacing a specified0. Explicit paired room hallway lengths remain corridor overrides including0..0; absent pairs inherit the generator span without a fabricated room value.">
     <PlacementRoster role="room-snakes" objects="Fire Python, Brown Python, Yellow Python, Greater Pit Snake, Greater Pit Viper" provenance="authored" origin="cd755e49:src/dungeon/snake.rs" reason="Preserve the existing order of selected residents and interactive scenery." />
     <PlacementRoster role="rooms" objects="Portal of Cowardice, Stheno the Snake Queen, Snake Grate, Destructible Brown Wall" provenance="authored" origin="cd755e49:src/dungeon/snake.rs:159-194,242-262,313-317" reason="Selected actors used by the live reconstructed layout; retain placement topology, order and RNG." />
-    <PlacementRoster role="treasure" objects="Snakepit Button, Snakepit Guard Spawner, Snakepit Dart Thrower" provenance="authored" origin="cd755e49:src/dungeon/snake.rs:159-194,242-262,313-317" reason="Selected actors used by the live reconstructed layout; retain placement topology, order and RNG." />
+    <PlacementRoster role="treasure" objects="Snakepit Guard Spawner" provenance="authored" origin="data/reference/release-7.0/xml/dungeons/snakePit.xml:2-19,93" reason="The spawner births the Guard, whose PlaceMap owns the switch and darts." />
     <Tile role="background" ground="Composite" />
     <Tile role="hallway" ground="Brown Closed">
       <Choice prob=".95" object="Destructible Brown Wall" />
