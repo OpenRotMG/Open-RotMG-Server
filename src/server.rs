@@ -1427,7 +1427,7 @@ fn input(
             return Ok(None);
         }
         76 => {
-            r.i32()?;
+            let time = r.i32()?;
             let bullet = r.u8()?;
             let target = r.i32()?;
             let killed = r.u8()?;
@@ -1437,7 +1437,7 @@ fn input(
                 lifecycle::protocol("invalid predicted enemy death flag")
             );
             let id = character("enemy hit report before character")?;
-            Box::new(move |w| w.native_enemy_hit(id, bullet, target, killed == 1))
+            Box::new(move |w| w.native_enemy_hit(id, time, bullet, target, killed == 1))
         }
         48 => {
             r.done()?;

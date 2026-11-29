@@ -10,6 +10,7 @@ pub(super) fn shot(w: &World, owner: i32, kind: u16, index: u8) -> Bullet {
         source_kind: kind,
         id: 255,
         friendly: false,
+        client_shot_ms: None,
         start: Pos { x: 8.5, y: 8.5 },
         pos: Pos { x: 8.5, y: 8.5 },
         angle: 0.,
@@ -790,20 +791,21 @@ fn reported_native_enemy_hits_land_once_within_projectile_reach() {
         b.id = bullet;
         b.angle = -std::f32::consts::FRAC_PI_2;
         b.damage = 30;
-        w.bullets.push(b);
+        b.client_shot_ms = Some(1000);
+        w.client_bullets.push(b);
     };
     fire(&mut w, 1);
-    w.native_enemy_hit(id, 1, far, false).unwrap();
+    w.native_enemy_hit(id, 1000, 1, far, false).unwrap();
     assert_eq!(
         w.entities[&far].hp, 2000,
         "hit beyond the projectile's reach"
     );
-    w.native_enemy_hit(id, 1, near, false).unwrap();
+    w.native_enemy_hit(id, 1000, 1, near, false).unwrap();
     assert_eq!(w.entities[&near].hp, 1970, "reported hit was not applied");
-    w.native_enemy_hit(id, 1, near, false).unwrap();
+    w.native_enemy_hit(id, 1000, 1, near, false).unwrap();
     assert_eq!(w.entities[&near].hp, 1970, "one bullet hit twice");
     fire(&mut w, 2);
-    w.native_enemy_hit(id, 2, weak, true).unwrap();
+    w.native_enemy_hit(id, 1000, 2, weak, true).unwrap();
     for _ in 0..12 {
         w.step();
     }
@@ -815,6 +817,54 @@ fn reported_native_enemy_hits_land_once_within_projectile_reach() {
     assert!(w.players[&id].predicted_deaths.is_empty());
     assert_eq!(w.entities[&near].hp, 1970);
     assert_eq!(w.players[&id].character.lifetime.projectile_hits, 2);
+}
+
+#[test]
+fn native_sword_hit_survives_a_competing_overlap_and_late_delivery() {
+    let (mut w, id) = fixture(0x18, false);
+    w.now = 1000;
+    let origin = Pos { x: 8.8, y: 8.5 };
+    let overlap = w
+        .spawn_entity(0x206, Pos { x: 9.2, y: 8.5 }, vec![])
+        .unwrap();
+    let target = w
+        .spawn_entity(0x206, Pos { x: 9.2, y: 9.2 }, vec![])
+        .unwrap();
+    w.entities.get_mut(&overlap).unwrap().hp = 1000;
+    let p = w.players.get_mut(&id).unwrap();
+    p.character.class = 0x31f;
+    p.character.items[0] = 0xa02;
+    p.character.base = [200, 100, 41, 5, 38, 37, 21, 42];
+    w.updates(id, false).unwrap();
+    let bullet = w.players[&id].next_bullet;
+    w.native_shoot_received(
+        id,
+        (1000, w.attack_epoch + Duration::from_millis(1000)),
+        bullet,
+        0xa02,
+        origin,
+        0.,
+    )
+    .unwrap();
+    for _ in 0..8 {
+        w.step();
+    }
+    w.native_enemy_hit(id, 1351, bullet, overlap, false)
+        .unwrap();
+    w.native_enemy_hit(id, 1300, bullet, target, true).unwrap();
+    w.native_enemy_hit(id, 1300, bullet, overlap, false)
+        .unwrap();
+    w.step();
+    crate::world::xml::tests::drain_events(&mut w).unwrap();
+    assert!(
+        !w.entities.contains_key(&target),
+        "client-selected target reappeared"
+    );
+    assert_eq!(
+        w.entities[&overlap].hp, 1000,
+        "server overlap or invalid report spent the native shot"
+    );
+    assert_eq!(w.players[&id].character.lifetime.projectile_hits, 1);
 }
 
 #[test]

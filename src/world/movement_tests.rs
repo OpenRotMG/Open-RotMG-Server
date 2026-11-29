@@ -189,7 +189,7 @@ fn native_berserk_shots_survive_position_correction() {
         };
         shoot(&mut world, 2000, 1).unwrap();
         let shots = world.players[&id].character.shots;
-        let projectiles = world.bullets.len();
+        let projectiles = world.client_bullets.len();
         world
             .correct_native_shot(id, 2000 + period, 2, kind, "fixture correction")
             .unwrap();
@@ -206,7 +206,7 @@ fn native_berserk_shots_survive_position_correction() {
         let p = &world.players[&id];
         assert_eq!(p.next_bullet, 4);
         assert_eq!(p.character.shots, shots);
-        assert_eq!(world.bullets.len(), projectiles);
+        assert_eq!(world.client_bullets.len(), projectiles);
         let error = shoot(&mut world, 2001 + 2 * period, 4).unwrap_err();
         assert!(error.to_string().contains("discarded attack too fast"));
         assert_eq!(world.players[&id].next_bullet, 4);
@@ -303,10 +303,10 @@ fn native_shots_trust_client_placement_without_moving_the_player() {
         );
         assert_eq!(p.character.shots, 2);
         assert!(p.goto_acks.is_empty());
-        assert_eq!(world.bullets.len(), 2);
+        assert_eq!(world.client_bullets.len(), 2);
         assert!(
             world
-                .bullets
+                .client_bullets
                 .iter()
                 .all(|b| b.owner == id && b.start.x == start.x && b.start.y == start.y)
         );

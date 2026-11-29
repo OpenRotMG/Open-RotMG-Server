@@ -800,6 +800,7 @@ impl World {
                 source_kind: p.character.class,
                 id: bullet,
                 friendly: true,
+                client_shot_ms: None,
                 start: pos,
                 pos,
                 angle,

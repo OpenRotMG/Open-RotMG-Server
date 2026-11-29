@@ -132,6 +132,15 @@ impl Player {
 }
 
 impl World {
+    fn reported_projectiles(&self, bullet: u8) -> &[Bullet] {
+        // Native SHOOT and server-emitted player volleys use disjoint halves of the byte ID space.
+        if bullet < 128 {
+            &self.client_bullets
+        } else {
+            &self.bullets
+        }
+    }
+
     fn predicted_death_target(&self, id: i32, target: i32) -> Option<&Entity> {
         let p = self.players.get(&id)?;
         if p.controller != Controller::Human || !p.active() || !p.known.contains(&target) {
@@ -145,6 +154,7 @@ impl World {
     pub fn native_enemy_hit(
         &mut self,
         id: i32,
+        client_ms: i32,
         bullet: u8,
         target: i32,
         killed: bool,
@@ -156,17 +166,23 @@ impl World {
         let Some(e) = self.predicted_death_target(id, target) else {
             return Ok(());
         };
-        let Some(index) = self.bullets.iter().position(|b| {
+        let projectiles = self.reported_projectiles(bullet);
+        let Some(index) = projectiles.iter().position(|b| {
             b.friendly
                 && b.owner == id
                 && b.id == bullet
+                && b.client_shot_ms.is_none_or(|fired| {
+                    client_ms
+                        .checked_sub(fired)
+                        .is_some_and(|age| age >= 0 && age as f32 <= b.spec.lifetime)
+                })
                 && !b.hit.contains(&-1)
                 && (b.spec.multi_hit || b.hit.is_empty())
                 && self.hittable(b, e)
         }) else {
             return Ok(());
         };
-        let b = &self.bullets[index];
+        let b = &projectiles[index];
         let reach = b.spec.speed * b.spec.lifetime / 10000.
             + b.spec.amplitude.abs()
             + b.spec.magnitude
@@ -182,16 +198,24 @@ impl World {
             );
             return Ok(());
         }
-        let mut bullets = std::mem::take(&mut self.bullets);
-        self.detached_bullets = bullets.len();
+        let mut bullets = if bullet < 128 {
+            std::mem::take(&mut self.client_bullets)
+        } else {
+            self.detached_bullets = self.bullets.len();
+            std::mem::take(&mut self.bullets)
+        };
         if self.bullet_hit(&mut bullets[index], target) && !bullets[index].hit.contains(&target) {
             // Retain the reported hit itself, so it still lands if the projectile expires first.
             self.owed_shots.push((bullets[index].clone(), target));
             bullets[index].hit.insert(target);
         }
-        bullets.append(&mut self.bullets);
-        self.bullets = bullets;
-        self.detached_bullets = 0;
+        if bullet < 128 {
+            self.client_bullets = bullets;
+        } else {
+            bullets.append(&mut self.bullets);
+            self.bullets = bullets;
+            self.detached_bullets = 0;
+        }
         Ok(())
     }
 
@@ -213,19 +237,17 @@ impl World {
             .get(&id)
             .context("enemy death report player missing")?;
         if self.predicted_death_target(id, target).is_some() {
-            let bullets = &self.bullets;
+            let born = self
+                .reported_projectiles(bullet)
+                .iter()
+                .find(|b| b.friendly && b.owner == id && b.id == bullet)
+                .map(|b| b.born);
             self.players
                 .get_mut(&id)
                 .unwrap()
                 .predicted_deaths
                 .entry(target)
-                .or_insert_with(|| {
-                    let born = bullets
-                        .iter()
-                        .find(|b| b.friendly && b.owner == id && b.id == bullet)
-                        .map(|b| b.born);
-                    (bullet, born)
-                });
+                .or_insert((bullet, born));
         }
         Ok(())
     }
@@ -243,13 +265,15 @@ impl World {
         for (id, target, bullet, born) in pending {
             let alive = self.predicted_death_target(id, target).is_some();
             if alive
-                && self.bullets.iter().any(|b| {
+                && (self.bullets.iter().any(|b| {
                     b.friendly
                         && b.owner == id
                         && b.id == bullet
                         && Some(b.born) == born
                         && !b.hit.contains(&target)
-                })
+                }) || self.owed_shots.iter().any(|(b, actor)| {
+                    b.is_client_shot(id, bullet) && *actor == target && Some(b.born) == born
+                }))
             {
                 continue;
             }
@@ -438,6 +462,8 @@ impl World {
         // Ruffle allocated the shot before the correction, even though no authoritative bullet survives.
         p.roll_damage(spec);
         p.consume_discarded_shot(id, time, bullet, count);
+        self.client_bullets
+            .retain(|b| !b.is_client_shot(id, bullet));
         Ok(())
     }
     pub fn correct_native_shot(

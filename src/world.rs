@@ -654,6 +654,7 @@ pub struct Bullet {
     pub source_kind: u16,
     pub id: u8,
     pub friendly: bool,
+    client_shot_ms: Option<i32>,
     pub start: Pos,
     pub pos: Pos,
     pub angle: f32,
@@ -674,6 +675,14 @@ impl Player {
     }
 }
 impl Bullet {
+    fn is_client_shot(&self, owner: i32, bullet: u8) -> bool {
+        self.owner == owner && self.id == bullet && self.client_shot_ms.is_some()
+    }
+
+    fn in_flight(&self, now: u64) -> bool {
+        now - self.born < self.spec.lifetime as u64
+    }
+
     pub fn position(&self, now: u64) -> Pos {
         let (x, y) = self
             .spec
@@ -842,6 +851,8 @@ pub struct World {
     pub players: BTreeMap<i32, Player>,
     pub guild: Option<(i32, i32)>,
     pub bullets: Vec<Bullet>,
+    // Native contacts must not compete with simulated collisions or their projectile budget.
+    client_bullets: Vec<Bullet>,
     // Collision callbacks can emit while the original batch is outside this vector.
     detached_bullets: usize,
     // Client-reported hits refused by terminal capacity outlive their projectile until they land.
@@ -3224,6 +3235,7 @@ impl World {
             players: BTreeMap::new(),
             guild: None,
             bullets: Vec::new(),
+            client_bullets: Vec::new(),
             detached_bullets: 0,
             owed_shots: Vec::new(),
             ability_state: abilities::State::default(),
@@ -4059,6 +4071,7 @@ impl World {
                 .flush(p.character.account, p.character.id, id, &self.name, true);
         }
         self.bullets.retain(|b| b.owner != id);
+        self.client_bullets.retain(|b| b.owner != id);
         tracing::info!(player = id, character = p.character.id, "player left");
         if p.controller == Controller::Human {
             crate::audit::record(
@@ -5180,6 +5193,10 @@ impl World {
             p.attack_count += 1;
         }
         let draw = p.roll_damage(&spec);
+        if native {
+            self.client_bullets
+                .retain(|b| !b.is_client_shot(id, bullet));
+        }
         // In-flight native SHOOT packets must still consume their counter/RNG draw.
         if p.paused
             || displaced
@@ -5216,7 +5233,12 @@ impl World {
                 }
         };
         let damage = (f64::from(draw) * multiplier) as i32;
-        self.bullets.push(Bullet {
+        let projectiles = if native {
+            &mut self.client_bullets
+        } else {
+            &mut self.bullets
+        };
+        projectiles.push(Bullet {
             damage_origin: enemy_damage::DamageOrigin {
                 context: crate::behavior::TerminalContext::PlayerKill {
                     world: self.xml.world,
@@ -5229,6 +5251,7 @@ impl World {
             source_kind: p.character.class,
             id: bullet,
             friendly: true,
+            client_shot_ms: native.then_some(time),
             start,
             pos: start,
             angle,
@@ -6500,7 +6523,7 @@ impl World {
             .map(|(i, q)| serde_json::json!({"id":i,"pos":q.pos,"name":q.character.name}))
             .collect();
         Ok(
-            serde_json::json!({"tick":self.tick,"time_ms":self.now,"player":id,"pos":p.pos,"character":p.character,"entities":entities,"xml":entities.iter().filter_map(|e|self.xml_diagnostics(e.id).map(|d|(e.id.to_string(),d))).collect::<BTreeMap<_,_>>(),"players":others,"bullets":self.bullets.len(),"own_projectiles":self.bullets.iter().filter(|b| b.friendly && b.owner == id).map(|b| serde_json::json!({"id":b.id,"start":b.start,"pos":b.pos,"angle":b.angle,"born":b.born})).collect::<Vec<_>>(),"pending":p.pending,"oxygen":p.oxygen}),
+            serde_json::json!({"tick":self.tick,"time_ms":self.now,"player":id,"pos":p.pos,"character":p.character,"entities":entities,"xml":entities.iter().filter_map(|e|self.xml_diagnostics(e.id).map(|d|(e.id.to_string(),d))).collect::<BTreeMap<_,_>>(),"players":others,"bullets":self.bullets.len(),"own_projectiles":self.bullets.iter().chain(&self.client_bullets).filter(|b| b.friendly && b.owner == id && b.in_flight(self.now)).map(|b| serde_json::json!({"id":b.id,"start":b.start,"pos":if b.client_shot_ms.is_some() { b.position(self.now) } else { b.pos },"angle":b.angle,"born":b.born})).collect::<Vec<_>>(),"pending":p.pending,"oxygen":p.oxygen}),
         )
     }
     fn loot_bag(&mut self, pos: Pos, owner: Option<i32>, mut items: Vec<i32>) -> Result<i32> {
@@ -6635,6 +6658,7 @@ impl World {
                 source_kind: kind,
                 id: e.bullet,
                 friendly: false,
+                client_shot_ms: None,
                 start: e.pos,
                 pos: e.pos,
                 angle,
@@ -6973,8 +6997,11 @@ impl World {
             }
         }
         bullets.retain(|b| {
-            self.now - b.born < b.spec.lifetime as u64
-                && !b.hit.contains(&-1)
+            b.in_flight(self.now) && !b.hit.contains(&-1) && (b.spec.multi_hit || b.hit.is_empty())
+        });
+        // Delivery grace outlives the projectile, not its valid contact frames or the simulation budget.
+        self.client_bullets.retain(|b| {
+            self.now - b.born < b.spec.lifetime as u64 + native_hits::REPORT_GRACE_MS
                 && (b.spec.multi_hit || b.hit.is_empty())
         });
         bullets.append(&mut self.bullets);
