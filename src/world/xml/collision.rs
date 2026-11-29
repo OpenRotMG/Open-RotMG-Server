@@ -3,7 +3,7 @@ use super::*;
 enum GeometryUse {
     Placement,
     Birth,
-    Movement(i32),
+    Movement { id: i32, from: Pos },
 }
 
 fn grants_ground(
@@ -39,7 +39,10 @@ impl World {
         self.xml_geometry(
             actor.kind,
             pos,
-            GeometryUse::Movement(actor.id),
+            GeometryUse::Movement {
+                id: actor.id,
+                from: actor.pos,
+            },
             &[actor.id],
             None,
         )
@@ -148,7 +151,7 @@ impl World {
                         // Actors can spawn into their declared terrain before entering the movement state.
                         || definition.is_some_and(|d| grants_ground(d, d.states.iter().map(|s| s.id), ground))
                 }
-                GeometryUse::Movement(id) => {
+                GeometryUse::Movement { id, .. } => {
                     (self.xml.unstarted.contains(&id) && initial_grant())
                         || self.xml_activations(id).any(|(activation, states)| {
                             self.xml_program(*activation)
@@ -160,6 +163,9 @@ impl World {
                 return Ok(false);
             }
         }
+        // Short steps must be able to leave a solid cell the actor already occupies.
+        let existing_overlap = matches!(usage, GeometryUse::Movement { from, .. }
+            if from.x.floor() == pos.x.floor() && from.y.floor() == pos.y.floor());
         let loot = crate::world::LOOT_BAGS.contains(&kind);
         let mut under_scenery = false;
         let clear = self
@@ -176,7 +182,8 @@ impl World {
                 under_scenery |= scenery;
                 // A corpse in terminal custody is leaving; its reservation must not deadlock neighbours' publications.
                 (!e.reserved || self.xml.terminal_leases.contains_key(&e.id))
-                    && (scenery
+                    && (existing_overlap
+                        || scenery
                         || !if is_npc {
                             o.enemy_occupy_square || o.full_occupy
                         } else {

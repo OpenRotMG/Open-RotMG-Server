@@ -38,6 +38,49 @@ fn flat_nonrealm(content: Arc<Content>) -> World {
 }
 
 #[test]
+fn red_demon_minions_escape_existing_solid_overlap() -> Result<()> {
+    const RED_DEMON: u16 = 0x668;
+    const IMP: u16 = 0x669;
+    const GREY_WALL: u16 = 0x120;
+    let (mut w, player) = crate::world::movement_tests::fixture(0x18, false);
+    w.prepared_seed = Some(71);
+    let origin = Pos { x: 8.5, y: 8.5 };
+    let p = w.players.get_mut(&player).unwrap();
+    p.pos = Pos { x: 13.5, y: 8.5 };
+    p.newbie_until = 0;
+    let parent = spawn(&mut w, RED_DEMON, origin.x, origin.y);
+    w.xml_step()?;
+    assert_eq!(w.child_entities(parent).count(), 11);
+    assert!(
+        w.child_entities(parent)
+            .all(|e| e.pos.distance(origin) == 0.)
+    );
+
+    // Scenery can be laid over living enemies after birth, e.g. by a map stamp.
+    spawn(&mut w, GREY_WALL, origin.x, origin.y);
+    spawn(&mut w, GREY_WALL, 10.5, 8.5);
+    assert!(!w.xml_birth_placeable(IMP, origin, &[])?);
+    for _ in 0..40 {
+        w.now += 50;
+        w.xml_step()?;
+        assert!(
+            w.child_entities(parent)
+                .all(|e| e.pos.x.floor() != 10. || e.pos.y.floor() != 8.)
+        );
+    }
+    let moved: Vec<_> = w.child_entities(parent).map(|e| e.pos).collect();
+    assert_eq!(moved.len(), 11);
+    assert!(
+        moved
+            .iter()
+            .all(|pos| pos.x.floor() != 8. || pos.y.floor() != 8.),
+        "minions stuck inside wall: {moved:?}"
+    );
+    assert!(moved.iter().any(|pos| pos.distance(moved[0]) > 0.1));
+    Ok(())
+}
+
+#[test]
 fn snake_pit_treasure_button_reveals_the_sourced_guard() -> Result<()> {
     const DART: u16 = 0xe25;
     const GUARD: u16 = 0xe26;
