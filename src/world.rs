@@ -2029,17 +2029,23 @@ impl Directory {
         destination: i32,
     ) -> Result<(i32, Vec<u8>, String)> {
         self.retire_transfer_grants();
-        // Live Nov 27: a transfer interrupted before departure kept its admission for 120 s, so every portal kicked
-        // the player. While the character is still live here, its never-departed grants are dead and replaceable.
+        // Live Nov 27/29: an interrupted transfer (before or after departure, e.g. the client reconnected to the
+        // Nexus instead) kept its admission for 120 s, so every portal kicked the player. While the character is
+        // live and not departing, no unconsumed grant can ever complete (consume requires the origin to release it).
         if self.worlds.values().any(|w| {
-            w.players
-                .values()
-                .any(|p| p.character.account == account && p.character.id == character)
+            w.players.values().any(|p| {
+                p.character.account == account && p.character.id == character && !p.departing
+            })
         }) {
             let stale: Vec<_> = self
                 .grants
                 .iter()
-                .filter(|(_, g)| g.account == account && g.authority.state() == 0)
+                .filter(|(_, g)| {
+                    g.account == account
+                        && g.authority.state()
+                            & (TRANSFER_WRITE | TRANSFER_CONSUMED | TRANSFER_ADMITTED)
+                            == 0
+                })
                 .map(|(key, _)| key.clone())
                 .collect();
             for key in stale {
