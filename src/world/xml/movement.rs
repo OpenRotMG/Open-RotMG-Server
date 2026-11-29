@@ -12,6 +12,9 @@ fn tiles_per_second(b: &Behavior) -> f64 {
 fn stop(b: &Behavior) -> f64 {
     n(b, F::Range)
 }
+fn outside_spawn_range(actor: &Entity, b: &Behavior) -> bool {
+    f64::from(actor.pos.distance(actor.home)) > n(b, F::Range)
+}
 fn turn_to(current: f64, target: f64) -> f64 {
     use std::f64::consts::{PI, TAU};
     (target - current + PI).rem_euclid(TAU) - PI
@@ -154,7 +157,7 @@ impl World {
             K::Shadow => distance().is_some_and(|d| d > n(b, F::Range) || d > 30.),
             K::KeepDistance => distance().is_some_and(|d| (d - n(b, F::Distance)).abs() > 0.05),
             K::StayBack => distance().is_some_and(|d| d < n(b, F::Distance)),
-            K::StayCloseToSpawn => f64::from(e.pos.distance(e.home)) > n(b, F::Range),
+            K::StayCloseToSpawn => outside_spawn_range(e, b),
             K::Orbit => self.xml_anchor(b, step.token.scope)?.is_some(),
             K::Protect => self.xml_anchor(b, step.token.scope)?.is_some_and(|a| {
                 f64::from(e.pos.distance(self.entities[&a].pos)) > n(b, F::ProtectionRange)
@@ -457,7 +460,14 @@ impl World {
                     };
                 }
             }
-            K::StayCloseToSpawn => goal = e.home,
+            K::StayCloseToSpawn => {
+                // Release 7.0 behavior.cc:1408–1426 yields the movement bucket inside the leash, not at spawn.
+                if !outside_spawn_range(e, b) {
+                    self.xml.motions.remove(&step.token);
+                    return Ok(false);
+                }
+                goal = e.home;
+            }
             K::BackAndForth => {
                 if pos.distance(goal) < 0.01 {
                     m.direction = -m.direction;

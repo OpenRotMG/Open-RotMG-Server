@@ -416,6 +416,98 @@ fn medusa_wander_repicks_within_distance_budget() {
 }
 
 #[test]
+fn limon_releases_stay_close_to_spawn_on_sprite_conveyors() -> Result<()> {
+    let content = Arc::new(crate::world::test_content());
+    let seed = 0;
+    let map = crate::dungeon::generate_selected(&content, "sprite-world", seed)?;
+    let trace = |map: Map| -> Result<Vec<(u64, Pos, u8, f32)>> {
+        let mut w = World::in_domain(content.clone(), Arc::new(map), WorldDomain::NonRealm)?;
+        w.prepared_seed = Some(seed);
+        let (id, home) = w
+            .entities
+            .of_kind(0xd06)
+            .map(|e| (e.id, e.home))
+            .next()
+            .unwrap();
+        let player = crate::world::movement_tests::test_player(&mut w);
+        let p = w.players.get_mut(&player).unwrap();
+        p.pos = home;
+        p.newbie_until = 0;
+        let phase = |w: &World| {
+            let actor = &w.xml.actors[&id];
+            actor
+                .path()
+                .iter()
+                .any(|&state| actor.definition().states[state as usize].name == "circle_player")
+        };
+        for at in (0..=3000).step_by(50) {
+            w.now = at;
+            w.xml_step()?;
+            if phase(&w) {
+                break;
+            }
+        }
+        assert!(phase(&w), "Limon never entered his first attack phase");
+        // Isolate a crossing at seed 0's west conveyor from the opening Wander's heading.
+        let west = |distance: f32| Pos {
+            x: home.x - distance,
+            y: home.y,
+        };
+        w.position_entity(id, west(7.25))?;
+        w.players.get_mut(&player).unwrap().pos = west(9.);
+        let mut trace = Vec::new();
+        for tick in 0..=40 {
+            if tick != 0 {
+                w.now += 50;
+                w.xml_step()?;
+            }
+            let pos = w.entities[&id].pos;
+            trace.push((
+                tick,
+                pos,
+                w.map.cell(pos.x, pos.y).unwrap().ground,
+                pos.distance(home),
+            ));
+        }
+        assert!(phase(&w));
+        Ok(trace)
+    };
+    let moving = trace(map.clone())?;
+    let mut ordinary = map;
+    for cell in &mut ordinary.cells {
+        if (0xa1..=0xa4).contains(&cell.ground) {
+            cell.ground = 0xa0;
+        }
+    }
+    let ordinary = trace(ordinary)?;
+    assert!(content.pushes[&moving[0].2] != (0., 0.));
+    assert!(
+        moving
+            .iter()
+            .zip(ordinary)
+            .all(|(a, b)| a.1.distance(b.1) < 0.0001),
+        "enemy trajectory changed with ground push"
+    );
+    println!("Sprite World seed {seed}, (tick, position, ground, radius): {moving:?}");
+    assert!(moving[1].3 < 7., "initial return must cross the leash");
+    for samples in moving.windows(3) {
+        let (a, b, c) = (samples[0].1, samples[1].1, samples[2].1);
+        let dot = (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y);
+        if dot < 0. {
+            assert!(
+                a.distance(b).max(b.distance(c)) <= 0.451,
+                "snap-back exceeded the 0.45-tile Circle step: {samples:?}"
+            );
+        }
+    }
+    assert!(
+        moving.iter().all(|sample| sample.3 >= 4.9),
+        "return kept dragging Limon home instead of releasing to Circle"
+    );
+    Ok(())
+}
+
+#[test]
 fn dungeon_wander_resumes_at_walls_without_entering_them() {
     let content = Arc::new(crate::world::test_content());
     let mut stalls = Vec::new();
