@@ -146,7 +146,7 @@ fn entrance_lease_requires_every_closed_hidden_condition_and_valid_metadata() {
     );
     let cycle = &mut d.endgame.realms.get_mut(&-3).unwrap().cycle;
     for root in cycle.remaining.clone() {
-        assert!(cycle.defeated(root, 0));
+        assert!(cycle.resolve(root, 0));
     }
     assert!(!d.realm_entrance_reserves_position(portal).unwrap());
     assert_ne!(
@@ -220,7 +220,7 @@ fn closed_hidden_predecessors_release_space_without_deleting_owned_entities() {
         holds.push(d.hold_initial_entry(*origin).unwrap().unwrap());
         let record = d.endgame.realms.get_mut(origin).unwrap();
         for root in record.cycle.remaining.clone() {
-            assert!(record.cycle.defeated(root, 0));
+            assert!(record.cycle.resolve(root, 0));
         }
         d.worlds.get_mut(origin).unwrap().admission_open = false;
         bindings.push((*origin, record.portal.unwrap()));

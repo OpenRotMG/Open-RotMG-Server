@@ -54,7 +54,7 @@ impl RealmCycle {
             stage: RealmStage::Open,
         })
     }
-    pub fn defeated(&mut self, id: i32, now: u64) -> bool {
+    pub fn resolve(&mut self, id: i32, now: u64) -> bool {
         if self.stage != RealmStage::Open || !self.remaining.remove(&id) {
             return false;
         }

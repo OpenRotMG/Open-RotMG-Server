@@ -75,7 +75,7 @@ impl Snapshot {
             max_players: world.max_players,
             admission_open: world.admission_open,
             bags_empty: world.bag_expiry.is_empty(),
-            critical: !world.critical_deaths.is_empty(),
+            critical: !world.critical_deaths.is_empty() || world.event_waiting.is_some(),
             portal_ids: world.portal_ids.clone(),
             portal_displays: if world.template_id() == Some("nexus") {
                 world

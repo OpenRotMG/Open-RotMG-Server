@@ -121,6 +121,15 @@ impl ForcedTransfer {
     }
 }
 fn seal_realm(world: &mut World, grants: &mut BTreeMap<Vec<u8>, Grant>, origin: i32) {
+    if let Some(source) = world.event_waiting.take() {
+        let kind = world.event_choice.take();
+        tracing::info!(
+            origin,
+            source,
+            ?kind,
+            "Realm closed before pending event could spawn"
+        );
+    }
     world.admission_open = false;
     world.oryx_notice("I HAVE CLOSED THIS REALM! YOU WILL NOT LIVE TO SEE THE LIGHT OF DAY!");
     grants.retain(|_, g| g.destination != origin);
@@ -509,29 +518,18 @@ impl Directory {
                 continue;
             };
             let cycle = &mut record.cycle;
+            if cycle.admits()
+                && let Some(source) = world.event_waiting
+            {
+                admit_realm_event(world, *origin, cycle, source);
+            }
             for id in deaths {
-                if cycle.admits() && cycle.remaining.contains(&id) {
-                    match world.earn_realm_event(id) {
-                        Ok(realm_events::EventAdmission::Spawned(event)) => {
-                            assert!(
-                                cycle.remaining.insert(event),
-                                "summoned event already counted"
-                            );
-                        }
-                        Ok(realm_events::EventAdmission::Waiting) => {
-                            world.critical_deaths.push(id);
-                            continue;
-                        }
-                        Err(error) => {
-                            tracing::error!(origin, hero=id, %error, "earned Realm event initialization refused; retained for retry");
-                            world.critical_deaths.push(id);
-                            continue;
-                        }
-                        Ok(realm_events::EventAdmission::Miss) => {}
-                    }
+                if cycle.admits() && cycle.remaining.contains(&id) && world.event_waiting.is_none()
+                {
+                    admit_realm_event(world, *origin, cycle, id);
                 }
                 let killer = world.critical_killers.remove(&id);
-                if cycle.defeated(id, now) {
+                if cycle.resolve(id, now) {
                     if let Some((kind, player)) = killer {
                         world.realm_killed_notice(kind, &player);
                     }
@@ -549,6 +547,10 @@ impl Directory {
             }
             if record.enabled && cycle.admits() && now >= record.next_taunt {
                 record.next_taunt = now + REMAINING_TAUNT_MS;
+                world.resolve_absent_realm_quests(*origin, cycle, now);
+                if !cycle.admits() {
+                    seal_realm(world, &mut self.grants, *origin);
+                }
                 match world.remaining_taunt(&cycle.remaining) {
                     Ok(Some((kind, count, text))) => {
                         world.oryx_notice(&text);
@@ -943,7 +945,50 @@ impl Directory {
         }))
     }
 }
+fn admit_realm_event(world: &mut World, origin: i32, cycle: &mut RealmCycle, source: i32) {
+    use realm_events::EventAdmission;
+    // Only an admitted event is a quest; a blocked site must not keep its defeated source on the roster.
+    match world.earn_realm_event(source) {
+        Ok(EventAdmission::Spawned(event)) => {
+            assert!(
+                cycle.remaining.insert(event),
+                "summoned event already counted"
+            );
+        }
+        Ok(EventAdmission::Miss | EventAdmission::Waiting) => {}
+        Err(error) => {
+            tracing::error!(origin, source, %error, "Realm event admission refused");
+        }
+    }
+}
+
 impl World {
+    fn resolve_absent_realm_quests(&self, origin: i32, cycle: &mut RealmCycle, now: u64) {
+        let heirs: BTreeSet<_> = self
+            .quest_ids
+            .iter()
+            .map(|id| &self.entities[id])
+            .filter(|e| self.xml.quest_carriers.contains(&e.kind))
+            .filter_map(|e| *e.quest)
+            .collect();
+        let absent: Vec<_> = cycle
+            .remaining
+            .iter()
+            .copied()
+            // Pending terminals stay resident until their durable defeat or replacement is published.
+            .filter(|id| !self.entities.contains_key(id) && !heirs.contains(id))
+            .collect();
+        for id in absent {
+            cycle.resolve(id, now);
+            tracing::warn!(
+                origin,
+                quest = id,
+                remaining = cycle.remaining.len(),
+                "Realm quest left without a defeat or successor"
+            );
+        }
+    }
+
     fn initial_closure_actor(&self, e: &Entity) -> bool {
         match self.xml_game().site_role(e.kind) {
             Some(SiteRole::Hero) => true,
@@ -1366,7 +1411,7 @@ fn eight_realm_closures_keep_held_predecessors_across_two_replacement_generation
             holds.push(d.hold_initial_entry(*origin).unwrap().unwrap());
             let cycle = &mut d.endgame.realms.get_mut(origin).unwrap().cycle;
             for root in cycle.remaining.clone() {
-                assert!(cycle.defeated(root, 0));
+                assert!(cycle.resolve(root, 0));
             }
             assert!(cycle.advance(crate::endgame::CLOSE_DELAY_MS));
             assert!(cycle.advance(crate::endgame::CLOSE_DELAY_MS + crate::endgame::EARTHQUAKE_MS));
@@ -1546,9 +1591,11 @@ fn pending_event_does_not_block_other_defeats_in_the_realm_cycle() {
         let world = &directory.worlds[&-3];
         assert_eq!(world.event_waiting, Some(defeated[0]));
         assert_eq!(world.event_reserves.len(), reserves);
-        assert_eq!(world.critical_deaths, vec![defeated[0]]);
+        assert!(world.critical_deaths.is_empty());
         let mut expected = initial.clone();
-        expected.remove(&defeated[1]);
+        for id in &defeated {
+            expected.remove(id);
+        }
         assert_eq!(directory.endgame.realms[&-3].cycle.remaining, expected);
         assert!(directory.endgame.realms[&-3].cycle.admits() && world.admission_open);
         assert_eq!(directory.endgame.realms[&1].cycle.remaining, other);
@@ -1569,12 +1616,106 @@ fn pending_event_does_not_block_other_defeats_in_the_realm_cycle() {
     let world = &directory.worlds[&-3];
     assert_eq!(world.event_waiting, None);
     assert_eq!(world.event_reserves.len(), reserves - 1);
+    let remaining = &directory.endgame.realms[&-3].cycle.remaining;
+    assert!(defeated.iter().all(|id| !remaining.contains(id)));
+    assert_eq!(remaining.len(), initial.len() - 1);
     assert!(
-        !directory.endgame.realms[&-3]
-            .cycle
-            .remaining
-            .contains(&defeated[0])
+        remaining
+            .difference(&initial)
+            .all(|id| world.entities.contains_key(id))
     );
+}
+
+#[cfg(test)]
+#[test]
+fn blocked_pending_event_does_not_keep_the_realm_open() -> Result<()> {
+    let content = Arc::new(crate::world::test_content());
+    let mut directory = Directory::fixture(content.clone(), 16, 12351, Some(12351), 1)?;
+    let origin = -3;
+    let world = directory.worlds.get_mut(&origin).unwrap();
+    let pos = Pos { x: 12.5, y: 12.5 };
+    let root = world.spawn_site_actor(0xd56, pos, SiteRole::Event, false)?;
+    let root = world.remove_entity(root);
+    let area = realm_setpieces::Area {
+        x: 12,
+        y: 12,
+        width: 1,
+        height: 1,
+    };
+    let site = world.capture_event_site(area, [12 * world.map.width as usize + 12])?;
+    world.event_reserves.push(realm_events::ReservedEvent {
+        game: world.content.game.as_ref().unwrap().clone(),
+        root,
+        children: vec![],
+        site,
+    });
+    let mut ch = Character::fresh(content.get(crate::content::WIZARD)?)?;
+    ch.id = 1;
+    ch.account = 1;
+    let player = world.enter(ch, None)?;
+    world.players.get_mut(&player).unwrap().pos = pos;
+    let [first, last]: [i32; 2] = world
+        .hero_identities()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    world.event_waiting = Some(first);
+    world.event_choice = Some(0xd56);
+    for hero in [first, last] {
+        let world = directory.worlds.get_mut(&origin).unwrap();
+        world.defeat_entity(hero)?;
+        crate::world::xml::tests::drain_events(world)?;
+        assert!(!world.entities.contains_key(&hero));
+        directory.endgame_step(&[origin]);
+    }
+    let world = &directory.worlds[&origin];
+    assert_eq!(world.event_waiting, None);
+    assert_eq!(world.event_reserves.len(), 1);
+    assert!(!world.admission_open);
+    let cycle = &directory.endgame.realms[&origin].cycle;
+    assert!(cycle.remaining.is_empty());
+    assert_eq!(
+        cycle.stage,
+        RealmStage::Closing {
+            deadline: crate::endgame::CLOSE_DELAY_MS
+        }
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn realm_quest_reconciliation_preserves_a_transformed_carrier() -> Result<()> {
+    let content = Arc::new(crate::world::test_content());
+    let mut directory = Directory::fixture(content, 16, 12351, Some(12351), 1)?;
+    let origin = -3;
+    let world = directory.worlds.get_mut(&origin).unwrap();
+    let root = world.spawn_site_actor(0x675, Pos { x: 50.5, y: 50.5 }, SiteRole::Closure, false)?;
+    directory.endgame.realms.get_mut(&origin).unwrap().cycle =
+        RealmCycle::new(BTreeSet::from([root]))?;
+    world.defeat_entity(root)?;
+    crate::world::xml::tests::drain_events(world)?;
+    assert!(!world.entities.contains_key(&root));
+    let heir = world
+        .actors()
+        .find(|e| e.kind == 0x6c2 && e.quest == Some(root))
+        .unwrap()
+        .id;
+    directory.tick = REMAINING_TAUNT_MS / 50;
+    directory.endgame_step(&[origin]);
+    assert_eq!(
+        directory.endgame.realms[&origin].cycle.remaining,
+        BTreeSet::from([root])
+    );
+    let world = directory.worlds.get_mut(&origin).unwrap();
+    world.remove_entity(heir);
+    assert!(world.critical_deaths.is_empty());
+    directory.tick += REMAINING_TAUNT_MS / 50;
+    directory.endgame_step(&[origin]);
+    assert!(directory.endgame.realms[&origin].cycle.remaining.is_empty());
+    assert!(!directory.worlds[&origin].admission_open);
+    Ok(())
 }
 
 #[cfg(test)]
