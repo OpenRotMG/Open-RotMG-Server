@@ -147,6 +147,8 @@ pub struct EntityData {
     damage: BTreeMap<i32, i32>,
     goal: Option<Pos>,
     last_step: Pos,
+    #[serde(skip)]
+    xml_momentum: Option<xml::Momentum>,
     phase: f32,
     orbit: Option<realm_events::Orbit>,
     next_shot: u64,
@@ -3117,6 +3119,7 @@ impl World {
                             },
                             goal: None,
                             last_step: Pos { x: 0., y: 0. },
+                            xml_momentum: None,
                             phase: 0.,
                             orbit: None,
                             hp: o.hp,
@@ -3535,6 +3538,7 @@ impl World {
                     },
                     goal: None,
                     last_step: Pos { x: 0., y: 0. },
+                    xml_momentum: None,
                     phase: 0.,
                     orbit: None,
                     hp: definition.hp,
@@ -6572,6 +6576,7 @@ impl World {
         }
         let e = self.entities.get_mut(&id).unwrap();
         e.pos = pos;
+        e.xml_momentum = None;
         e.last_step = Pos {
             x: pos.x - old.x,
             y: pos.y - old.y,

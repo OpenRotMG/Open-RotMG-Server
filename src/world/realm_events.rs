@@ -371,6 +371,8 @@ mod tests {
         let content = Arc::new(crate::world::test_content());
         let map = inland_realm_test_map();
         let mut world = World::in_domain(content.clone(), map.clone(), WorldDomain::Realm)?;
+        world.prepared_seed = Some(71);
+        world.rng = rand::rngs::StdRng::seed_from_u64(71);
         world.allocate_site(content.game.as_ref().unwrap().named_site(0xd5f).unwrap())?;
         world.reserve_realm_events()?;
         let grounds = |map: &Map| map.cells.iter().map(|cell| cell.ground).collect::<Vec<_>>();
@@ -397,7 +399,19 @@ mod tests {
         character.account = 1;
         let player = world.enter(character, None)?;
         world.players.get_mut(&player).unwrap().pos = center;
-        for _ in 0..10 {
+        for _ in 0..2 {
+            world.now += 50;
+            world.xml_step()?;
+        }
+        let focused_tower = world
+            .child_entities(root)
+            .find(|e| e.kind == 0xd5e)
+            .context("Pentaract did not admit a tower")?
+            .id;
+        let player = world.players.get_mut(&player).unwrap();
+        player.pos = world.entities[&focused_tower].pos;
+        player.newbie_until = 0;
+        for _ in 2..10 {
             world.now += 50;
             world.xml_step()?;
         }
@@ -445,6 +459,38 @@ mod tests {
         assert!(
             grounds(&world.map) == expected,
             "tower updates changed the event's Scorch Blend setpiece"
+        );
+        let towers: Vec<_> = towers.iter().map(|tower| tower.id).collect();
+        let mut narrowest = (f32::INFINITY, 0);
+        for tick in 11..=250 {
+            world.now += 50;
+            world.xml_step()?;
+            for &tower in &towers {
+                let eyes: Vec<_> = world
+                    .child_entities(tower)
+                    .filter(|eye| eye.kind == 0xd5d)
+                    .map(|eye| (eye.id, eye.pos))
+                    .collect();
+                assert_eq!(eyes.len(), 5);
+                let diameter = eyes
+                    .iter()
+                    .flat_map(|(_, a)| eyes.iter().map(|(_, b)| a.distance(*b)))
+                    .fold(0., f32::max);
+                println!("tick={tick}, tower={tower}, diameter={diameter:.3}, eyes={eyes:?}");
+                if tower == focused_tower && diameter < narrowest.0 {
+                    narrowest = (diameter, tick);
+                }
+            }
+        }
+        assert!(
+            narrowest.0 > 0.5,
+            "Eyes at tower {focused_tower} collapsed (diameter, tick): {narrowest:?}"
+        );
+        assert!(
+            world
+                .child_entities(focused_tower)
+                .any(|eye| eye.kind == 0xd5d && eye.pos.distance(eye.home) > 2.),
+            "Eyes stayed apart by not moving"
         );
         Ok(())
     }

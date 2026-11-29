@@ -12,10 +12,13 @@ fn tiles_per_second(b: &Behavior) -> f64 {
 fn stop(b: &Behavior) -> f64 {
     n(b, F::Range)
 }
-fn steer(current: f64, target: f64, limit: f64) -> f64 {
-    let d = (target - current + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
-        - std::f64::consts::PI;
-    current + d.clamp(-limit, limit)
+fn turn_to(current: f64, target: f64) -> f64 {
+    use std::f64::consts::{PI, TAU};
+    (target - current + PI).rem_euclid(TAU) - PI
+}
+fn last_heading(e: &Entity) -> Option<f64> {
+    (e.last_step.x != 0. || e.last_step.y != 0.)
+        .then(|| f64::from(e.last_step.y).atan2(f64::from(e.last_step.x)))
 }
 pub(super) fn closing_phase(current: bool, distance: f64, outer: f64, inner: f64) -> bool {
     if distance <= inner {
@@ -142,7 +145,12 @@ impl World {
                 .map(|(_, pos)| f64::from(e.pos.distance(pos)))
         };
         Ok(match b.kind {
-            K::Follow | K::Charge | K::Buzz | K::Circle => distance().is_some(),
+            K::Follow | K::Charge | K::Circle => distance().is_some(),
+            K::Buzz => {
+                !self.xml.motions.get(&step.token).is_some_and(
+                    |m| matches!(m.buzz, BuzzPhase::Cooling(at) if step.active_ms < at),
+                ) && distance().is_some()
+            }
             K::Shadow => distance().is_some_and(|d| d > n(b, F::Range) || d > 30.),
             K::KeepDistance => distance().is_some_and(|d| (d - n(b, F::Distance)).abs() > 0.05),
             K::StayBack => distance().is_some_and(|d| d < n(b, F::Distance)),
@@ -165,7 +173,7 @@ impl World {
     ) -> Result<bool> {
         let e = self.xml_scope(step.token.scope)?;
         let pos = e.pos;
-        let target = if matches!(b.kind, K::Charge | K::Buzz | K::Swirl) {
+        let target = if matches!(b.kind, K::Charge | K::Buzz) {
             self.xml_nearest_hostile_target(pos, 0., self.xml_motion_target_range(b))
         } else {
             None
@@ -183,9 +191,17 @@ impl World {
                 (angle, f64::from(rng.gen_range(300..=700)) / 1000.)
             }
             K::BackAndForth | K::Move => (n(b, F::Angle), 0.),
-            _ => (target.map_or(0., |(_, p)| heading(pos, p)), 0.),
+            K::Buzz | K::Swirl => (
+                e.xml_momentum
+                    .map(|m| m.angle)
+                    .or_else(|| last_heading(e))
+                    .unwrap_or_else(|| rng.gen_range(0.0..std::f64::consts::TAU)),
+                0.,
+            ),
+            K::Charge => (target.map_or(0., |(_, p)| heading(pos, p)), 0.),
+            _ => (0., 0.),
         };
-        let goal = if b.kind == K::Charge {
+        let goal = if matches!(b.kind, K::Charge | K::Buzz) {
             let Some((_, goal)) = target else {
                 return Ok(false);
             };
@@ -256,6 +272,7 @@ impl World {
                 angle,
                 radius,
                 wander_remaining,
+                buzz: BuzzPhase::Aim,
                 direction: if b.kind == K::BackAndForth
                     || (b.kind == K::Orbit && flag(b, F::Clockwise))
                 {
@@ -287,6 +304,9 @@ impl World {
         };
         let e = self.xml_scope(step.token.scope)?;
         let (id, pos, kind) = (e.id, e.pos, e.kind);
+        if matches!(m.buzz, BuzzPhase::Cooling(_)) {
+            return Ok(false);
+        }
         if m.until.is_some_and(|at| step.active_ms >= at) {
             self.xml.motions.remove(&step.token);
             return Ok(false);
@@ -300,14 +320,24 @@ impl World {
         if b.fields.contains_key(&F::Acceleration) {
             speed = speed.min(n(b, F::Acceleration) * (step.active_ms - m.born) as f64 / 1000.);
         }
-        if conditions & crate::condition::bit(crate::condition::SLOWED) != 0 {
-            speed *= 0.5;
+        let speed_multiplier = if conditions & crate::condition::bit(crate::condition::SLOWED) != 0
+        {
+            0.5
         } else if conditions & crate::condition::bit(crate::condition::SPEEDY) != 0 {
-            speed *= 1.5;
-        }
+            1.5
+        } else {
+            1.
+        };
+        speed *= speed_multiplier;
+        let mut momentum = matches!(b.kind, K::Buzz | K::Swirl).then(|| {
+            e.xml_momentum.unwrap_or_else(|| Momentum {
+                angle: last_heading(e).unwrap_or(m.angle),
+                speed: 0.,
+            })
+        });
         let mut goal = m.goal;
         match b.kind {
-            K::Follow | K::Shadow | K::Buzz | K::Circle | K::KeepDistance | K::StayBack => {
+            K::Follow | K::Shadow | K::Circle | K::KeepDistance | K::StayBack => {
                 let Some((player, mut target)) =
                     self.xml_nearest_hostile_target(pos, 0., self.xml_motion_target_range(b))
                 else {
@@ -354,14 +384,6 @@ impl World {
                             return Ok(false);
                         }
                         goal = point(target, heading(target, pos), gap);
-                    }
-                    K::Buzz => {
-                        m.angle = steer(
-                            m.angle,
-                            heading(pos, target),
-                            n(b, F::TurnRate).abs() * elapsed,
-                        );
-                        goal = point(pos, m.angle, (speed * elapsed).max(1.));
                     }
                     K::Circle => {
                         let radius = n(b, F::Distance);
@@ -444,9 +466,45 @@ impl World {
                 goal = point(m.origin, m.angle, n(b, F::Radius) * m.direction);
                 m.goal = goal;
             }
-            K::Swirl => {
-                m.angle += n(b, F::TurnRate) * elapsed;
-                goal = point(pos, m.angle, n(b, F::Distance));
+            K::Buzz | K::Swirl => {
+                use std::f64::consts::{FRAC_PI_2, PI, TAU};
+                // Release 7.0 behavior.cc:1512–1608 shares actor momentum; Buzz takes one pass
+                // through the sampled target position, and Swirl keeps turning between runs.
+                let momentum = momentum.as_mut().expect("Buzz and Swirl have momentum");
+                let acceleration = n(b, F::Acceleration) * elapsed;
+                let turn_rate = n(b, F::TurnRate);
+                let aim = turn_to(momentum.angle, heading(pos, m.goal));
+                match (b.kind, m.buzz) {
+                    (K::Swirl, _) => {
+                        momentum.angle = (momentum.angle + turn_rate * elapsed).rem_euclid(TAU);
+                        momentum.speed +=
+                            (m.speed - momentum.speed).clamp(-acceleration, acceleration);
+                    }
+                    (_, BuzzPhase::Aim) => {
+                        momentum.speed = (momentum.speed - acceleration / 4.).max(0.);
+                        let max_turn = turn_rate.abs() * elapsed;
+                        let turn = aim.clamp(-max_turn, max_turn);
+                        if pos.distance(m.goal) < 1. || aim.abs() < PI / 50. {
+                            m.buzz = BuzzPhase::Pass;
+                        } else {
+                            momentum.angle += turn;
+                        }
+                    }
+                    (_, BuzzPhase::Pass | BuzzPhase::Depart) => {
+                        if aim.abs() > FRAC_PI_2 {
+                            m.buzz = BuzzPhase::Depart;
+                        }
+                        momentum.speed += (m.speed - momentum.speed).clamp(0., acceleration);
+                    }
+                    (_, BuzzPhase::Cooling(_)) => unreachable!("cooling Buzz cannot move"),
+                }
+                speed = momentum.speed * speed_multiplier;
+                let lookahead = if b.kind == K::Swirl {
+                    n(b, F::Distance)
+                } else {
+                    (speed * elapsed).max(1.)
+                };
+                goal = point(pos, momentum.angle, lookahead);
             }
             K::StayAbove | K::StayInTerrain | K::Walk => {
                 let Some(p) = self.xml_environment_goal(b, pos, kind, step.token.scope)? else {
@@ -475,6 +533,16 @@ impl World {
         };
         let step_distance = |requested: f64| limit.map_or(requested, |r| requested.min(r));
         let distance = step_distance(proposed);
+        if speed == 0. && m.speed > 0. && momentum.is_some() && n(b, F::Acceleration) > 0. {
+            if step.delta_ms != 0 {
+                self.entities
+                    .get_mut(&id)
+                    .expect("turning XML actor")
+                    .xml_momentum = momentum;
+                self.xml.motions.insert(step.token, m);
+            }
+            return Ok(true);
+        }
         if speed == 0.
             && m.speed > 0.
             && step.active_ms == m.born
@@ -569,14 +637,20 @@ impl World {
             }
             return Ok(false);
         }
+        if matches!(m.buzz, BuzzPhase::Depart)
+            && f64::from(next.distance(m.goal)) > n(b, F::AcquireRange) / 3.
+        {
+            m.buzz = BuzzPhase::Cooling(
+                step.active_ms
+                    .checked_add(ms(b, F::Cooldown))
+                    .context("Buzz cooldown overflow")?,
+            );
+        }
         self.position_entity(id, next)?;
         self.entities
             .get_mut(&id)
             .expect("positioned XML actor")
-            .last_step = Pos {
-            x: next.x - pos.x,
-            y: next.y - pos.y,
-        };
+            .xml_momentum = momentum;
         if b.kind == K::Wander {
             m.wander_remaining -= f64::from(pos.distance(next));
             if m.wander_remaining <= 0. {

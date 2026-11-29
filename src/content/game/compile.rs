@@ -221,7 +221,7 @@ macro_rules! executor_fields {
 // See docs/xml-migration-differences.md for divergences from DECA's documented defaults.
 executor_fields! {
     BackAndForth: [Speed, Angle, Radius, TurnRate] {Speed = "1", Angle = "0", TurnRate = "0", Radius = "4"};
-    Buzz: [AcquireRange, Speed, Acceleration, TurnRate] {
+    Buzz: [AcquireRange, Speed, Acceleration, TurnRate, Cooldown] {
         Speed = "15", Acceleration = "5", TurnRate = "3.141592653589793", AcquireRange = "20", Cooldown = "2"
     };
     ChangeSize: [Rate, MinSize, MaxSize] {Rate = "0.2", MinSize = "60", MaxSize = "200"};

@@ -43,6 +43,18 @@ pub(super) const ACTOR_LIMIT: usize = 98_304;
 // The selected 1024-square Realm may retain every cell's object plus the unchanged dynamic allowance.
 const PHYSICAL_LIMIT: usize = 1024 * 1024 + ACTOR_LIMIT;
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Momentum {
+    angle: f64,
+    speed: f64,
+}
+#[derive(Clone, Copy)]
+enum BuzzPhase {
+    Aim,
+    Pass,
+    Depart,
+    Cooling(u64),
+}
 #[derive(Clone)]
 struct Motion {
     goal: Pos,
@@ -50,6 +62,7 @@ struct Motion {
     angle: f64,
     radius: f64,
     wander_remaining: f64,
+    buzz: BuzzPhase,
     direction: f64,
     anchor: Option<i32>,
     closing: bool,
@@ -310,7 +323,7 @@ fn native_validate_fields(b: &Behavior) -> Result<()> {
             )
         })?;
         let valid = match field {
-            F::Duration | F::RadiusWobblePeriod => matches!(value, Value::Millis(_)),
+            F::Cooldown | F::Duration | F::RadiusWobblePeriod => matches!(value, Value::Millis(_)),
             F::Predictive | F::Clockwise | F::AvoidWater => matches!(value, Value::Bool(_)),
             F::Angle => matches!(value, Value::Radians(_)),
             F::Terrain => {
