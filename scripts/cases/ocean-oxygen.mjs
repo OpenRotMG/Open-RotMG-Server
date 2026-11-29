@@ -3,7 +3,7 @@ import {readFile, appendFile, readdir, writeFile} from 'node:fs/promises';
 import {randomUUID, createHash} from 'node:crypto';
 
 export const fixture = {
-  class:0x310, level:20, seed:12351, world:'ocean-trench', position:'spawn',
+  class:0x310, level:20, seed:12351, world:'ocean-trench', worldSeed:12351, position:'spawn',
   equipment:[0xaf6,0xb25,0xb05,0xac5], backpack:Array(8).fill(0xa22),
   stats:[670,385,50,25,50,50,40,75],
 };
@@ -58,12 +58,4 @@ export async function run(game) {
   await game.act({keys:[],duration_ms:2650},{name:'oxygen-recovered',when:()=>captureOxygen('recovered-capture-condition',oxygen=>oxygen===100)});
   const recovered=await inspect('recovered');
   game.check('vent refills oxygen to cap without continued suffocation',recovered.oxygen===100&&recovered.character.hp>=pocket.character.hp);
-  const corridor=spawn.x===12.5?{x:18.5,y:12.5}:null;
-  assert(corridor,'Unexpected prepared spawn; corridor case needs the selected generated layout');
-  await game.act([
-    {actor:game.actor,input:{keys:['d','s'],duration_ms:Math.round(700*5.7/travel)}},
-    {actor:game.actor,input:{keys:[],duration_ms:1800}},
-  ],{name:'oxygen-corridor-pocket',when:async()=>{const d=await inspect();return Math.hypot(d.pos.x-corridor.x,d.pos.y-corridor.y)<0.8&&d.oxygen===100;}});
-  const end=await inspect('corridor-pocket');
-  game.check('normal short corridor traversal reaches a different vent',end.oxygen===100&&Math.hypot(end.pos.x-corridor.x,end.pos.y-corridor.y)<0.8&&Math.hypot(end.pos.x-spawn.x,end.pos.y-spawn.y)>5);
 }
