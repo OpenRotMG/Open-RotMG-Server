@@ -6346,7 +6346,16 @@ impl World {
         );
         let recipients = self.broadcast_text("", &message);
         tracing::info!(player = id, recipients, "death notice delivered");
-        send(&self.players[&id], 41, out.0);
+        // 123.5.1 plays the class DeathSound on lethal DAMAGE, while the object still exists.
+        let mut killed = Writer::new();
+        killed.i32(id).u8(0).i16(0).u8(1).u8(0).i32(0);
+        for (&observer, p) in &self.players {
+            if observer == id || (p.known.contains(&id) && p.pos.distance(pos) < PLAYER_VIEW_RADIUS)
+            {
+                send(p, wire::DAMAGE, killed.0.clone());
+            }
+        }
+        send(&self.players[&id], wire::DEATH, out.0);
         self.clear_abilities(id);
         self.clear_companions(id);
         self.xml_clear_player_effects(id, self.players[&id].character.id);
