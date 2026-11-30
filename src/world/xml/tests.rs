@@ -81,6 +81,60 @@ fn red_demon_minions_escape_existing_solid_overlap() -> Result<()> {
 }
 
 #[test]
+fn npc_collision_ignores_the_crowd_but_tracks_solids_and_reservations() -> Result<()> {
+    const IMP: u16 = 0x669;
+    const WALL: u16 = 0x120;
+    let mut w = flat_nonrealm(Arc::new(crate::world::test_content()));
+    let origin = Pos { x: 8.5, y: 8.5 };
+    let crowded = Pos { x: 9.5, y: 8.5 };
+    let other = Pos { x: 10.5, y: 8.5 };
+    let mover = spawn(&mut w, IMP, origin.x, origin.y);
+    let scope = Scope {
+        identity: w.xml_identity(mover)?,
+        issuer: mover,
+        order: None,
+        listener: None,
+        generation: 0,
+    };
+    for _ in 0..256 {
+        spawn(&mut w, IMP, crowded.x, crowded.y);
+    }
+    let crowd_cell = crowded.y as usize * w.map.width as usize + crowded.x as usize;
+    assert_eq!(w.cells.ids(crowd_cell).len(), 256);
+    let visits = &super::collision::COLLISION_VISITS;
+    visits.set(0);
+    assert!(w.xml_birth_placeable(IMP, crowded, &[])?);
+    let full_scan = visits.replace(0);
+    assert_eq!(full_scan, 256);
+    assert!(w.xml_npc_walkable(scope, crowded)?);
+    let motion = visits.get();
+    println!("Crowded cell: full scan visited {full_scan} occupants; NPC motion visited {motion}");
+    assert_eq!(motion, 0);
+
+    let reserved = w.cells.ids(crowd_cell)[0];
+    w.set_entity_reserved(reserved, true).unwrap();
+    assert_eq!(
+        w.cells.obstructions(crowd_cell).collect::<Vec<_>>(),
+        [reserved]
+    );
+    assert!(!w.xml_npc_walkable(scope, crowded)?);
+    w.position_entity(reserved, other)?;
+    assert!(w.xml_npc_walkable(scope, crowded)?);
+    assert!(!w.xml_npc_walkable(scope, other)?);
+    w.set_entity_reserved(reserved, false).unwrap();
+    assert!(w.xml_npc_walkable(scope, other)?);
+
+    let wall = spawn(&mut w, WALL, crowded.x, crowded.y);
+    assert!(!w.xml_npc_walkable(scope, crowded)?);
+    w.position_entity(mover, crowded)?;
+    assert!(w.xml_npc_walkable(scope, crowded)?);
+    w.position_entity(mover, origin)?;
+    w.remove_entity(wall);
+    assert!(w.xml_npc_walkable(scope, crowded)?);
+    Ok(())
+}
+
+#[test]
 fn stheno_pets_keep_orbiting_past_snake_pit_cover() -> Result<()> {
     use std::f64::consts::{PI, TAU};
     const PET: u16 = 0x918;
@@ -316,7 +370,9 @@ fn exist_and_none_exist_use_other_live_entities_of_the_requested_kinds() -> Resu
     )?;
     assert_eq!(w.entities[&bag].hp, 0);
     assert!(exists(&w, &[0x500])?);
+    w.set_entity_reserved(bag, true).unwrap();
     w.entities.set_kind(bag, 0x503);
+    w.set_entity_reserved(bag, false).unwrap();
     assert!(!exists(&w, &[0x500])?);
     assert!(exists(&w, &[0x503])?);
     w.remove_entity(bag);

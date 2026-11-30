@@ -288,7 +288,7 @@ impl World {
             },
         ));
         self.players.get_mut(&id).unwrap().pending = true;
-        self.entities.get_mut(&merchant).unwrap().reserved = true;
+        self.set_entity_reserved(merchant, true).unwrap();
         Ok(plan)
     }
 
@@ -344,9 +344,8 @@ impl World {
             vec![-1; 8],
             "validated private vault purchase reservation",
         )?;
-        let e = self.entities.get_mut(&opened).unwrap();
+        let e = self.set_entity_reserved(opened, true).unwrap();
         e.published = false;
-        e.reserved = true;
         e.extra_stats.push((54, account));
         self.cancel_trade(id, "Trade cancelled by Vault purchase.");
         plan.vault_purchase = Some(VaultPurchase {
@@ -355,7 +354,7 @@ impl World {
             chest,
         });
         self.players.get_mut(&id).unwrap().pending = true;
-        self.entities.get_mut(&seller).unwrap().reserved = true;
+        self.set_entity_reserved(seller, true).unwrap();
         Ok(plan)
     }
 
@@ -426,12 +425,12 @@ impl World {
                     && !self.vaults.values().any(|v| v.chest == vault.chest),
                 "invalid committed Vault purchase receipt"
             );
-            self.entities.get_mut(&purchase.seller).unwrap().reserved = false;
+            self.set_entity_reserved(purchase.seller, false).unwrap();
             self.remove_entity(purchase.seller);
             self.closed_vaults.remove(&purchase.seller);
-            let opened = self.entities.get_mut(&purchase.opened).unwrap();
-            opened.reserved = false;
-            opened.published = true;
+            self.set_entity_reserved(purchase.opened, false)
+                .unwrap()
+                .published = true;
             self.vaults.insert(purchase.opened, vault);
             let p = self.players.get_mut(&plan.player).unwrap();
             p.character.revision = revision;
@@ -449,9 +448,9 @@ impl World {
                 "paid Vault chest published"
             );
         } else {
-            self.entities.get_mut(&purchase.opened).unwrap().reserved = false;
+            self.set_entity_reserved(purchase.opened, false).unwrap();
             self.remove_entity(purchase.opened);
-            self.entities.get_mut(&purchase.seller).unwrap().reserved = false;
+            self.set_entity_reserved(purchase.seller, false).unwrap();
             let p = self.players.get_mut(&plan.player).unwrap();
             p.pending = false;
             let packet = reply(false, "Not enough gold.");
@@ -495,7 +494,7 @@ impl World {
         );
         let committed = self.committed(plan.player, result)?;
         let Some((revision, balance)) = committed else {
-            self.entities.get_mut(&merchant).unwrap().reserved = false;
+            self.set_entity_reserved(merchant, false).unwrap();
             let p = self.players.get_mut(&plan.player).unwrap();
             p.pending = false;
             let message = if purchase.currency == 0 {
@@ -520,8 +519,7 @@ impl World {
             1 => p.presentation.fame = balance,
             _ => unreachable!(),
         }
-        let e = self.entities.get_mut(&merchant).unwrap();
-        e.reserved = false;
+        let e = self.set_entity_reserved(merchant, false).unwrap();
         let (_, stock) = e.extra_stats.iter_mut().find(|(id, _)| *id == 42).unwrap();
         *stock -= 1;
         tracing::info!(

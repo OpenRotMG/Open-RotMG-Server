@@ -3179,7 +3179,12 @@ impl World {
                         merchants.insert(id, shop::configure(&mut e, &content)?);
                     }
                     let actor = Self::actor_kind(&content, kind);
-                    cells.insert(y * map.width as usize + x, id, actor);
+                    cells.insert(
+                        y * map.width as usize + x,
+                        id,
+                        actor,
+                        Self::solid_for_motion(o),
+                    );
                     if actor {
                         actor_ids.insert(id);
                     }
@@ -3615,12 +3620,29 @@ impl World {
             .flatten()
             .map(|id| &self.entities[id])
     }
+    fn solid_for_motion(object: &crate::content::Object) -> bool {
+        object.blocks || object.enemy_occupy_square || object.full_occupy
+    }
+    fn set_entity_reserved(&mut self, id: i32, reserved: bool) -> Option<&mut Entity> {
+        let entity = self.entities.get_mut(&id)?;
+        let cell = entity.pos.y as usize * self.map.width as usize + entity.pos.x as usize;
+        let solid = Self::solid_for_motion(&self.content.objects[&entity.kind]);
+        self.cells
+            .update_obstruction(cell, id, solid || entity.reserved, solid || reserved);
+        entity.reserved = reserved;
+        Some(entity)
+    }
     fn index_actor(&mut self, id: i32) {
         let e = &self.entities[&id];
         let kind = e.kind;
-        let cell = e.pos.y.floor() as usize * self.map.width as usize + e.pos.x.floor() as usize;
+        let cell = e.pos.y as usize * self.map.width as usize + e.pos.x as usize;
         let actor = Self::actor_kind(&self.content, kind);
-        self.cells.insert(cell, id, actor);
+        self.cells.insert(
+            cell,
+            id,
+            actor,
+            e.reserved || Self::solid_for_motion(&self.content.objects[&kind]),
+        );
         if e.parent.is_some() || e.expires.is_some() {
             self.timed_ids.insert(id);
         }
@@ -3767,7 +3789,11 @@ impl World {
         }
         let cell = entity.pos.y as usize * self.map.width as usize + entity.pos.x as usize;
         assert!(
-            self.cells.remove(cell, id),
+            self.cells.remove(
+                cell,
+                id,
+                Self::solid_for_motion(&self.content.objects[&entity.kind])
+            ),
             "entity absent from spatial index"
         );
         if self.content.objects[&entity.kind].blocks_sight {
@@ -5473,7 +5499,7 @@ impl World {
         self.bind_vaults(&mut plan)?;
         self.cancel_trade(id, "Trade cancelled by inventory mutation.");
         for (bag, _) in &plan.bags {
-            self.entities.get_mut(bag).unwrap().reserved = true;
+            self.set_entity_reserved(*bag, true).unwrap();
         }
         self.players.get_mut(&id).unwrap().pending = true;
         Ok(plan)
@@ -5569,7 +5595,7 @@ impl World {
         let dropped = self.reserve_drop(pos, account, slot.kind, private)?;
         self.cancel_trade(id, "Trade cancelled by inventory mutation.");
         for (source, _) in &plan.bags {
-            self.entities.get_mut(source).unwrap().reserved = true;
+            self.set_entity_reserved(*source, true).unwrap();
         }
         self.players.get_mut(&id).unwrap().pending = true;
         if slot.object != id {
@@ -5588,11 +5614,11 @@ impl World {
             "actual dropped item bag appearance",
         )?;
         let dropped = self.loot_bag(pos, (soulbound || private).then_some(account), vec![kind])?;
+        self.set_entity_reserved(dropped, true).unwrap();
         let bag = self
             .entities
             .set_kind(dropped, if soulbound { 0x503 } else { 0x500 });
         bag.published = false;
-        bag.reserved = true;
         Ok(dropped)
     }
     pub fn swap(&mut self, id: i32, from: Slot, to: Slot) -> Result<InventoryPlan> {
@@ -5741,7 +5767,7 @@ impl World {
         }
         self.cancel_trade(id, "Trade cancelled by inventory mutation.");
         for (container, _) in &plan.bags {
-            self.entities.get_mut(container).unwrap().reserved = true;
+            self.set_entity_reserved(*container, true).unwrap();
         }
         self.players.get_mut(&id).unwrap().pending = true;
         Ok(plan)
@@ -5771,11 +5797,9 @@ impl World {
         let ground_dye = plan.ground_dye.as_ref().map(|source| source.bag_id());
         let result = self.publish_inventory(plan, result);
         if let Err(error) = &result {
-            if let Some(id) = ground_dye
-                && let Some(bag) = self.entities.get_mut(&id)
-            {
+            if let Some(id) = ground_dye {
                 // An error may conceal COMMIT; retain even a damaged reservation, never refund the source.
-                bag.reserved = true;
+                let _ = self.set_entity_reserved(id, true);
             }
             self.poison(player, format!("{error:#}"))?;
         }
@@ -5930,14 +5954,10 @@ impl World {
         self.finish_consumable(plan.player, (plan.character, plan.revision), plan.effects)?;
         self.finish_companion(plan.player, plan.companion)?;
         for (id, items) in plan.bags {
-            let bag = self.entities.get_mut(&id).unwrap();
-            bag.items = items;
-            bag.reserved = false;
+            self.set_entity_reserved(id, false).unwrap().items = items;
         }
         if let Some(dropped) = plan.dropped {
-            let e = self.entities.get_mut(&dropped).unwrap();
-            e.reserved = false;
-            e.published = true;
+            self.set_entity_reserved(dropped, false).unwrap().published = true;
             self.bag_expiry.insert(dropped, self.now + 60_000);
             if plan.entitlement_move
                 && let Some(source) = plan.loot_slot
@@ -6587,15 +6607,18 @@ impl World {
             pos.x.is_finite() && pos.y.is_finite() && self.map.cell(pos.x, pos.y).is_some(),
             "entity position outside world"
         );
-        let old = self.entities[&id].pos;
+        let entity = &self.entities[&id];
+        let old = entity.pos;
         let cell = |p: Pos| p.y as usize * self.map.width as usize + p.x as usize;
         if cell(old) != cell(pos) {
+            let obstruction =
+                entity.reserved || Self::solid_for_motion(&self.content.objects[&entity.kind]);
             assert!(
-                self.cells.remove(cell(old), id),
+                self.cells.remove(cell(old), id, obstruction),
                 "moving NPC missing from spatial index"
             );
             self.cells
-                .insert(cell(pos), id, self.actor_ids.contains(&id));
+                .insert(cell(pos), id, self.actor_ids.contains(&id), obstruction);
         }
         let e = self.entities.get_mut(&id).unwrap();
         e.pos = pos;

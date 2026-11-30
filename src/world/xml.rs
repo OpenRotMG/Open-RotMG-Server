@@ -2260,7 +2260,7 @@ impl World {
         for a in &plan.announcements {
             self.xml_publish_announcement(a);
         }
-        self.entities.get_mut(&e.id).unwrap().reserved = false;
+        self.set_entity_reserved(e.id, false).unwrap();
         self.remove_entity(e.id);
         let actor = e.id;
         if plan.rewards.loot

@@ -376,10 +376,8 @@ impl World {
             return Ok(ActionOutcome::Blocked);
         }
         self.xml.terminal_leases.get_mut(&owner.actor).unwrap().1 = Some(event.id.clone());
-        self.entities
-            .get_mut(&owner.actor)
-            .context("stamp actor missing")?
-            .reserved = true;
+        self.set_entity_reserved(owner.actor, true)
+            .context("stamp actor missing")?;
         self.xml.stamps.insert(
             owner.actor,
             PendingStamp {
@@ -436,7 +434,7 @@ impl World {
         );
         self.xml_apply_journaled_stamp(stamp, owner, Some(&record.event.id))?;
         self.xml.stamps.get_mut(&actor).unwrap().published = true;
-        self.entities.get_mut(&actor).unwrap().reserved = false;
+        self.set_entity_reserved(actor, false).unwrap();
         self.xml.terminal_publications.insert(record.event.id);
         Ok(())
     }

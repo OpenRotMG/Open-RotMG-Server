@@ -48,6 +48,10 @@ impl Entities {
     pub(super) fn set_kind(&mut self, id: i32, kind: u16) -> &mut Entity {
         let old = self.values[&id].kind;
         if old != kind {
+            assert!(
+                self.values[&id].reserved,
+                "kind change needs a collision-indexed reservation"
+            );
             self.unindex_kind(old, id);
             assert!(self.ids_by_kind.entry(kind).or_default().insert(id));
         }

@@ -1,5 +1,10 @@
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static COLLISION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 enum GeometryUse {
     Placement,
     Birth,
@@ -168,28 +173,40 @@ impl World {
             if from.x.floor() == pos.x.floor() && from.y.floor() == pos.y.floor());
         let loot = crate::world::LOOT_BAGS.contains(&kind);
         let mut under_scenery = false;
-        let clear = self
-            .entities_at(pos)
-            .filter(|e| !ignored.contains(&e.id))
-            .all(|e| {
-                let o = &self.content.objects[&e.kind];
-                // Original loot could rest under a tree or rock a flying/enemy corpse stood over (base refused it too).
-                let scenery = loot
-                    && o.static_object
-                    && o.occupy_square
-                    && !o.full_occupy
-                    && !o.enemy_occupy_square;
-                under_scenery |= scenery;
-                // A corpse in terminal custody is leaving; its reservation must not deadlock neighbours' publications.
-                (!e.reserved || self.xml.terminal_leases.contains_key(&e.id))
-                    && (existing_overlap
-                        || scenery
-                        || !if is_npc {
-                            o.enemy_occupy_square || o.full_occupy
-                        } else {
-                            o.blocks
-                        })
-            });
+        let mut clear_of = |e: &Entity| {
+            #[cfg(test)]
+            COLLISION_VISITS.set(COLLISION_VISITS.get() + 1);
+            if ignored.contains(&e.id) {
+                return true;
+            }
+            let o = &self.content.objects[&e.kind];
+            // Original loot could rest under a tree or rock a flying/enemy corpse stood over (base refused it too).
+            let scenery = loot
+                && o.static_object
+                && o.occupy_square
+                && !o.full_occupy
+                && !o.enemy_occupy_square;
+            under_scenery |= scenery;
+            // A corpse in terminal custody is leaving; its reservation must not deadlock neighbours' publications.
+            (!e.reserved || self.xml.terminal_leases.contains_key(&e.id))
+                && (existing_overlap
+                    || scenery
+                    || !if is_npc {
+                        o.enemy_occupy_square || o.full_occupy
+                    } else {
+                        o.blocks
+                    })
+        };
+        // Crowded tiles can hold thousands of nonblocking enemies; only solids and reservations affect motion.
+        let clear = if matches!(usage, GeometryUse::Movement { .. }) && !loot {
+            let cell = pos.y as usize * self.map.width as usize + pos.x as usize;
+            self.cells
+                .obstructions(cell)
+                .map(|id| &self.entities[&id])
+                .all(clear_of)
+        } else {
+            self.entities_at(pos).all(&mut clear_of)
+        };
         // Such a bag must stay pickable (1.5 tiles) from a walkable neighbour.
         Ok(clear
             && (!under_scenery

@@ -369,17 +369,13 @@ impl Directory {
             .finish_inventory(plan, result)?;
         let w = self.worlds.get_mut(&origin).unwrap();
         if let Some(locked) = locked {
-            w.entities
-                .get_mut(&locked)
-                .context("committed locked portal lost")?
-                .reserved = false;
+            w.set_entity_reserved(locked, false)
+                .context("committed locked portal lost")?;
             w.remove_entity(locked);
         }
         let e = w
-            .entities
-            .get_mut(&opened)
+            .set_entity_reserved(opened, false)
             .context("committed portal lost")?;
-        e.reserved = false;
         e.published = true;
         let kind = e.kind;
         let dungeon = e.name.clone();
@@ -1324,9 +1320,9 @@ impl World {
         e.extra_stats.retain(|(stat, _)| *stat != 37);
         e.extra_stats.push((37, 1));
         e.published = false;
-        e.reserved = true;
+        self.set_entity_reserved(opened, true).unwrap();
         if let Some(locked) = locked {
-            self.entities.get_mut(&locked).unwrap().reserved = true;
+            self.set_entity_reserved(locked, true).unwrap();
         }
         self.xml_prepare_portal_actor(opened)
             .expect("preflighted owned portal program");
@@ -1348,13 +1344,11 @@ impl World {
                 .is_some_and(|e| !e.published && e.reserved),
             "cannot discard a published portal"
         );
-        self.entities.get_mut(&opened).unwrap().reserved = false;
+        self.set_entity_reserved(opened, false).unwrap();
         self.remove_entity(opened);
         if let Some(locked) = locked {
-            self.entities
-                .get_mut(&locked)
-                .context("reserved locked portal lost")?
-                .reserved = false;
+            self.set_entity_reserved(locked, false)
+                .context("reserved locked portal lost")?;
         }
         Ok(())
     }

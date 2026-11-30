@@ -468,7 +468,7 @@ impl World {
                     .unwrap()
                     .terminal_captures += 1;
             }
-            self.entities.get_mut(&e.id).unwrap().reserved = true;
+            self.set_entity_reserved(e.id, true).unwrap();
             self.xml.facts.insert(
                 e.id,
                 Facts {
@@ -745,7 +745,7 @@ impl World {
             p.progress_snapshot = Some(snapshot.clone());
             p.level_assists_prepared = assists.clone();
         }
-        self.entities.get_mut(&e.id).unwrap().reserved = true;
+        self.set_entity_reserved(e.id, true).unwrap();
         tracing::info!(event=%event.id,actor=e.id,world=%self.xml.instance,"terminal intent captured before native publication");
         let id = event.id.clone();
         self.xml.terminal_leases.get_mut(&e.id).unwrap().1 = Some(id.clone());

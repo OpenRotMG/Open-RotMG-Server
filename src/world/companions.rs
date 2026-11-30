@@ -128,13 +128,10 @@ impl World {
         }
         let entity = allocate_id(&self.ids)?;
         self.insert_entity_data(entity, kind, pos, vec![])?;
-        let e = self.entities.get_mut(&entity).unwrap();
+        let textures = self.content.objects[&kind].textures;
+        let e = self.set_entity_reserved(entity, true).unwrap();
         e.published = false;
-        e.reserved = true;
-        for (stat, value) in [32, 33]
-            .into_iter()
-            .zip(self.content.objects[&kind].textures)
-        {
+        for (stat, value) in [32, 33].into_iter().zip(textures) {
             if let Some(value) = value {
                 e.extra_stats.push((stat, value as i32));
             }
@@ -193,14 +190,14 @@ impl World {
             };
         let e = self
             .entities
-            .get_mut(&id)
+            .get(&id)
             .context("reserved companion entity lost")?;
         ensure!(
             e.reserved && !e.published,
             "companion publication reservation lost"
         );
-        e.reserved = false;
-        e.published = true;
+        self.set_entity_reserved(id, false).unwrap().published = true;
+        let pet = &self.companions.active[&id];
         tracing::info!(
             companion = id,
             owner = pet.owner,
@@ -353,7 +350,7 @@ impl World {
     fn remove_companion(&mut self, entity: i32) {
         self.companions.active.remove(&entity);
         if self.entities.contains_key(&entity) {
-            self.entities.get_mut(&entity).unwrap().reserved = false;
+            self.set_entity_reserved(entity, false).unwrap();
             self.remove_entity(entity);
         }
     }

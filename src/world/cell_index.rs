@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 const EMPTY: i32 = i32::MIN;
 const SECTION: usize = 16;
 
@@ -10,6 +12,7 @@ pub struct CellIndex {
     free: Vec<usize>,
     sections_wide: usize,
     actors: Vec<Vec<i32>>,
+    obstructions: BTreeSet<(usize, i32)>,
 }
 
 impl CellIndex {
@@ -22,6 +25,7 @@ impl CellIndex {
             free: Vec::new(),
             sections_wide,
             actors: vec![Vec::new(); sections_wide * height.div_ceil(SECTION)],
+            obstructions: BTreeSet::new(),
         }
     }
     pub fn len(&self) -> usize {
@@ -37,8 +41,27 @@ impl CellIndex {
             head => &self.overflow[(-head - 1) as usize],
         }
     }
-    pub fn insert(&mut self, cell: usize, id: i32, actor: bool) {
+    pub fn obstructions(&self, cell: usize) -> impl Iterator<Item = i32> + '_ {
+        self.obstructions
+            .range((cell, 0)..=(cell, i32::MAX))
+            .map(|&(_, id)| id)
+    }
+    pub fn update_obstruction(&mut self, cell: usize, id: i32, was: bool, blocks: bool) {
+        if was != blocks {
+            let changed = if blocks {
+                self.obstructions.insert((cell, id))
+            } else {
+                self.obstructions.remove(&(cell, id))
+            };
+            assert!(
+                changed,
+                "collision index out of sync for entity {id} at cell {cell}"
+            );
+        }
+    }
+    pub fn insert(&mut self, cell: usize, id: i32, actor: bool, obstruction: bool) {
         assert!(id >= 0, "cell index requires non-negative entity ids");
+        self.update_obstruction(cell, id, false, obstruction);
         match self.heads[cell] {
             EMPTY => self.heads[cell] = id,
             head if head >= 0 => {
@@ -73,7 +96,7 @@ impl CellIndex {
             ids.insert(at, id);
         }
     }
-    pub fn remove(&mut self, cell: usize, id: i32) -> bool {
+    pub fn remove(&mut self, cell: usize, id: i32, obstruction: bool) -> bool {
         let removed = match self.heads[cell] {
             EMPTY => false,
             head if head >= 0 => {
@@ -99,6 +122,7 @@ impl CellIndex {
             }
         };
         if removed {
+            self.update_obstruction(cell, id, obstruction, false);
             let section = self.section(cell);
             if let Ok(at) = self.actors[section].binary_search(&id) {
                 self.actors[section].remove(at);
