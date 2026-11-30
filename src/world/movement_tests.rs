@@ -588,6 +588,34 @@ fn reproduced_families_keep_their_entire_footprint_out_of_view() {
 }
 
 #[test]
+fn reproduced_god_walks_into_view_after_an_offscreen_birth() {
+    let (mut world, player) = fixture_map(0x18, None, 128);
+    for cell in &mut Arc::make_mut(&mut world.map).cells {
+        cell.terrain = 1;
+    }
+    world.population_regions[1].target = 2;
+    world.prepared_seed = Some(29);
+    world.rng = rand::rngs::StdRng::seed_from_u64(29);
+    let observer = Pos { x: 85., y: 64.5 };
+    world.players.get_mut(&player).unwrap().pos = observer;
+    let parent = world
+        .place_population_solo(0x651, Pos { x: 64.5, y: 64.5 })
+        .unwrap();
+    world.reproduction.insert((parent, 0), 0);
+    world.reproduce(parent, 1).unwrap();
+    let child = world.population[1].entity.expect("missing reproduced god");
+    assert!(world.outside_player_view(world.entities[&child].pos));
+    for _ in 0..1200 {
+        world.step();
+        let god = world.entities.get(&child).expect("reproduced god vanished");
+        if god.pos.distance(observer) < PLAYER_VIEW_RADIUS {
+            return;
+        }
+    }
+    panic!("reproduced Godlands god never walked into view in 60 seconds");
+}
+
+#[test]
 fn snakes_reproduce_back_to_kithio_density() {
     let (mut world, _) = fixture(0x18, false);
     for cell in &mut Arc::make_mut(&mut world.map).cells {

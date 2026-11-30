@@ -793,13 +793,47 @@ impl World {
         self.last_npc_step = self.now;
         self.xml.auras.retain(|_, until| *until > self.now);
         self.xml_refresh_auras();
-        let near: BTreeSet<i32> = self
+        let mut near: BTreeSet<i32> = self
             .players
             .values()
             .filter(|p| eligible(p))
             .flat_map(|p| self.actors_near(p.pos, 20.5).map(|e| e.id))
             .filter(|id| self.xml.runnable.contains(id))
             .collect();
+        let mut roaming_gods = BTreeSet::new();
+        if self.xml.domain == Some(WorldDomain::Realm) && self.population_count(1) > 0 {
+            let reproduction = &self.realm_rules()?.reproduction;
+            // Use Kithio's ±3 active chunks for Godlands regrowth without waking unrelated encounters.
+            // https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/Collision.cs#L187-L213
+            let sections: BTreeSet<_> = self
+                .players
+                .values()
+                .filter(|p| {
+                    eligible(p)
+                        && self
+                            .map
+                            .cell(p.pos.x, p.pos.y)
+                            .is_some_and(|c| c.terrain == 1)
+                })
+                .flat_map(|p| {
+                    self.cells
+                        .sections_near(p.pos.x as usize, p.pos.y as usize, 3)
+                })
+                .collect();
+            roaming_gods.extend(
+                sections
+                    .into_iter()
+                    .flat_map(|section| self.cells.actors_in_section(section))
+                    .filter(|id| {
+                        let e = &self.entities[id];
+                        e.population_slot.is_some() && {
+                            let object = &self.content.objects[&e.kind];
+                            object.god && object.terrain == 1 && reproduction.contains_key(&e.kind)
+                        }
+                    }),
+            );
+            near.extend(&roaming_gods);
+        }
         let ids: BTreeSet<_> = self
             .xml
             .awake
@@ -838,10 +872,11 @@ impl World {
             let mut actor = self.xml_actor(id)?;
             let e = &self.entities[&id];
             let flags = e.conditions(self.now);
-            let dormant = self
-                .players
-                .values()
-                .all(|p| !eligible(p) || p.pos.distance(e.pos) > 20.)
+            let dormant = !roaming_gods.contains(&id)
+                && self
+                    .players
+                    .values()
+                    .all(|p| !eligible(p) || p.pos.distance(e.pos) > 20.)
                 && !self.xml_owned_leash_is_outside(e);
             if !dormant {
                 // Population reinforcement clocks, Oryx family counts and diagnostics read first non-dormant tick as activation.

@@ -130,6 +130,17 @@ impl CellIndex {
         }
         removed
     }
+    pub fn sections_near(&self, x: usize, y: usize, radius: usize) -> impl Iterator<Item = usize> {
+        let (sx, sy) = (x / SECTION, y / SECTION);
+        let right = (sx + radius).min(self.sections_wide - 1);
+        let bottom = (sy + radius).min(self.actors.len() / self.sections_wide - 1);
+        (sy.saturating_sub(radius)..=bottom).flat_map(move |row| {
+            (sx.saturating_sub(radius)..=right).map(move |col| row * self.sections_wide + col)
+        })
+    }
+    pub fn actors_in_section(&self, section: usize) -> impl Iterator<Item = i32> + '_ {
+        self.actors[section].iter().copied()
+    }
     pub fn actors_in(
         &self,
         x0: usize,
