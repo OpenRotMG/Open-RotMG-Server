@@ -1316,12 +1316,14 @@ impl behavior::World for World {
             .with_context(|| format!("{} behavior={}", b.source, b.local))?;
         Ok(if moved {
             MotionProgress::Moving
-        } else if b.kind != K::Follow {
-            MotionProgress::Idle
-        } else if self.xml.motions.contains_key(&step.token) {
+        } else if matches!(b.kind, K::Follow | K::Orbit)
+            && self.xml.motions.contains_key(&step.token)
+        {
             MotionProgress::Tracking
-        } else {
+        } else if b.kind == K::Follow {
             MotionProgress::ChaseEnded
+        } else {
+            MotionProgress::Idle
         })
     }
     fn apply(
@@ -1357,7 +1359,7 @@ impl behavior::World for World {
                         step.delta_ms
                     )
                 });
-                if b.kind == K::Follow
+                if matches!(b.kind, K::Follow | K::Orbit)
                     && matches!(attempt, Ok(false))
                     && self.xml.motions.contains_key(&step.token)
                 {

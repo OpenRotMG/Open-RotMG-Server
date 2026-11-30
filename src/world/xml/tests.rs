@@ -81,6 +81,83 @@ fn red_demon_minions_escape_existing_solid_overlap() -> Result<()> {
 }
 
 #[test]
+fn stheno_pets_keep_orbiting_past_snake_pit_cover() -> Result<()> {
+    use std::f64::consts::{PI, TAU};
+    const PET: u16 = 0x918;
+    let seed = 855;
+    let content = Arc::new(crate::world::test_content());
+    let map = crate::dungeon::generate_selected(&content, "snake-pit", seed)?;
+    let mut w = World::in_domain(content, Arc::new(map), WorldDomain::NonRealm)?;
+    w.prepared_seed = Some(seed);
+    let (boss, home) = w
+        .entities
+        .of_kind(0x917)
+        .map(|e| (e.id, e.pos))
+        .next()
+        .unwrap();
+    let player = crate::world::movement_tests::test_player(&mut w);
+    let p = w.players.get_mut(&player).unwrap();
+    p.newbie_until = 0;
+    p.pos = Pos {
+        x: home.x - 3.,
+        y: home.y,
+    };
+    let mut traces = std::collections::BTreeMap::<i32, Vec<(u64, Pos, Pos)>>::new();
+    for at in (0..=18_000).step_by(50) {
+        w.now = at;
+        w.xml_step()?;
+        let center = w.entities[&boss].pos;
+        for pet in w.child_entities(boss).filter(|e| e.kind == PET) {
+            assert!(
+                w.xml_birth_placeable(PET, pet.pos, &[pet.id])?,
+                "pet {} inside cover at {at} ms: {:?}",
+                pet.id,
+                pet.pos
+            );
+            let trace = traces.entry(pet.id).or_default();
+            if trace.is_empty() {
+                assert_eq!(pet.pos.distance(center), 0., "pet not born at Stheno");
+            }
+            trace.push((at, pet.pos, center));
+        }
+    }
+    assert_eq!(traces.len(), 4);
+    for (pet, trace) in traces {
+        let (mut still, mut longest) = (0, 0);
+        let mut angular_travel = 0.;
+        for pair in trace.windows(2) {
+            let (_, from, old_center) = pair[0];
+            let (_, to, center) = pair[1];
+            still = if from.distance(to) < 0.0001 {
+                still + 1
+            } else {
+                0
+            };
+            longest = longest.max(still);
+            if [(from, old_center), (to, center)]
+                .into_iter()
+                .all(|(p, c)| (p.distance(c) - 8.).abs() < 0.5)
+            {
+                let angle = heading(center, to) - heading(old_center, from);
+                angular_travel += ((angle + PI).rem_euclid(TAU) - PI).abs();
+            }
+        }
+        println!(
+            "pet={pet} samples={} longest_stall={longest} ring_radians={angular_travel:.3} (ms, pet, Stheno)={}",
+            trace.len(),
+            serde_json::to_string(&trace)?
+        );
+        assert!(trace.len() >= 200);
+        assert!(longest <= 12, "pet {pet} pinned for {longest} ticks");
+        assert!(
+            angular_travel >= TAU,
+            "pet {pet} only covered {angular_travel:.2} radians along Stheno's ring"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn snake_pit_treasure_button_reveals_the_sourced_guard() -> Result<()> {
     const DART: u16 = 0xe25;
     const GUARD: u16 = 0xe26;

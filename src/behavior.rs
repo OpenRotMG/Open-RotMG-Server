@@ -172,7 +172,7 @@ pub enum ActionOutcome {
     /// Retained native operation: freeze this actor and retry only this opportunity until applied.
     Pending,
     Applied,
-    /// Follow acquired a target without claiming its movement bucket.
+    /// Retained a native motion without claiming its movement bucket.
     Tracking,
     /// Explicit nondeath retirement (for example RemoveOnEmpty), never a reward-bearing defeat.
     Removed,
@@ -210,7 +210,7 @@ pub trait World {
     fn orders(&self, scope: Scope) -> Result<Vec<Offer>>;
     fn size(&self, scope: Scope) -> Result<f64>;
     fn ready(&self, service: Service, behavior: &Behavior, step: Step) -> Result<bool>;
-    /// Advance without restarting the motion or claiming the bucket while tracking a stationary chase.
+    /// Advance an existing motion; tracking retains it without claiming the bucket.
     fn advance(&mut self, behavior: &Behavior, step: Step) -> Result<MotionProgress>;
     fn apply(
         &mut self,

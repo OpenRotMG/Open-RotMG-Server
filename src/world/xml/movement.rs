@@ -571,6 +571,9 @@ impl World {
             return Ok(false);
         }
         if step.delta_ms == 0 {
+            if b.kind == K::Orbit {
+                return Ok(false);
+            }
             if b.kind == K::BackAndForth {
                 return Ok(true);
             }
@@ -602,7 +605,9 @@ impl World {
             next.x,
             next.y
         );
-        if b.kind != K::BackAndForth && !self.xml_npc_walkable(step.token.scope, next)? {
+        if !matches!(b.kind, K::BackAndForth | K::Orbit)
+            && !self.xml_npc_walkable(step.token.scope, next)?
+        {
             if b.kind == K::Wander {
                 self.xml.motions.remove(&step.token);
             }
@@ -647,6 +652,7 @@ impl World {
                 return Ok(true);
             }
             if b.kind == K::Orbit {
+                // Release 7.0 behavior.cc:1172–1176 turns back without claiming the movement bucket.
                 m.direction = -m.direction;
                 self.xml.motions.insert(step.token, m);
             } else if b.kind != K::Follow {
