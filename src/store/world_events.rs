@@ -930,6 +930,22 @@ fn validate_entitlement(
     }
     Ok(())
 }
+#[derive(Debug)]
+pub(crate) struct UnsettledWorldEvents {
+    account: i32,
+    pending: Vec<String>,
+}
+impl std::fmt::Display for UnsettledWorldEvents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "account {} has unsettled world events {:?}; use a full local database snapshot until their delivery/publication is reconciled",
+            self.account, self.pending
+        )
+    }
+}
+impl std::error::Error for UnsettledWorldEvents {}
+
 pub(super) fn portable_ready(db: &Connection, account: i32) -> Result<()> {
     let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < 25 {
@@ -945,7 +961,7 @@ UNION SELECT event FROM world_events WHERE kind='terminal' AND (status IN (0,1) 
         .collect::<rusqlite::Result<Vec<_>>>()?;
     ensure!(
         pending.is_empty(),
-        "account {account} has unsettled world events {pending:?}; use a full local database snapshot until their delivery/publication is reconciled"
+        UnsettledWorldEvents { account, pending }
     );
     Ok(())
 }

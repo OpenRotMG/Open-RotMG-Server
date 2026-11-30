@@ -281,6 +281,28 @@ async fn account_export_http_strict_auth_privacy_readonly_and_account_isolation(
     server.abort();
 }
 #[tokio::test]
+async fn account_export_http_unclaimed_loot_returns_actionable_conflict() {
+    let (dir, a, _, ch) = fixture().await;
+    let db = Connection::open(dir.join("game.db")).unwrap();
+    db.execute(
+        "INSERT INTO world_events VALUES('pending-bag','terminal',1,'test','{}','test',2,'{}')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO world_entitlements VALUES('pending-bag',0,?1,2711,NULL,0)",
+        [ch.id],
+    )
+    .unwrap();
+    let (url, server) = serve(&a).await;
+    assert_eq!(
+        failure(export(&url).await, StatusCode::CONFLICT).await,
+        "Your account still has unclaimed loot or unsettled rewards. Pick up any loot or wait for its bags to expire (about 1 minute after they appear). Once rewards settle, retry export while out of the game."
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn account_export_http_proxy_rate_admission_and_internal_failures_are_private() {
     let (dir, mut a, account, _) = fixture().await;
     a.behind_proxy = true;
