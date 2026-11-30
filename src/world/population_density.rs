@@ -332,6 +332,7 @@ impl World {
             self.population_next = self.now + 60000;
             self.compact_population()?;
             let recalled = self.recall_godlands_strays();
+            let (offspring, retired_offspring) = self.trim_godlands_offspring();
             // Each terrain only fills or culls its own slots, so one pass serves all twelve checks.
             let counts = self.oryx_counts();
             if !self.godland_tiles.is_empty() {
@@ -369,6 +370,8 @@ impl World {
                         .filter(|pos| !self.outside_player_view(**pos))
                         .count(),
                     recalled,
+                    offspring,
+                    retired_offspring,
                     ?areas,
                     "Godlands population census"
                 );
@@ -388,41 +391,53 @@ impl World {
         self.reproduce_active()?;
         self.repopulate_families()
     }
-    // Kithio counts every enemy on the terrain, but a root only summons its children once active.
-    // Eager family members therefore count after their leader has been active, or once it is gone.
-    fn oryx_counts_slot(&self, i: usize, slot: &Spawn) -> bool {
+    // Recovered mountains.xml admits gods by SpawnProb, not their MakeMinions dependents.
+    // In other habitats, eager camp members still count after their leader wakes or dies.
+    fn oryx_counts_slot(&self, terrain: u8, i: usize, slot: &Spawn) -> bool {
         slot.camp.is_none_or(|camp| {
             let start = self.camps[camp].start;
             i == start
-                || self.population[start]
-                    .entity
-                    .and_then(|id| self.entities.get(&id))
-                    .is_none_or(|leader| leader.activated.is_some())
+                || terrain != 1
+                    && self.population[start]
+                        .entity
+                        .and_then(|id| self.entities.get(&id))
+                        .is_none_or(|leader| leader.activated.is_some())
         })
     }
     pub(super) fn oryx_counted(&self, terrain: u8) -> Vec<i32> {
-        self.population
+        let mut counted: Vec<_> = self
+            .population
             .iter()
             .enumerate()
             .filter(|(i, slot)| {
-                self.population_terrain(slot) == terrain && self.oryx_counts_slot(*i, slot)
+                self.population_terrain(slot) == terrain && self.oryx_counts_slot(terrain, *i, slot)
             })
             .filter_map(|(_, slot)| slot.entity)
-            .chain(
+            .collect();
+        if terrain != 1 {
+            counted.extend(
                 self.population_children
                     .iter()
                     .filter_map(|(&id, &origin)| (origin == terrain).then_some(id)),
-            )
-            .collect()
+            );
+        }
+        counted
     }
     pub(super) fn oryx_counts(&self) -> [usize; 13] {
         let mut counts = [0; 13];
-        for &terrain in self.population_children.values() {
+        for &terrain in self
+            .population_children
+            .values()
+            .filter(|&&terrain| terrain != 1)
+        {
             counts[terrain as usize] += 1;
         }
         for (i, slot) in self.population.iter().enumerate() {
-            if slot.entity.is_some() && self.oryx_counts_slot(i, slot) {
-                counts[self.population_terrain(slot) as usize] += 1;
+            if slot.entity.is_some() {
+                let terrain = self.population_terrain(slot);
+                if self.oryx_counts_slot(terrain, i, slot) {
+                    counts[terrain as usize] += 1;
+                }
             }
         }
         counts
@@ -433,11 +448,18 @@ impl World {
         let strays: Vec<_> = self
             .oryx_counted(1)
             .into_iter()
+            .chain(
+                self.population_children
+                    .iter()
+                    .filter_map(|(&id, &terrain)| (terrain == 1).then_some(id)),
+            )
             .filter(|id| {
                 let e = &self.entities[id];
-                self.map
-                    .cell(e.pos.x, e.pos.y)
-                    .is_none_or(|c| c.terrain != 1)
+                !e.reserved
+                    && self
+                        .map
+                        .cell(e.pos.x, e.pos.y)
+                        .is_none_or(|c| c.terrain != 1)
                     && self.outside_player_view(e.pos)
             })
             .collect();
@@ -445,6 +467,40 @@ impl World {
             self.remove_entity(*id);
         }
         strays.len()
+    }
+    fn trim_godlands_offspring(&mut self) -> (usize, usize) {
+        let target = self.population_regions[1].target;
+        let offspring = self
+            .population_children
+            .values()
+            .filter(|&&terrain| terrain == 1)
+            .count();
+        // Use Oryx's 50% cull headroom as a separate reserve, without removing live broods or visible survivors.
+        let excess = offspring.saturating_sub(target / 2);
+        if target == 0 || excess == 0 {
+            return (offspring, 0);
+        }
+        let retired: Vec<_> = self
+            .population_children
+            .iter()
+            .filter_map(|(&id, &terrain)| {
+                if terrain != 1 {
+                    return None;
+                }
+                let e = &self.entities[&id];
+                (!e.reserved
+                    && e.parent
+                        .is_none_or(|parent| !self.entities.contains_key(&parent))
+                    && self.outside_player_view(e.pos)
+                    && !self.xml_terminal_custody(id))
+                .then_some(id)
+            })
+            .take(excess)
+            .collect();
+        for &id in &retired {
+            self.remove_entity(id);
+        }
+        (offspring - retired.len(), retired.len())
     }
     pub(super) fn cull_population(&mut self, terrain: u8) {
         let mut counted = self.oryx_counted(terrain);
@@ -461,7 +517,8 @@ impl World {
             .into_iter()
             .filter(|id| {
                 let e = &self.entities[id];
-                rules.contains_key(&e.kind)
+                !e.reserved
+                    && rules.contains_key(&e.kind)
                     && self.players.values().all(|p| p.pos.distance(e.pos) >= 10.)
             })
             .take(excess)
@@ -520,13 +577,21 @@ fn gods_lured_off_the_godlands_leave_once_nobody_sees_them() -> Result<()> {
         },
     );
     assert!(lured.distance(pos) >= PLAYER_VIEW_RADIUS && home.distance(pos) >= PLAYER_VIEW_RADIUS);
-    for spot in [lured, home, watched] {
+    let lured_id = world.place_population_solo(0x6d8, lured)?;
+    for spot in [home, watched] {
         world.place_population_solo(0x6d8, spot)?;
     }
     for spot in [lured, watched] {
         let i = spot.y as usize * world.map.width as usize + spot.x as usize;
         Arc::make_mut(&mut world.map).cells[i].terrain = 2;
     }
+    world.set_entity_reserved(lured_id, true).unwrap();
+    assert_eq!(
+        world.recall_godlands_strays(),
+        0,
+        "recall must leave terminal custody intact"
+    );
+    world.set_entity_reserved(lured_id, false).unwrap();
     assert_eq!(world.recall_godlands_strays(), 1);
     let left: Vec<_> = world
         .oryx_counted(1)
@@ -566,6 +631,67 @@ fn slime_death_births_count_against_ordinary_replenishment() -> Result<()> {
         world.remove_entity(id);
     }
     assert_eq!(world.oryx_counts()[terrain as usize], 0);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn godlands_refills_roots_without_retiring_visible_sprite_children() -> Result<()> {
+    let (mut world, player) = movement_tests::fixture(0x18, false);
+    for cell in &mut Arc::make_mut(&mut world.map).cells {
+        cell.terrain = 1;
+    }
+    let near = world.players[&player].pos;
+    let far = Pos { x: 30.5, y: 30.5 };
+    world.population_regions[1] = Region {
+        target: 2,
+        sites: vec![far, Pos { x: 28.5, y: 30.5 }],
+        kinds: vec![0x6d8],
+    };
+    let sprite = world.place_population_solo(0x652, near)?;
+    world.now = 50;
+    world.xml_step()?;
+    let children: Vec<_> = world.child_entities(sprite).map(|e| e.id).collect();
+    assert_eq!(children.len(), 5);
+
+    world.now = world.population_next;
+    world.repopulate()?;
+    assert_eq!(
+        world.oryx_counts()[1],
+        2,
+        "a live brood must not suppress refill"
+    );
+    assert_eq!(world.child_entities(sprite).count(), 5);
+    assert!(
+        world
+            .oryx_counted(1)
+            .iter()
+            .filter(|&&id| id != sprite)
+            .all(|id| { world.outside_player_view(world.entities[id].pos) })
+    );
+
+    world.defeat_entity(sprite)?;
+    xml::tests::drain_events(&mut world)?;
+    assert!(!world.entities.contains_key(&sprite));
+    for &child in &children[1..] {
+        world.position_entity(child, far)?;
+    }
+    world.now = world.population_next;
+    world.repopulate()?;
+    assert_eq!(
+        world.oryx_counts()[1],
+        2,
+        "surviving offspring must not suppress refill"
+    );
+    assert_eq!(
+        world
+            .population_children
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        children[..1]
+    );
+    assert!(!world.outside_player_view(world.entities[&children[0]].pos));
     Ok(())
 }
 
