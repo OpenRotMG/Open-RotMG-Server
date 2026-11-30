@@ -271,7 +271,7 @@ impl AccountSave {
     }
 }
 pub(crate) fn export(db: &Connection, account: i32, base: [i32; 8]) -> Result<AccountSave> {
-    world_events::portable_ready(db, account)?;
+    world_events::portable_ready(db, account, world_events::PortableSave::Export)?;
     ensure!(
         !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM shore_bots WHERE account=?1)",
@@ -558,7 +558,7 @@ pub(crate) fn preview(db: &Connection, save: &AccountSave) -> Result<ImportResul
         .optional()?
     };
     if let Some(account) = existing {
-        world_events::portable_ready(db, account)?;
+        world_events::portable_ready(db, account, world_events::PortableSave::Replace)?;
     }
     let next: i32 = db.query_row("SELECT coalesce(max(id),0)+1 FROM accounts", [], |r| {
         r.get(0)

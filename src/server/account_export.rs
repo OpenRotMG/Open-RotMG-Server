@@ -168,7 +168,7 @@ async fn run(
             if error.is::<crate::store::world_events::UnsettledWorldEvents>() {
                 Failure(
                     StatusCode::CONFLICT,
-                    "Your account still has unclaimed loot or unsettled rewards. Pick up any loot or wait for its bags to expire (about 1 minute after they appear). Once rewards settle, retry export while out of the game.",
+                    "Your account is still saving recent game activity. Wait a few seconds, then retry export while out of the game.",
                 )
             } else {
                 let stage = "Account export snapshot validation failed; contact support.";

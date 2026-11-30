@@ -46,7 +46,7 @@ def check(binary, data, directory, revision):
     refused_export = directory / 'pending-world-account.json'
     refused = subprocess.run([str(binary), '--local-save', 'export', str(written), str(data), '3', str(refused_export)], text=True, capture_output=True)
     if refused.returncode == 0 or refused_export.exists():
-        raise RuntimeError('Portable account export dropped pending world entitlements')
+        raise RuntimeError('Portable account export accepted an in-flight inventory event')
     if backup.snapshot(written / 'game.db', backup.RELOADED_GAME) != bundle['game']:
         raise RuntimeError('Refused portable export mutated earned world state')
     if any(not bundle['game'][table] for table in backup.PORTABLE_TABLES):

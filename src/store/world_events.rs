@@ -946,18 +946,28 @@ impl std::fmt::Display for UnsettledWorldEvents {
 }
 impl std::error::Error for UnsettledWorldEvents {}
 
-pub(super) fn portable_ready(db: &Connection, account: i32) -> Result<()> {
+pub(super) enum PortableSave {
+    Export,
+    Replace,
+}
+pub(super) fn portable_ready(db: &Connection, account: i32, operation: PortableSave) -> Result<()> {
     let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < 25 {
         return Ok(());
     }
-    let mut query=db.prepare("SELECT DISTINCT event FROM world_entitlements WHERE status=0 AND owner_character IN (SELECT id FROM characters WHERE account=?1) UNION SELECT event FROM world_events WHERE kind='inventory' AND (status IN (0,1) OR (status=3 AND json_extract(result,'$.reconciliation.previous_status') IN (0,1) AND coalesce(json_extract(result,'$.reconciliation.disposition'),'') NOT IN ('origin_lost','aborted_origin_lost','committed_effect_origin_lost'))) AND json_extract(payload,'$.payload.data.write.account')=?1
+    // Published bags are world state, but replacing characters would orphan their live claims.
+    let mut query=db.prepare("SELECT w.event FROM world_entitlements w WHERE w.status=0 AND w.owner_character IN (SELECT id FROM characters WHERE account=?1)
+AND (?2 OR NOT EXISTS(SELECT 1 FROM world_events e WHERE e.event=w.event AND e.kind='terminal' AND e.status=2))
+UNION SELECT event FROM world_events WHERE kind='inventory' AND (status IN (0,1) OR (status=3 AND json_extract(result,'$.reconciliation.previous_status') IN (0,1) AND coalesce(json_extract(result,'$.reconciliation.disposition'),'') NOT IN ('origin_lost','aborted_origin_lost','committed_effect_origin_lost'))) AND json_extract(payload,'$.payload.data.write.account')=?1
 UNION SELECT event FROM world_events WHERE kind='terminal' AND (status IN (0,1) OR (status=3 AND json_extract(result,'$.reconciliation.previous_status') IN (0,1) AND coalesce(json_extract(result,'$.reconciliation.disposition'),'') NOT IN ('origin_lost','aborted_origin_lost','committed_effect_origin_lost'))) AND (
  EXISTS(SELECT 1 FROM json_each(payload,'$.payload.data.actions.progress') WHERE json_extract(value,'$[0].account')=?1)
  OR EXISTS(SELECT 1 FROM json_each(payload,'$.payload.data.allocation.allocations') a JOIN characters c ON c.id=json_extract(a.value,'$.owner.Character') WHERE c.account=?1)
  OR EXISTS(SELECT 1 FROM json_each(payload,'$.payload.data.ledger') a JOIN characters c ON c.id=json_extract(a.value,'$.character') WHERE c.account=?1)) ORDER BY event")?;
     let pending = query
-        .query_map([account], |r| r.get::<_, String>(0))?
+        .query_map(
+            params![account, matches!(operation, PortableSave::Replace)],
+            |r| r.get::<_, String>(0),
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     ensure!(
         pending.is_empty(),

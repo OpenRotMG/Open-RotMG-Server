@@ -281,23 +281,50 @@ async fn account_export_http_strict_auth_privacy_readonly_and_account_isolation(
     server.abort();
 }
 #[tokio::test]
-async fn account_export_http_unclaimed_loot_returns_actionable_conflict() {
-    let (dir, a, _, ch) = fixture().await;
+async fn account_export_http_ignores_published_bags_but_not_unsettled_events() {
+    let (dir, a, account, ch) = fixture().await;
     let db = Connection::open(dir.join("game.db")).unwrap();
     db.execute(
-        "INSERT INTO world_events VALUES('pending-bag','terminal',1,'test','{}','test',2,'{}')",
+        "INSERT INTO world_events VALUES('bag-event','terminal',1,'test','{}','test',1,'{}')",
         [],
     )
     .unwrap();
     db.execute(
-        "INSERT INTO world_entitlements VALUES('pending-bag',0,?1,2711,NULL,0)",
+        "INSERT INTO world_entitlements VALUES('bag-event',0,?1,2711,NULL,0)",
         [ch.id],
     )
     .unwrap();
     let (url, server) = serve(&a).await;
+    let wait = "Your account is still saving recent game activity. Wait a few seconds, then retry export while out of the game.";
     assert_eq!(
         failure(export(&url).await, StatusCode::CONFLICT).await,
-        "Your account still has unclaimed loot or unsettled rewards. Pick up any loot or wait for its bags to expire (about 1 minute after they appear). Once rewards settle, retry export while out of the game."
+        wait
+    );
+
+    db.execute(
+        "UPDATE world_events SET status=2 WHERE event='bag-event'",
+        [],
+    )
+    .unwrap();
+    let before = dump(&db);
+    let save = saved(export(&url).await).await;
+    assert_eq!(save.origin.account, account);
+    assert_eq!(save.characters[0].character.items, ch.items);
+    assert_eq!(dump(&db), before);
+
+    db.execute(
+        "INSERT INTO world_events VALUES('bag-pickup','inventory',1,'test',?1,'test',1,'{}')",
+        [serde_json::json!({"payload":{"data":{"write":{"account":account},"claims":["bag-event",0]}}}).to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE world_entitlements SET status=1,pickup_operation='bag-pickup' WHERE event='bag-event'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        failure(export(&url).await, StatusCode::CONFLICT).await,
+        wait
     );
     server.abort();
 }
