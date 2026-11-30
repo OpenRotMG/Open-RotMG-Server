@@ -480,8 +480,8 @@ fn server_driven_movement_still_enforces_speed_ingress_and_collision() {
 }
 
 #[test]
-fn non_mountain_reproduction_waits_until_the_parent_is_out_of_view() {
-    for kind in [0x602, 0x20d] {
+fn ordinary_reproduction_waits_until_the_parent_is_out_of_view() {
+    for kind in [0x602, 0x659, 0x652] {
         let (mut world, player) = fixture_map(0x18, None, 128);
         let terrain = world.content.objects[&kind].terrain;
         for cell in &mut Arc::make_mut(&mut world.map).cells {
@@ -526,8 +526,8 @@ fn non_mountain_reproduction_waits_until_the_parent_is_out_of_view() {
 }
 
 #[test]
-fn non_mountain_reproduction_cannot_enter_any_players_view() {
-    for kind in [0x602, 0x20d] {
+fn ordinary_reproduction_cannot_enter_any_players_view() {
+    for kind in [0x602, 0x659, 0x652] {
         let (mut world, first) = fixture_map(0x18, None, 128);
         for cell in &mut Arc::make_mut(&mut world.map).cells {
             cell.terrain = world.content.objects[&kind].terrain;
@@ -560,48 +560,31 @@ fn non_mountain_reproduction_cannot_enter_any_players_view() {
 }
 
 #[test]
-fn kithio_mountain_reproduction_restocks_after_a_local_clear() -> Result<()> {
-    let (mut world, player) = fixture_map(0x18, None, 128);
-    for cell in &mut Arc::make_mut(&mut world.map).cells {
-        cell.terrain = 1;
+fn reproduced_families_keep_their_entire_footprint_out_of_view() {
+    let mut births = 0;
+    for seed in 0..8 {
+        let (mut world, player) = fixture_map(0x18, None, 128);
+        for cell in &mut Arc::make_mut(&mut world.map).cells {
+            cell.terrain = 1;
+        }
+        world.rng = rand::rngs::StdRng::seed_from_u64(seed);
+        let parent = world
+            .place_population_solo(0x652, Pos { x: 64.5, y: 64.5 })
+            .unwrap();
+        world.players.get_mut(&player).unwrap().pos = Pos { x: 85., y: 64.5 };
+        world.reproduction.insert((parent, 0), 0);
+        world.reproduce(parent, 1).unwrap();
+        births += world.population.len() - 1;
+        assert!(
+            world
+                .population
+                .iter()
+                .skip(1)
+                .all(|slot| { slot.pos.distance(world.players[&player].pos) >= 20. }),
+            "family crossed the view boundary for seed {seed}"
+        );
     }
-    world.rng = rand::rngs::StdRng::seed_from_u64(42);
-    let center = Pos { x: 64.5, y: 64.5 };
-    world.players.get_mut(&player).unwrap().pos = center;
-    let kind = 0x651;
-    let killed = world.place_population_solo(kind, center)?;
-    for (dx, dy) in [(21., 0.), (-21., 0.), (0., 21.), (0., -21.)] {
-        world.place_population_solo(
-            kind,
-            Pos {
-                x: center.x + dx,
-                y: center.y + dy,
-            },
-        )?;
-    }
-    world.population_regions[1].target = 4;
-    world.defeat_entity(killed)?;
-    xml::tests::drain_events(&mut world)?;
-    assert!(!world.entities.contains_key(&killed));
-    assert_eq!(world.oryx_counts()[1], 4);
-    let local = |world: &World| {
-        world
-            .actors_near(center, 20.)
-            .filter(|e| e.kind == kind)
-            .count()
-    };
-    assert_eq!(local(&world), 0);
-    while world.now < 62_000 && local(&world) == 0 {
-        world.now += 50;
-        world.repopulate()?;
-    }
-    // The sourced minute plus the first and last staggered reproduction bucket passes.
-    assert!(
-        local(&world) > 0,
-        "a full terrain census must not block local regrowth"
-    );
-    assert!(world.oryx_counts()[1] <= 8);
-    Ok(())
+    assert!(births > 0, "safe family reproduction was disabled");
 }
 
 #[test]

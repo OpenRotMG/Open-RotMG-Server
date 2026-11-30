@@ -137,12 +137,8 @@ impl World {
         radius: f32,
         maximum: usize,
     ) -> Result<Reproduction> {
-        let terrain = self.population_habitat(kind)?;
-        // Kithio's Mountain Reproduce uses local density, not Oryx's refill clearance.
-        // Requiring offscreen births keeps them beyond the active AI radius.
-        // https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/logic/behaviors/Reproduce.cs#L27-L64
-        let offscreen_required = terrain != 1;
-        if offscreen_required && !self.outside_player_view(center) {
+        // Offscreen regrowth follows this comparator; the owner selected our existing view radius, not its 30 tiles: https://github.com/kaos00723/betterSkillys/blob/069d4816f45d151c7df14be84d0d04ee11d31307/source/WorldServer/logic/behaviors/Reproduce.cs#L71
+        if !self.outside_player_view(center) {
             return Ok(Reproduction::PlayerNearby);
         }
         // CountEntity includes the parent and every same-type enemy, not just its camp or spawn group.
@@ -154,6 +150,7 @@ impl World {
         {
             return Ok(Reproduction::Density);
         }
+        let terrain = self.population_habitat(kind)?;
         let (family, footprint) = self.population_placement(kind)?;
         for _ in 0..10 {
             let angle = self.rng.gen_range(0.0..std::f32::consts::TAU);
@@ -168,7 +165,7 @@ impl World {
             let Some(positions) = positions else {
                 continue;
             };
-            if offscreen_required && !positions.iter().all(|pos| self.outside_player_view(*pos)) {
+            if !positions.iter().all(|pos| self.outside_player_view(*pos)) {
                 continue;
             }
             let id = match &family {
