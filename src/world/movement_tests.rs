@@ -669,6 +669,36 @@ fn oryx_culls_excess_away_from_players() {
 }
 
 #[test]
+fn oryx_cull_does_not_erase_older_areas_first() {
+    let (mut world, _) = fixture_map(0x18, None, 128);
+    for cell in &mut Arc::make_mut(&mut world.map).cells {
+        cell.terrain = 11;
+    }
+    world.rng = rand::rngs::StdRng::seed_from_u64(42);
+    world.population_regions[11].target = 8;
+    let cohorts = [48.5, 112.5].map(|y| {
+        std::array::from_fn::<_, 8, _>(|i| {
+            world
+                .place_population_solo(
+                    0x602,
+                    Pos {
+                        x: 48.5 + i as f32,
+                        y,
+                    },
+                )
+                .unwrap()
+        })
+    });
+
+    world.cull_population(11);
+
+    assert_eq!(world.population_count(11), 8);
+    for cohort in cohorts {
+        assert!(cohort.iter().any(|id| world.entities.contains_key(id)));
+    }
+}
+
+#[test]
 fn oryx_counts_family_members_once_summoned() {
     // Metal Golem's eager Gray Satellites 1-2 are camp members its XML does not spawn.
     let (mut world, _) = super::population::camp_fixture(0x62d);

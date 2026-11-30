@@ -504,8 +504,8 @@ impl World {
     }
     pub(super) fn cull_population(&mut self, terrain: u8) {
         let mut counted = self.oryx_counted(terrain);
-        // Compaction stores families first, so slot order culled every Sprite God; oldest bodies go first instead.
-        counted.sort_unstable();
+        // Oryx traverses an unordered enemy dictionary; allocation order erases old, untouched groups first.
+        counted.shuffle(&mut self.rng);
         let excess = counted.len() - self.population_regions[terrain as usize].target;
         // Only bodies without a player within 10 tiles leave, so active areas keep their regrowth.
         // Breeding causes the overgrowth; culling species that cannot breed back would let them die out.
