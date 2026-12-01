@@ -1698,7 +1698,7 @@ impl Directory {
         let destination = match game {
             0 | -2 => -2,
             -1 => -1,
-            -3 if self.content.reviewed(account) => self.quietest_realm()?,
+            -3 if self.content.recently_cheated(account) => self.quietest_realm()?,
             -3 => self
                 .available_realms()
                 .choose(&mut rand::thread_rng())
@@ -1921,7 +1921,7 @@ impl Directory {
                     controller("Realm is closed")
                 );
                 ensure!(
-                    !self.content.reviewed(account) || *id == self.quietest_realm()?,
+                    !self.content.recently_cheated(account) || *id == self.quietest_realm()?,
                     controller("Your account may only enter the least populated Realm.")
                 );
                 *id
@@ -1992,7 +1992,7 @@ impl Directory {
         let (account, character) = (p.character.account, p.character.id);
         let destination = if vault {
             self.instance("vault", Some(account), None)?
-        } else if self.content.reviewed(account) {
+        } else if self.content.recently_cheated(account) {
             self.quietest_realm()?
         } else {
             self.available_realms()

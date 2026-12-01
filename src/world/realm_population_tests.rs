@@ -713,14 +713,20 @@ fn token_closed_realms_keep_closure_identity_and_allocate_an_admissible_spare() 
 }
 
 #[test]
-fn marked_accounts_only_enter_the_least_populated_realm() {
+fn recent_cheaters_only_enter_the_least_populated_realm() {
+    use crate::content::reviews::{Review, days_ago};
     let data = std::path::Path::new("data");
     let mut content = test_content();
-    content.reviewed_accounts =
-        crate::content::reviews::Reviews::new(vec![crate::content::reviews::Review {
+    content.reviewed_accounts = crate::content::reviews::Reviews::new(vec![
+        Review {
             account: 7,
-            reviewed_on: "2026-11-24".into(),
-        }]);
+            reviewed_on: days_ago(6),
+        },
+        Review {
+            account: 8,
+            reviewed_on: days_ago(7),
+        },
+    ]);
     let mut d = Directory::test_with_seed(data, Arc::new(content), 72, 1344).unwrap();
     let realms = d.available_realms();
     assert!(realms.len() >= 2, "{realms:?}");
@@ -738,6 +744,10 @@ fn marked_accounts_only_enter_the_least_populated_realm() {
     for _ in 0..20 {
         assert_eq!(d.initial(-3, 7).unwrap(), quietest);
     }
+    assert!(
+        (0..40).any(|_| d.initial(-3, 8).unwrap() == busy),
+        "a mark from 7 days ago no longer limits the Realm"
+    );
     let mut ch = Character::fresh(d.content.get(crate::content::WIZARD).unwrap()).unwrap();
     ch.id = 70;
     ch.account = 7;

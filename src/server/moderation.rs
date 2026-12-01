@@ -105,6 +105,23 @@ async fn moderated_target(
     Ok((moderator_name, account, name))
 }
 
+/// Marks `account` or restarts its 7-day least-populated-Realm limit; true for a new mark.
+async fn confirm_cheating(a: &App, account: i32) -> Result<bool> {
+    let path = a
+        .moderation
+        .as_ref()
+        .context(
+            "recording cheating requires OPENROTMG_MODERATORS and OPENROTMG_REVIEWED_ACCOUNTS",
+        )?
+        .reviews
+        .clone();
+    let reviews = a.content.reviewed_accounts.clone();
+    tokio::task::spawn_blocking(move || {
+        reviews.mark(&path, account, crate::content::reviews::today())
+    })
+    .await?
+}
+
 pub(super) async fn kick(a: &App, moderator: i32, player: i32, name: &str) -> Result<String> {
     let (_, account, name) = moderated_target(a, "/kick", moderator, player, name).await?;
     // The moderator's chat runs inside its own account operation; finalizing another account must not.
@@ -123,19 +140,15 @@ pub(super) async fn report(
     let (reporter_name, account, name) =
         moderated_target(a, "/report", reporter_account, reporter, name).await?;
     let m = a.moderation.clone().expect("checked moderator");
-    let reviews = a.content.reviewed_accounts.clone();
-    let path = m.reviews.clone();
-    let added = tokio::task::spawn_blocking(move || {
-        reviews.mark(&path, account, crate::content::reviews::today())
-    })
-    .await??;
-    ensure!(
-        added,
-        lifecycle::controller("That player is already marked as a cheater.")
-    );
-    tracing::warn!(reporter = reporter_account, account, %name, "moderator marked account as cheater");
-    let text =
-        format!("Player {reporter_name} reported player {name}; they are now marked as a cheater.");
+    let added = confirm_cheating(a, account).await?;
+    tracing::warn!(reporter = reporter_account, account, %name, added, "moderator reported cheater");
+    let text = if added {
+        format!("Player {reporter_name} reported player {name}; they are now marked as a cheater.")
+    } else {
+        format!(
+            "Player {reporter_name} reported player {name} again; their 7-day least populated Realm limit restarts today."
+        )
+    };
     let posted = m
         .http
         .post(&m.webhook)
@@ -145,6 +158,9 @@ pub(super) async fn report(
         .await
         .and_then(reqwest::Response::error_for_status);
     Ok(match posted {
+        Ok(_) if !added => format!(
+            "Player {name} was already marked; they may only enter the least populated Realm for 7 days from today."
+        ),
         Ok(_) => format!(
             "Player {name} was marked as a cheater and will receive fewer white and potion bags."
         ),
@@ -187,6 +203,7 @@ pub(super) async fn cheat_kick(
                 (1..=3600).contains(&realm_lockout_seconds),
                 "realm lockout must be 1-3600 seconds"
             );
+            confirm_cheating(&a, account).await?;
             let until =
                 std::time::Instant::now() + std::time::Duration::from_secs(realm_lockout_seconds);
             a.world
@@ -236,6 +253,7 @@ pub(super) async fn overlaps(
                 "account {account} is not marked"
             );
             ensure!((1..=64).contains(&hits.len()), "1-64 hits required");
+            confirm_cheating(&a, account).await?;
             let requested = hits.len();
             let applied = a
                 .world

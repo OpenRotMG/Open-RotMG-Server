@@ -78,7 +78,7 @@ async fn moderators_mark_online_players_and_detector_kicks_only_marked_accounts(
         ),
         (
             "/report Zipper",
-            "That player is already marked as a cheater.",
+            "Player Zipper was already marked; they may only enter the least populated Realm for 7 days from today.",
         ),
     ] {
         chat(&mut sockets[0], text, reply).await;
@@ -86,7 +86,8 @@ async fn moderators_mark_online_players_and_detector_kicks_only_marked_accounts(
     assert_eq!(
         *posts.lock().unwrap(),
         [
-            serde_json::json!({"content":"Player Modguy reported player Zipper; they are now marked as a cheater.","allowed_mentions":{"parse":[]}})
+            serde_json::json!({"content":"Player Modguy reported player Zipper; they are now marked as a cheater.","allowed_mentions":{"parse":[]}}),
+            serde_json::json!({"content":"Player Modguy reported player Zipper again; their 7-day least populated Realm limit restarts today.","allowed_mentions":{"parse":[]}})
         ]
     );
     assert!(app.content.reviewed(cheater) && !app.content.reviewed(bystander));

@@ -33,16 +33,31 @@ impl Reviews {
             .expect("reviewed accounts lock poisoned")
             .clone()
     }
-    /// Appends to the operator file and applies it at once; returns false when already marked.
+    /// Whether `account` is marked with a review date after `date` (YYYY-MM-DD).
+    pub fn confirmed_after(&self, account: i32, date: &str) -> bool {
+        self.0
+            .read()
+            .expect("reviewed accounts lock poisoned")
+            .iter()
+            .any(|review| review.account == account && review.reviewed_on.as_str() > date)
+    }
+    /// Marks `account`, or moves an existing mark's date to `reviewed_on`, in the operator file and applies it at once; returns true only for a new mark.
     pub fn mark(&self, path: &Path, account: i32, reviewed_on: String) -> Result<bool> {
         let mut rows = load(path)?;
-        if rows.iter().any(|review| review.account == account) {
-            return Ok(false);
-        }
-        rows.push(Review {
-            account,
-            reviewed_on,
-        });
+        let added = match rows.iter_mut().find(|review| review.account == account) {
+            Some(review) if review.reviewed_on == reviewed_on => return Ok(false),
+            Some(review) => {
+                review.reviewed_on = reviewed_on;
+                false
+            }
+            None => {
+                rows.push(Review {
+                    account,
+                    reviewed_on,
+                });
+                true
+            }
+        };
         let temp = path.with_extension("json.tmp");
         let mut file = std::fs::File::create_new(&temp)
             .with_context(|| format!("create {}", temp.display()))?;
@@ -50,7 +65,7 @@ impl Reviews {
         file.sync_all()?;
         std::fs::rename(&temp, path).with_context(|| format!("replace {}", path.display()))?;
         self.replace(rows, path);
-        Ok(true)
+        Ok(added)
     }
     fn replace(&self, rows: Vec<Review>, path: &Path) {
         let ids = |rows: &[Review]| rows.iter().map(|r| r.account).collect::<BTreeSet<_>>();
@@ -80,11 +95,16 @@ pub(crate) fn watch(path: PathBuf, reviews: Reviews) -> Result<()> {
 }
 
 pub fn today() -> String {
+    days_ago(0)
+}
+
+pub fn days_ago(ago: i64) -> String {
     let days = (std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock after 1970")
         .as_secs()
-        / 86_400) as i64;
+        / 86_400) as i64
+        - ago;
     // Howard Hinnant's days-to-civil conversion: https://howardhinnant.github.io/date_algorithms.html#civil_from_days
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -216,12 +236,16 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
     #[test]
-    fn marks_keep_hand_edits_and_ignore_repeats() {
+    fn marks_keep_hand_edits_and_refresh_dates() {
         let path = std::env::temp_dir().join(format!("reviews-{}.json", rand::random::<u64>()));
         std::fs::write(&path, r#"[{"account":8,"reviewed_on":"2026-11-06"}]"#).unwrap();
         let reviews = Reviews::new(Vec::new());
         assert!(reviews.mark(&path, 9, today()).unwrap());
         assert!(!reviews.mark(&path, 9, today()).unwrap());
+        assert!(!reviews.mark(&path, 8, today()).unwrap());
+        assert!(reviews.confirmed_after(8, &days_ago(1)) && !reviews.confirmed_after(8, &today()));
+        assert_eq!(days_ago(0), today());
+        assert!(valid_date(&days_ago(400)) && days_ago(1) < today());
         assert_eq!(
             load(&path)
                 .unwrap()
