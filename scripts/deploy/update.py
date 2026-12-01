@@ -417,10 +417,13 @@ def warn_restart(config):
     process = drain_process(config)
     pending = restart_request(config, process, 'begin', owner=secrets.token_hex(32), seconds=RESTART_NOTICE_SECONDS)
     require(pending['state'] == 'pending', 'Restart countdown was not acknowledged')
-    notice = 'Server restarting in ' + str(RESTART_NOTICE_SECONDS) + ' seconds to apply an update.'
-    result = announce(config, notice)
-    require(result is not None, 'Running server did not acknowledge restart warning')
-    print(json.dumps({'restart_warning': notice, 'seconds': RESTART_NOTICE_SECONDS, **result}), flush=True)
+    def warn(seconds):
+        notice = 'Server restarting in ' + str(seconds) + ' seconds to apply an update.'
+        result = announce(config, notice)
+        require(result is not None, 'Running server did not acknowledge restart warning')
+        print(json.dumps({'restart_warning': notice, 'seconds': seconds, **result}), flush=True)
+    warn(RESTART_NOTICE_SECONDS)
+    reminders = [30, 10, 2]
     deadline = time.monotonic() + RESTART_NOTICE_SECONDS
     while time.monotonic() < deadline:
         time.sleep(max(0, min(1, deadline - time.monotonic())))
@@ -428,6 +431,8 @@ def warn_restart(config):
         if pending['state'] == 'cancelled':
             raise RestartCancelled(pending['actor_id'])
         require(pending['state'] == 'pending', 'Restart countdown is no longer pending')
+        if reminders and deadline - time.monotonic() <= reminders[0]:
+            warn(reminders.pop(0))
     return {'process': process, 'receipt': pending['receipt']}
 
 
