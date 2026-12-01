@@ -4553,7 +4553,7 @@ impl World {
                 o.i16(x).i16(y).u8(ground);
             }
             o.i16(added.len() as i16);
-            for entity in added {
+            for &entity in &added {
                 let kind = if self.players.contains_key(&entity) {
                     self.players[&entity].character.class
                 } else {
@@ -4563,15 +4563,17 @@ impl World {
                 o.0.extend(self.stats(entity, id)?);
             }
             o.i16(dropped.len() as i16);
-            for entity in dropped {
+            for &entity in &dropped {
                 o.i32(entity);
             }
             send(&self.players[&id], wire::UPDATE, o.0);
         }
         let p = self.players.get_mut(&id).unwrap();
-        p.known_since.retain(|entity, _| visible.contains(entity));
-        for entity in &visible {
-            p.known_since.entry(*entity).or_insert(self.now);
+        for entity in &dropped {
+            p.known_since.remove(entity);
+        }
+        for entity in added {
+            p.known_since.insert(entity, self.now);
         }
         p.known = visible;
         p.tick_stats.retain(&p.known);
@@ -6942,6 +6944,24 @@ impl World {
         }
         let mut bullets = std::mem::take(&mut self.bullets);
         self.detached_bullets = bullets.len();
+        let bucket = |tile: i32| tile.div_euclid(4);
+        let mut projectile_players = BTreeMap::<_, Vec<_>>::new();
+        if !self.safe && bullets.iter().any(|b| !b.friendly) {
+            // Positions are fixed during projectile resolution; eligibility is not.
+            for &id in &ids {
+                let pos = self.players[&id].pos;
+                let (x, y) = (pos.x as i32, pos.y as i32);
+                // A half-tile hitbox can reach into an adjacent tile. Append in world ID order.
+                for row in bucket(y - 1)..=bucket(y + 1) {
+                    for col in bucket(x - 1)..=bucket(x + 1) {
+                        projectile_players
+                            .entry((col, row))
+                            .or_default()
+                            .push((id, pos));
+                    }
+                }
+            }
+        }
         for b in &mut bullets {
             for sample in 1..=5 {
                 if b.hit.contains(&-1) || (!b.spec.multi_hit && !b.hit.is_empty()) {
@@ -6990,8 +7010,12 @@ impl World {
                         break;
                     }
                 } else if !self.safe {
-                    for id in &ids {
-                        let p = &self.players[id];
+                    let cell = (bucket(b.pos.x as i32), bucket(b.pos.y as i32));
+                    for &(id, pos) in projectile_players.get(&cell).into_iter().flatten() {
+                        if !inside_box(pos, b.pos) {
+                            continue;
+                        }
+                        let p = &self.players[&id];
                         if p.character.alive
                             && !p.paused
                             && !p.departing
@@ -7000,17 +7024,16 @@ impl World {
                                 & (crate::condition::bit(crate::condition::STASIS)
                                     | crate::condition::bit(crate::condition::INVINCIBLE))
                                 == 0
-                            && !b.hit.contains(id)
-                            && inside_box(p.pos, b.pos)
+                            && !b.hit.contains(&id)
                         {
                             if p.controller == Controller::Human {
-                                self.observe_overlap(*id, b)
+                                self.observe_overlap(id, b)
                                     .expect("validated projectile overlap");
                                 continue;
                             }
-                            self.damage_player(*id, b, true)
+                            self.damage_player(id, b, true)
                                 .expect("validated projectile damage");
-                            b.hit.insert(*id);
+                            b.hit.insert(id);
                             if !b.spec.multi_hit {
                                 break;
                             }

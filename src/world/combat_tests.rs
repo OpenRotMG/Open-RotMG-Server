@@ -622,6 +622,70 @@ fn daggers_keep_selected_piercing_cover_range_and_spirit_parity() {
 }
 
 #[test]
+fn visibility_timestamp_changes_only_when_a_shooter_reenters_view() {
+    let (mut world, observer) = fixture(0x18, false);
+    let shooter = world
+        .spawn_entity(0x64a, Pos { x: 12.5, y: 8.5 }, vec![])
+        .unwrap();
+    world.now = 50;
+    world.updates(observer, false).unwrap();
+    assert_eq!(world.players[&observer].known_since[&shooter], 50);
+
+    world.now = 100;
+    world.updates(observer, false).unwrap();
+    assert_eq!(world.players[&observer].known_since[&shooter], 50);
+
+    world
+        .position_entity(shooter, Pos { x: 29.5, y: 8.5 })
+        .unwrap();
+    world.updates(observer, false).unwrap();
+    assert!(!world.players[&observer].known_since.contains_key(&shooter));
+
+    world.now = 150;
+    world
+        .position_entity(shooter, Pos { x: 12.5, y: 8.5 })
+        .unwrap();
+    world.updates(observer, false).unwrap();
+    assert_eq!(world.players[&observer].known_since[&shooter], 150);
+}
+
+#[test]
+fn hostile_projectiles_keep_player_order_across_buckets_and_skip_new_deaths() {
+    let (mut world, human) = fixture(0x18, false);
+    let mut character = world.players[&human].character.clone();
+    let mut add_bot = |character_id, x| {
+        character.account = character_id;
+        character.id = character_id;
+        let id = world.enter(character.clone(), None).unwrap();
+        let player = world.players.get_mut(&id).unwrap();
+        player.pos = Pos { x, y: 8.5 };
+        player.controller = Controller::Qa;
+        id
+    };
+    let first = add_bot(2, 8.5);
+    let second = add_bot(3, 7.5);
+    assert!(human < first && first < second);
+    world.players.get_mut(&human).unwrap().pos = Pos { x: 8., y: 8.5 };
+
+    let mut lethal = shot(&world, 999, 0x64a, 0);
+    lethal.start = Pos { x: 8., y: 8.5 };
+    lethal.pos = lethal.start;
+    lethal.spec.speed = 0.;
+    lethal.damage = 250;
+    let mut following = lethal.clone();
+    following.id = 0;
+    following.damage = 40;
+    world.bullets = vec![lethal, following];
+    world.step();
+
+    assert_eq!(world.players[&human].character.hp, 200);
+    assert_eq!(world.players[&human].overlaps.len(), 2);
+    assert!(world.players[&first].death_pending);
+    assert_eq!(world.players[&second].character.hp, 160);
+    assert!(world.bullets.is_empty());
+}
+
+#[test]
 fn night_elf_selected_multihit_crosses_players_and_native_reports_commit_once() {
     for (kind, damage, multi) in [
         (0x64a, 36, false),
