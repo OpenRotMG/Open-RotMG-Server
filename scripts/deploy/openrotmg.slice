@@ -1,6 +1,0 @@
-[Unit]
-Description=Open RotMG game server CPU share
-
-[Slice]
-# A 2-vCPU host: root SSH log scans and backups otherwise take half the CPU and stall world ticks.
-CPUWeight=1000
