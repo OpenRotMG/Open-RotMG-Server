@@ -5,7 +5,6 @@ StartLimitIntervalSec=300
 StartLimitBurst=3
 
 [Service]
-Slice=openrotmg.slice
 User=openrotmg
 Group=openrotmg
 LoadCredential=discord-link-token:/etc/openrotmg/discord-link-token
