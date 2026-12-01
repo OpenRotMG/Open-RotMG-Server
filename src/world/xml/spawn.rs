@@ -27,6 +27,11 @@ fn slot_pos(b: &Behavior, host: Pos, slot: usize) -> Pos {
         n(b, F::Distance),
     )
 }
+fn minion_offsets(b: &Behavior) -> Option<(f64, f64)> {
+    (b.kind == K::MakeMinions)
+        .then(|| (n(b, F::MinOffset), n(b, F::MaxOffset)))
+        .filter(|(_, max)| *max > 0.)
+}
 fn kinds(b: &Behavior) -> &[u16] {
     if !objects(b, F::GroupId).is_empty() {
         objects(b, F::GroupId)
@@ -122,9 +127,7 @@ impl World {
             .checked_add(1500)
             .context("ObjectToss deadline overflow")?;
         let mut draw = rng.clone();
-        let offsets = (b.kind == K::MakeMinions)
-            .then(|| (n(b, F::MinOffset), n(b, F::MaxOffset)))
-            .filter(|(_, max)| *max > 0.);
+        let offsets = minion_offsets(b);
         let mut births = vec![];
         for i in 0..count {
             let kind = kinds[draw.gen_range(0..kinds.len())];
@@ -285,7 +288,10 @@ impl World {
             .iter()
             .flat_map(|state| &d.states[*state as usize].behaviors)
             .map(|b| match b.kind {
-                K::MakeMinions if flag(b, F::StartWithMinions) => n(b, F::MaxChildren) as usize,
+                // Zero-offset children use the host tile (recovered behavior.cc:1097–1106).
+                K::MakeMinions if flag(b, F::StartWithMinions) && minion_offsets(b).is_some() => {
+                    n(b, F::MaxChildren) as usize
+                }
                 K::MaintainProtectors => n(b, F::NumChildren) as usize,
                 _ => 0,
             })

@@ -697,8 +697,8 @@ fn godlands_refills_roots_without_retiring_visible_sprite_children() -> Result<(
 
 #[cfg(test)]
 #[test]
-fn natural_replenishment_checks_complete_footprints_and_the_view_boundary() {
-    for (kind, distance, expected) in [(0x6d8, 19.99, 0), (0x652, 20.5, 0), (0x6d8, 20., 1)] {
+fn natural_replenishment_respects_the_view_boundary() {
+    for (kind, distance, expected) in [(0x6d8, 19.99, 0), (0x6d8, 20., 1)] {
         let (mut world, player) = movement_tests::fixture(0x18, false);
         for cell in &mut Arc::make_mut(&mut world.map).cells {
             cell.terrain = 1;
@@ -715,6 +715,34 @@ fn natural_replenishment_checks_complete_footprints_and_the_view_boundary() {
             assert!(!world.visible_with(player, None).contains(&id));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn natural_replenishment_places_zero_offset_minions_on_the_parent_tile() -> Result<()> {
+    let (mut world, player) = movement_tests::fixture(0x18, false);
+    let player_pos = world.players[&player].pos;
+    let pos = Pos {
+        x: player_pos.x + PLAYER_VIEW_RADIUS,
+        y: player_pos.y,
+    };
+    let tile = pos.y as usize * world.map.width as usize + pos.x as usize;
+    Arc::make_mut(&mut world.map).cells[tile].terrain = 1;
+    world.population_regions[1].sites = vec![pos];
+    assert_eq!(world.spawn_population_group(1, 0x652)?, 1);
+    let root = world.oryx_counted(1)[0];
+    assert!(!world.visible_with(player, None).contains(&root));
+
+    world.players.get_mut(&player).unwrap().pos = pos;
+    world.now = 50;
+    world.xml_step()?;
+    let children: Vec<_> = world.child_entities(root).collect();
+    assert_eq!(children.len(), 5);
+    assert!(children.iter().all(|e| {
+        e.kind == 0x653 && (e.pos.x as usize, e.pos.y as usize) == (pos.x as usize, pos.y as usize)
+    }));
+    assert_eq!(world.oryx_counted(1), [root]);
+    Ok(())
 }
 
 #[cfg(test)]
