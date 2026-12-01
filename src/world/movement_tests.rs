@@ -480,6 +480,39 @@ fn server_driven_movement_still_enforces_speed_ingress_and_collision() {
 }
 
 #[test]
+fn godlands_reproduction_clock_waits_for_roaming_activation() -> Result<()> {
+    let (mut world, player) = fixture_map(0x18, None, 128);
+    let map = Arc::make_mut(&mut world.map);
+    for cell in &mut map.cells {
+        cell.terrain = 1;
+    }
+    let observer = Pos { x: 96.5, y: 64.5 };
+    let observer_cell = 64 * 128 + 96;
+    map.cells[observer_cell].terrain = 2;
+    world.players.get_mut(&player).unwrap().pos = observer;
+    let parent = world.place_population_solo(0x651, Pos { x: 64.5, y: 64.5 })?;
+    world.reproduction.insert((parent, 0), 1000);
+    let cycle = |world: &mut World| -> Result<()> {
+        for _ in 0..20 {
+            world.now += 50;
+            world.reproduce_active()?;
+        }
+        Ok(())
+    };
+    cycle(&mut world)?;
+    assert_eq!(world.reproduction[&(parent, 0)], 1000);
+    assert_eq!(world.population.len(), 1);
+
+    Arc::make_mut(&mut world.map).cells[observer_cell].terrain = 1;
+    cycle(&mut world)?;
+    assert_eq!(world.reproduction[&(parent, 0)], 0);
+    cycle(&mut world)?;
+    assert_eq!(world.population.len(), 2);
+    assert!(world.outside_player_view(world.population[1].pos));
+    Ok(())
+}
+
+#[test]
 fn ordinary_reproduction_waits_until_the_parent_is_out_of_view() {
     for kind in [0x602, 0x659, 0x652] {
         let (mut world, player) = fixture_map(0x18, None, 128);

@@ -771,6 +771,19 @@ impl World {
         ensure!(scope.identity == identity, "XML full identity mismatch");
         Ok(actor)
     }
+    pub(super) fn godlands_roaming_player(&self, player: &Player) -> bool {
+        eligible(player)
+            && self
+                .map
+                .cell(player.pos.x, player.pos.y)
+                .is_some_and(|cell| cell.terrain == 1)
+    }
+    pub(super) fn godlands_roaming_root(&self, entity: &Entity) -> bool {
+        entity.population_slot.is_some() && {
+            let object = &self.content.objects[&entity.kind];
+            object.god && object.terrain == 1
+        }
+    }
     pub(super) fn xml_step(&mut self) -> Result<()> {
         self.xml_check_catalog()?;
         let expired = self
@@ -808,13 +821,7 @@ impl World {
             let sections: BTreeSet<_> = self
                 .players
                 .values()
-                .filter(|p| {
-                    eligible(p)
-                        && self
-                            .map
-                            .cell(p.pos.x, p.pos.y)
-                            .is_some_and(|c| c.terrain == 1)
-                })
+                .filter(|p| self.godlands_roaming_player(p))
                 .flat_map(|p| {
                     self.cells
                         .sections_near(p.pos.x as usize, p.pos.y as usize, 3)
@@ -826,10 +833,7 @@ impl World {
                     .flat_map(|section| self.cells.actors_in_section(section))
                     .filter(|id| {
                         let e = &self.entities[id];
-                        e.population_slot.is_some() && {
-                            let object = &self.content.objects[&e.kind];
-                            object.god && object.terrain == 1 && reproduction.contains_key(&e.kind)
-                        }
+                        self.godlands_roaming_root(e) && reproduction.contains_key(&e.kind)
                     }),
             );
             near.extend(&roaming_gods);
@@ -876,7 +880,7 @@ impl World {
                 && self
                     .players
                     .values()
-                    .all(|p| !eligible(p) || p.pos.distance(e.pos) > 20.)
+                    .all(|p| !eligible(p) || p.pos.distance(e.pos) > NPC_ACTIVE_RADIUS)
                 && !self.xml_owned_leash_is_outside(e);
             if !dormant {
                 // Population reinforcement clocks, Oryx family counts and diagnostics read first non-dormant tick as activation.
@@ -1209,7 +1213,9 @@ impl World {
         Ok(())
     }
 }
-fn eligible(p: &Player) -> bool {
+pub(super) const NPC_ACTIVE_RADIUS: f32 = 20.;
+
+pub(super) fn eligible(p: &Player) -> bool {
     p.character.alive && p.character.hp > 0 && !p.death_pending && !p.departing && !p.paused
 }
 
