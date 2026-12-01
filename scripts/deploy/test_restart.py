@@ -19,7 +19,7 @@ class RestartTest(unittest.TestCase):
             with self.subTest(result=result), patch.object(update.subprocess, 'check_output', return_value='active'), \
                     patch.object(update, 'drain_process', return_value={}), \
                     patch.object(update, 'announce', return_value={'players': 2}), \
-                    patch.object(update.time, 'monotonic', side_effect=[0, 0, 0, 180]), \
+                    patch.object(update.time, 'monotonic', side_effect=[0, 0, 0, 0, 180]), \
                     patch.object(update.time, 'sleep'), \
                     patch.object(update, 'restart_request', side_effect=[pending, result]) as request, \
                     contextlib.redirect_stdout(io.StringIO()):
@@ -31,6 +31,21 @@ class RestartTest(unittest.TestCase):
                 self.assertEqual(request.call_args_list[0].kwargs['seconds'], 180)
                 self.assertEqual(request.call_args.args, ({}, {}, 'status'))
                 self.assertEqual(request.call_args.kwargs, {'receipt': RECEIPT})
+
+    def test_countdown_reminds_players_at_30_10_and_2_seconds(self):
+        clock = [0.0]
+        def sleep(seconds):
+            clock[0] += seconds
+        with patch.object(update.subprocess, 'check_output', return_value='active'), \
+                patch.object(update, 'drain_process', return_value={}), \
+                patch.object(update, 'restart_request', return_value={'state': 'pending', 'receipt': RECEIPT}), \
+                patch.object(update, 'announce', return_value={'players': 2}) as announce, \
+                patch.object(update.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(update.time, 'sleep', side_effect=sleep), contextlib.redirect_stdout(io.StringIO()):
+            update.warn_restart({})
+        self.assertEqual([call.args[1] for call in announce.call_args_list],
+                         [f'Server restarting in {seconds} seconds to apply an update.' for seconds in [180, 30, 10, 2]])
+        self.assertEqual(clock[0], 180)
 
     def test_cancel_during_countdown_or_final_consume_never_stops_or_exchanges(self):
         for warning in [update.RestartCancelled(ACTOR), {'process': {}, 'receipt': RECEIPT}]:
