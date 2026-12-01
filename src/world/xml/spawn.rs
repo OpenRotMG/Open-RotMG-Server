@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) struct LineageSlot {
+    root: i32,
+    root_kind: u16,
+    slots: usize,
+}
+
 pub(super) struct Birth {
     pub game: Arc<crate::content::game::GameData>,
     pub source: crate::content::game::Source,
@@ -93,7 +100,8 @@ impl World {
         rng: &mut rand::rngs::StdRng,
     ) -> Result<ActionOutcome> {
         let parent = step.token.scope.identity.actor;
-        let pos = self.xml_scope(step.token.scope)?.pos;
+        let host = self.xml_scope(step.token.scope)?;
+        let (pos, host_kind) = (host.pos, host.kind);
         let kinds = kinds(b);
         ensure!(!kinds.is_empty(), "child operation lacks linked kinds");
         for kind in kinds {
@@ -122,6 +130,54 @@ impl World {
         {
             return Ok(ActionOutcome::Blocked);
         }
+        let budgets = &self.xml.game.spawn_lineage_budgets;
+        let lineage = if b.kind == K::ObjectToss
+            && let Some(budget) = budgets.get(&host_kind)
+            && kinds == [budget.via]
+        {
+            let used: usize = self
+                .xml
+                .spawn_lineage_slots
+                .values()
+                .filter(|slot| slot.root == parent)
+                .map(|slot| slot.slots)
+                .sum();
+            if used + budget.reserve > budget.maximum {
+                tracing::debug!(
+                    root = parent,
+                    kind = host_kind,
+                    used,
+                    maximum = budget.maximum,
+                    "ObjectToss blocked by spawn lineage budget"
+                );
+                return Ok(ActionOutcome::Blocked);
+            }
+            Some(LineageSlot {
+                root: parent,
+                root_kind: host_kind,
+                slots: budget.reserve,
+            })
+        } else if b.kind == K::Shoot
+            && let Some(slot) = self.xml.spawn_lineage_slots.get(&parent).filter(|slot| {
+                let budget = &budgets[&slot.root_kind];
+                host_kind == budget.via && kinds == [budget.child]
+            })
+        {
+            if count > slot.slots {
+                tracing::debug!(
+                    root = slot.root,
+                    parent,
+                    kind = host_kind,
+                    count,
+                    reserved = slot.slots,
+                    "Shoot blocked by spawn lineage budget"
+                );
+                return Ok(ActionOutcome::Blocked);
+            }
+            Some(LineageSlot { slots: 1, ..*slot })
+        } else {
+            None
+        };
         let landing = self
             .now
             .checked_add(1500)
@@ -198,6 +254,17 @@ impl World {
         let ids = self.xml_reserve_ids(births.len())?;
         let population_terrain = self.population_origin(&self.entities[&parent]);
         for ((kind, p), id) in births.into_iter().zip(ids) {
+            if let Some(slot) = lineage {
+                // Reserve at toss, then transfer to hatchlings without losing the root at egg decay.
+                if b.kind == K::Shoot {
+                    self.xml
+                        .spawn_lineage_slots
+                        .get_mut(&parent)
+                        .expect("tracked hatch parent")
+                        .slots -= 1;
+                }
+                assert!(self.xml.spawn_lineage_slots.insert(id, slot).is_none());
+            }
             if b.kind == K::ObjectToss {
                 self.xml.births.push(Birth {
                     game: self

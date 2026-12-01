@@ -120,6 +120,7 @@ pub(super) struct Runtime {
     pub(super) blasts: Vec<combat::Blast>,
     poisons: Vec<combat::Poison>,
     births: Vec<spawn::Birth>,
+    spawn_lineage_slots: BTreeMap<i32, spawn::LineageSlot>,
     motions: BTreeMap<Token, Motion>,
     deadlines: BTreeMap<Token, (u64, Deadline)>,
     orders: BTreeMap<(i32, u32), Published>,
@@ -180,6 +181,7 @@ impl Runtime {
             blasts: vec![],
             poisons: vec![],
             births: vec![],
+            spawn_lineage_slots: BTreeMap::new(),
             motions: BTreeMap::new(),
             deadlines: BTreeMap::new(),
             orders: BTreeMap::new(),
@@ -736,6 +738,7 @@ impl World {
     }
 
     pub(super) fn xml_forget(&mut self, id: i32) {
+        self.xml.spawn_lineage_slots.remove(&id);
         self.xml.portals.remove(&id);
         let own: Vec<_> = (self.xml.active.range(self.xml_actor_scopes(id)))
             .map(|(scope, _)| *scope)

@@ -774,6 +774,53 @@ fn dungeon_wander_resumes_at_walls_without_entering_them() {
 }
 
 #[test]
+fn spawn_lineage_budget_survives_egg_decay_and_releases_hatchling_slots() -> Result<()> {
+    let (mut world, player) = crate::world::movement_tests::fixture(0x18, false);
+    world.prepared_seed = Some(12351);
+    let coil = spawn(&mut world, 0xdc2, 16.5, 16.5);
+    let advance = |world: &mut World, ticks| -> Result<()> {
+        for _ in 0..ticks {
+            world.players.get_mut(&player).unwrap().pos = world.entities[&coil].pos;
+            world.now += 50;
+            world.xml_step()?;
+            drain_events(world)?;
+        }
+        Ok(())
+    };
+    let hatchlings = |world: &World| {
+        world
+            .actors()
+            .filter(|e| e.kind == 0xdc0)
+            .map(|e| e.id)
+            .collect::<Vec<_>>()
+    };
+    advance(&mut world, 1200)?;
+    let full = hatchlings(&world);
+    // The last free slot cannot admit an egg that might hatch two snakes.
+    assert!(
+        (15..=16).contains(&full.len()),
+        "hatchlings at capacity: {}",
+        full.len()
+    );
+    assert!(world.xml.births.is_empty());
+    assert_eq!(
+        world.child_entities(coil).count(),
+        0,
+        "eggs have already decayed"
+    );
+    advance(&mut world, 240)?;
+    assert_eq!(hatchlings(&world), full);
+    for id in &full[..2] {
+        world.remove_entity(*id);
+    }
+    advance(&mut world, 480)?;
+    let refilled = hatchlings(&world);
+    assert!((15..=16).contains(&refilled.len()));
+    assert!(refilled.iter().any(|id| !full.contains(id)));
+    Ok(())
+}
+
+#[test]
 fn scripted_enemy_births_reject_no_walk_ground() {
     let (mut w, _, parent) = fixture(
         r#"<Behavior childIds="Piratess" maxChildren="1" minOffset="1.5" maxOffset="1.5">MakeMinions</Behavior>

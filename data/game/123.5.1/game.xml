@@ -100,6 +100,7 @@
     <NamedSite defender="Lord of the Lost Lands" terrains="Mountains,HighSand,HighPlains,HighForest,MidSand,MidPlains,MidForest" min="1" max="1" anchorsReplaceRoll="false" role="event" provenance="authored" origin="0639842e:src/world/lost_lands.rs:3-11" reason="One inland lifetime reserve." />
     <NamedSite defender="Mysterious Crystal" terrains="Mountains" min="1" max="1" anchorsReplaceRoll="false" role="finite" phase="after-population" provenance="authored" origin="0639842e:src/world.rs:1463-1466; data/reference/release-7.0/xml/realm/mountains.xml:626" reason="Finite site placed after the ordinary camp allocator." />
   </RealmRules>
+  <SpawnLineageBudget root="Great Coil Snake" via="Great Snake Egg" child="Great Temple Snake" max="16" provenance="authored" origin="6b8ed3f1^:src/world/coil.rs" reason="Restore the pre-XML server-capacity bound. Neither period documentation nor Kithio gives a live cap; recovered egg timing and brood sizes remain unchanged." />
   <Root object="Broken Blue Pillar" />
   <Root object="Broken Red Pillar" />
   <Root object="Cross" />

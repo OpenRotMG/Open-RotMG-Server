@@ -1921,6 +1921,63 @@ fn landmark_chest(e: &Element, link: &Link<'_>) -> Result<LandmarkChest> {
     })
 }
 
+fn spawn_lineage_budgets(
+    manifest: &Element,
+    link: &Link<'_>,
+    definitions: &BTreeMap<u16, Definition>,
+) -> Result<BTreeMap<u16, SpawnLineageBudget>> {
+    use BehaviorKind as K;
+    let mut budgets = BTreeMap::new();
+    for e in manifest
+        .children
+        .iter()
+        .filter(|e| e.tag == "SpawnLineageBudget")
+    {
+        (|| -> Result<()> {
+            e.qualified_attributes(&["root", "via", "child", "max"])?;
+            e.leaf()?;
+            ensure!(e.text.is_empty(), "unexpected SpawnLineageBudget text");
+            let root = link.object(e.required("root")?)?;
+            let via = link.object(e.required("via")?)?;
+            let child = link.object(e.required("child")?)?;
+            ensure!(
+                root != via && root != child && via != child,
+                "spawn lineage kinds must differ"
+            );
+            let maximum = usize::from(e.required("max")?.parse::<u16>()?);
+            let behaviors = |kind| -> Result<_> {
+                let definition = definitions
+                    .get(&kind)
+                    .context("spawn lineage kind not linked")?;
+                Ok(definition.states.iter().flat_map(|s| &s.behaviors))
+            };
+            let edge = |b: &Behavior, action, kind| {
+                b.kind == action
+                    && matches!(b.fields.get(&Field::ChildId), Some(Value::Objects(ids)) if ids == &[kind])
+            };
+            ensure!(
+                behaviors(root)?.any(|b| edge(b, K::ObjectToss, via)),
+                "missing spawn lineage ObjectToss edge"
+            );
+            let reserve = behaviors(via)?
+                .filter(|b| edge(b, K::Shoot, child))
+                .try_fold(0, |reserve, b| match b.fields.get(&Field::NumShots) {
+                    Some(Value::Integer(shots)) => Ok(reserve.max(*shots as usize)),
+                    _ => bail!("spawn lineage Shoot lacks numShots"),
+                })?;
+            ensure!(reserve > 0, "missing spawn lineage Shoot edge");
+            ensure!(reserve <= maximum, "spawn lineage max cannot reserve one brood");
+            ensure!(definitions.contains_key(&child), "spawn lineage child not linked");
+            let evidence = e.qualification("SpawnLineageBudget ")?;
+            let budget = SpawnLineageBudget { via, child, maximum, reserve, evidence };
+            ensure!(budgets.insert(root, budget).is_none(), "duplicate SpawnLineageBudget root");
+            Ok(())
+        })()
+        .with_context(|| e.context())?;
+    }
+    Ok(budgets)
+}
+
 #[cfg(test)]
 pub(super) fn compile(content: &Content, bytes: BTreeMap<String, Vec<u8>>) -> Result<GameData> {
     compile_at(content, bytes, None)
@@ -2031,7 +2088,8 @@ pub(super) fn compile_at(
                     ensure!(doc.required("schema")? == "1", "unknown Geometry schema");
                     geometry_raw.extend(doc.children);
                 }
-                "Root" | "World" | "LandmarkChest" | "RealmRules" | "PortalRoute" => (),
+                "Root" | "World" | "LandmarkChest" | "RealmRules" | "PortalRoute"
+                | "SpawnLineageBudget" => (),
                 "Evidence" => {
                     e.attributes(&["file"])?;
                     e.leaf()?;
@@ -2669,12 +2727,14 @@ pub(super) fn compile_at(
         }
     }
     let fingerprint = hash(&serde_json::to_vec(&(1_u32, &inputs))?);
+    let spawn_lineage_budgets = spawn_lineage_budgets(&manifest, &link, &definitions)?;
     let mut symbols = vec![String::new(); link.symbols.borrow().len()];
     for (text, index) in link.symbols.into_inner() {
         symbols[index as usize] = text;
     }
     let game = GameData {
         realm: realm_rules,
+        spawn_lineage_budgets,
         fingerprint,
         inputs,
         symbols,

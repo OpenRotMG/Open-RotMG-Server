@@ -596,8 +596,17 @@ pub struct IslandPlacement {
     pub ownership: IslandOwnership,
 }
 #[derive(Clone, Debug, Serialize)]
+pub struct SpawnLineageBudget {
+    pub via: u16,
+    pub child: u16,
+    pub maximum: usize,
+    pub reserve: usize,
+    pub evidence: RowOrigin,
+}
+#[derive(Clone, Debug, Serialize)]
 pub struct GameData {
     pub realm: Option<RealmRules>,
+    pub spawn_lineage_budgets: BTreeMap<u16, SpawnLineageBudget>,
     pub fingerprint: String,
     pub inputs: BTreeMap<String, String>,
     pub symbols: Vec<String>,
