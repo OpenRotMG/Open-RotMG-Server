@@ -140,6 +140,10 @@ impl World {
     }
     pub(super) fn xml_motion_ready(&self, b: &Behavior, step: Step) -> Result<bool> {
         let e = self.xml_scope(step.token.scope)?;
+        if b.kind == K::StayAbove {
+            // A blocked climb must not postpone the next altitude check.
+            return self.xml_stay_above_needs_return(b, e.pos);
+        }
         if e.conditions(self.now) & crate::condition::bit(crate::condition::PARALYZED) != 0 {
             return Ok(false);
         }
@@ -162,7 +166,7 @@ impl World {
             K::Protect => self.xml_anchor(b, step.token.scope)?.is_some_and(|a| {
                 f64::from(e.pos.distance(self.entities[&a].pos)) > n(b, F::ProtectionRange)
             }),
-            K::StayAbove | K::StayInTerrain | K::Walk => self
+            K::StayInTerrain | K::Walk => self
                 .xml_environment_goal(b, e.pos, e.kind, step.token.scope)?
                 .is_some(),
             _ => true,

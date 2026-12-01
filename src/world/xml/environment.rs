@@ -35,6 +35,19 @@ impl ElevationBlocks {
 }
 
 impl World {
+    pub(super) fn xml_stay_above_needs_return(&self, b: &Behavior, pos: Pos) -> Result<bool> {
+        if !admission::stay_above_applies(self.xml.domain, b)? {
+            return Ok(false);
+        }
+        let altitude = self.map.elevation_at(pos.x, pos.y).with_context(|| {
+            format!(
+                "{} map={} missing source elevation at {},{}",
+                b.source, self.name, pos.x, pos.y
+            )
+        })?;
+        Ok(f64::from(altitude) < n(b, F::MinAltitude))
+    }
+
     pub(super) fn xml_environment_goal(
         &self,
         b: &Behavior,
@@ -53,25 +66,20 @@ impl World {
         let cx = pos.x.floor() as i32;
         let cy = pos.y.floor() as i32;
         let altitude = if b.kind == K::StayAbove {
-            if !admission::stay_above_applies(self.xml.domain, b)? {
+            if !self.xml_stay_above_needs_return(b, pos)? {
                 return Ok(None);
             }
-            let layer = self.map.elevation.as_deref().with_context(|| {
-                format!(
-                    "{} map={} missing source elevation capability",
-                    b.source, self.name
-                )
-            })?;
-            let minimum = n(b, F::MinAltitude);
-            if f64::from(layer[(cy * width + cx) as usize]) >= minimum {
-                return Ok(None);
-            }
+            let layer = self
+                .map
+                .elevation
+                .as_deref()
+                .context("map elevation absent")?;
             let blocks = self
                 .xml
                 .elevation_blocks
                 .as_ref()
                 .context("map elevation index absent")?;
-            Some((layer, minimum, blocks))
+            Some((layer, n(b, F::MinAltitude), blocks))
         } else {
             None
         };

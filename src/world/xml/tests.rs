@@ -530,6 +530,41 @@ fn recovered_realm_movement_uses_source_speed_and_gods_follow_at_seven_to_ten_ti
 }
 
 #[test]
+fn stay_above_idle_recheck_allows_god_to_cross_lava() -> Result<()> {
+    let mut map = flat_map(128);
+    let mut elevation = vec![254; map.cells.len()];
+    for y in 0..128 {
+        let tile = y * 128 + 64;
+        map.cells[tile].ground = 0xf4;
+        elevation[tile] = 0;
+    }
+    map.elevation = Some(elevation.into());
+    let mut w = World::in_domain(
+        Arc::new(crate::world::test_content()),
+        Arc::new(map),
+        WorldDomain::Realm,
+    )?;
+    let player = crate::world::movement_tests::test_player(&mut w);
+    let p = w.players.get_mut(&player).unwrap();
+    p.pos = Pos { x: 73., y: 64.5 };
+    p.newbie_until = 0;
+    let id = spawn(&mut w, 0x651, 63.75, 64.5);
+    let mut entered_lava = false;
+    for tick in 0..=12 {
+        w.now = tick * 50;
+        w.xml_step()?;
+        let pos = w.entities[&id].pos;
+        entered_lava |= w.map.cell(pos.x, pos.y).unwrap().ground == 0xf4;
+    }
+    assert!(
+        entered_lava && w.entities[&id].pos.x >= 65.,
+        "White Demon did not cross the lava: {:?}",
+        w.entities[&id].pos
+    );
+    Ok(())
+}
+
+#[test]
 fn medusa_wander_repicks_within_distance_budget() {
     let mut map = flat_map(128);
     map.elevation = Some(vec![254; map.cells.len()].into());

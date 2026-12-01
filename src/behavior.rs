@@ -942,12 +942,16 @@ impl Actor {
                         return Ok(false);
                     }
                     if !world.ready(service, b, step)? {
-                        if b.kind == K::Heal {
-                            // Release 7.0 behavior.cc:1271-1273 polls again in one second when no target needs healing.
-                            local.next = self
-                                .now
-                                .checked_add(1000)
-                                .context("idle Heal deadline overflow")?;
+                        // Idle rechecks in Release 7.0 behavior.cc:869–885 (StayAbove) and 1271–1273 (Heal).
+                        let retry_ms = match b.kind {
+                            K::StayAbove => 20_000,
+                            K::Heal => 1_000,
+                            _ => 0,
+                        };
+                        if retry_ms != 0 {
+                            local.next = self.now.checked_add(retry_ms).with_context(|| {
+                                format!("{:?} idle recheck deadline overflow", b.kind)
+                            })?;
                         }
                         return Ok(false);
                     }
