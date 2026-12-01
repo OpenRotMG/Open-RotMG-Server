@@ -803,12 +803,18 @@ impl World {
         let mut roaming_gods = BTreeSet::new();
         if self.xml.domain == Some(WorldDomain::Realm) && self.population_count(1) > 0 {
             let reproduction = &self.realm_rules()?.reproduction;
-            // Kithio's ±3 active chunks follow players even across habitat boundaries.
+            // Use Kithio's ±3 active chunks for Godlands regrowth without waking unrelated encounters.
             // https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/Collision.cs#L187-L213
             let sections: BTreeSet<_> = self
                 .players
                 .values()
-                .filter(|p| eligible(p))
+                .filter(|p| {
+                    eligible(p)
+                        && self
+                            .map
+                            .cell(p.pos.x, p.pos.y)
+                            .is_some_and(|c| c.terrain == 1)
+                })
                 .flat_map(|p| {
                     self.cells
                         .sections_near(p.pos.x as usize, p.pos.y as usize, 3)

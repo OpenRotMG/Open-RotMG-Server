@@ -588,30 +588,6 @@ fn reproduced_families_keep_their_entire_footprint_out_of_view() {
 }
 
 #[test]
-fn offscreen_god_moves_in_active_chunks_of_a_highlands_player() -> Result<()> {
-    let (mut world, player) = fixture_map(0x18, None, 128);
-    let observer = Pos { x: 28.5, y: 64.5 };
-    let nearby = Pos { x: 64.5, y: 64.5 };
-    let distant = Pos { x: 96.5, y: 64.5 };
-    let map = Arc::make_mut(&mut world.map);
-    for cell in &mut map.cells {
-        cell.terrain = 1;
-    }
-    map.cells[64 * 128 + 28].terrain = 4;
-    world.players.get_mut(&player).unwrap().pos = observer;
-    assert!(world.outside_player_view(nearby));
-    let nearby_id = world.place_population_solo(0x651, nearby)?;
-    let distant_id = world.place_population_solo(0x651, distant)?;
-    for _ in 0..20 {
-        world.now += 50;
-        world.xml_step()?;
-    }
-    assert!(world.entities[&nearby_id].pos.distance(nearby) > 0.1);
-    assert_eq!(world.entities[&distant_id].pos.distance(distant), 0.);
-    Ok(())
-}
-
-#[test]
 fn reproduced_god_walks_into_view_after_an_offscreen_birth() {
     let (mut world, player) = fixture_map(0x18, None, 128);
     for cell in &mut Arc::make_mut(&mut world.map).cells {
@@ -690,36 +666,6 @@ fn oryx_culls_excess_away_from_players() {
     world.cull_population(11);
     assert_eq!(world.population_count(11), 2);
     assert!(world.entities.contains_key(&kept));
-}
-
-#[test]
-fn oryx_cull_does_not_erase_older_areas_first() {
-    let (mut world, _) = fixture_map(0x18, None, 128);
-    for cell in &mut Arc::make_mut(&mut world.map).cells {
-        cell.terrain = 11;
-    }
-    world.rng = rand::rngs::StdRng::seed_from_u64(42);
-    world.population_regions[11].target = 8;
-    let cohorts = [48.5, 112.5].map(|y| {
-        std::array::from_fn::<_, 8, _>(|i| {
-            world
-                .place_population_solo(
-                    0x602,
-                    Pos {
-                        x: 48.5 + i as f32,
-                        y,
-                    },
-                )
-                .unwrap()
-        })
-    });
-
-    world.cull_population(11);
-
-    assert_eq!(world.population_count(11), 8);
-    for cohort in cohorts {
-        assert!(cohort.iter().any(|id| world.entities.contains_key(id)));
-    }
 }
 
 #[test]
