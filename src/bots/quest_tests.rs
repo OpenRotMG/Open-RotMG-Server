@@ -1815,6 +1815,101 @@ fn realm_venture_crosses_the_band_edge_without_reversing_into_a_fight() {
 }
 
 #[test]
+fn fight_behind_world05_temple_wall_expires_and_bot_moves_on() {
+    let (c, mut v) = fixture();
+    let map = crate::content::Map::decode_realm_cells(
+        include_bytes!("../../data/realms/classic-world-05-reconstruction.wmap"),
+        &c,
+        [2100, 2100],
+    )
+    .unwrap();
+    let dimensions = (map.width, map.height);
+    let local = (1003..1040).flat_map(|x| (940..975).map(move |y| (x, y)));
+    let terrain = crate::navigation::Geometry::new(
+        dimensions,
+        map.cells.iter().map(|cell| cell.ground).collect(),
+        &c.grounds,
+    );
+    v.tiles = Arc::new(crate::navigation::Tiles::new(terrain, local.clone()));
+    (v.map.width, v.map.height) = dimensions;
+    v.map.layout = Some("classic-world-05-reconstruction".into());
+    v.quest = None;
+    v.objects[0].id = 527945;
+    v.objects[0].kind = 0xdc0;
+    v.objects[0].name.clone_from(&c.objects[&0xdc0].name);
+    v.objects[0].position = Pos {
+        x: 1021.79,
+        y: 958.01,
+    };
+    v.objects[0].hp = c.objects[&0xdc0].hp;
+    v.objects[0].max_hp = v.objects[0].hp;
+    for point in local {
+        let position = center(point);
+        if let Some(kind) = map.cell(position.x, position.y).unwrap().object
+            && c.objects[&kind].blocks
+        {
+            v.objects.push(VisibleObject {
+                id: 100 + v.objects.len() as i32,
+                kind,
+                position,
+                blocks: true,
+                account: None,
+                name: c.objects[&kind].name.clone(),
+                hp: c.objects[&kind].hp,
+                max_hp: c.objects[&kind].hp,
+                level: None,
+                equipped: vec![],
+                contents: vec![],
+                usable: false,
+                condition_mask: Some(0),
+            });
+        }
+    }
+    v.position = Pos {
+        x: 1020.86,
+        y: 953.25,
+    };
+    let outside = v.position;
+    let shot = &c.objects[&0xa9e].projectiles[&0];
+    assert!(outside.distance(v.objects[0].position) < shot.speed * shot.lifetime / 10000.);
+    let mut brain = Brain::new(ARCHETYPES[0], &v);
+    let first = brain.decide(&v, &c).unwrap();
+    assert_eq!(first.goal, Goal::Fight(527945));
+    assert!(first.movement.is_some() && first.aim.is_none());
+    brain.goal = first.goal;
+    brain.destination = first.movement;
+    // Replay the incident's two observed positions. Motion resets the stationary route check,
+    // but the bot never gets to the snake's side of the wall or acquires a shot.
+    for i in 1..=70 {
+        v.tick += 5;
+        v.time_ms += 250;
+        v.elapsed_ms += 250;
+        v.position = if i % 2 == 0 {
+            outside
+        } else {
+            Pos {
+                x: outside.x,
+                y: 954.50,
+            }
+        };
+        let decision = brain.decide(&v, &c).unwrap();
+        if decision.goal != Goal::Fight(527945) {
+            assert!(
+                decision.movement.is_some(),
+                "did not move on: {:?}",
+                decision.goal
+            );
+            assert!(brain.unreachable.contains_key(&527945));
+            return;
+        }
+        assert!(decision.aim.is_none());
+        brain.goal = decision.goal;
+        brain.destination = decision.movement;
+    }
+    panic!("bot kept approaching the snake through the wall for 17.5 seconds");
+}
+
+#[test]
 fn a_godlands_fringe_fight_does_not_restart_an_arrived_venture() {
     let (c, mut v) = fixture();
     v.character.level = 20;

@@ -2290,8 +2290,10 @@ impl Brain {
             *score += intentions.bonus(v, goal);
         }
         const LOOT_REACH: f32 = 1.4;
-        // A chosen journey is kept until arrival, route failure or deadline.
-        let travel = |goal: &Goal, p: Pos| match goal {
+        let can_shoot =
+            |p: Pos| p.distance(v.position) < range && shot_clear(v, grid, p, s.passes_cover);
+        // Keep the detour filter cheap; line of fire is checked for selected or excluded targets.
+        let detour = |goal: &Goal, p: Pos| match goal {
             Goal::Venture | Goal::Revisit(..) | Goal::Explore(..) => true,
             Goal::Survey(..) => p.distance(v.position) > 8.,
             Goal::Hunt(_) | Goal::Fight(_) => p.distance(v.position) >= range,
@@ -2308,10 +2310,16 @@ impl Brain {
                 choice.2 = to;
             }
             let offered = choices.iter().find(|(_, g, _)| *g == kept).map(|c| c.2);
-            if v.time_ms >= deadline {
+            if v.time_ms >= deadline
+                && !(matches!(kept, Goal::Hunt(_) | Goal::Fight(_))
+                    && offered.is_some_and(can_shoot))
+            {
                 self.travel = None;
                 if let Goal::Hunt(id) | Goal::Fight(id) | Goal::Loot(id) = kept {
                     self.unreachable.insert(id, v.time_ms + 300_000);
+                }
+                if matches!(kept, Goal::Hunt(_) | Goal::Fight(_)) {
+                    tracing::info!(player = v.session.player, goal = ?kept, "autonomous fight approach expired without a clear shot; set aside");
                 }
                 if let Some(p) = offered {
                     self.blocked.insert(tile(p), v.tick + 100);
@@ -2329,11 +2337,11 @@ impl Brain {
                 let approaching = v.map.template.as_deref() == Some("realm")
                     && matches!(kept, Goal::Hunt(_) | Goal::Venture)
                     && !farming
-                    && offered.is_some_and(|p| travel(&kept, p));
+                    && offered.is_some_and(|p| detour(&kept, p));
                 choices.retain(|(_, g, p)| {
                     *g == kept
                         || farming && matches!(g, Goal::Fight(_) | Goal::Hunt(_))
-                        || !(travel(g, *p) || approaching && matches!(g, Goal::Fight(_)))
+                        || !(detour(g, *p) || approaching && matches!(g, Goal::Fight(_)))
                         || matches!(g, Goal::Loot(_)) && !matches!(kept, Goal::Loot(_))
                         || Some(g) == realm_quest.as_ref()
                 });
@@ -2341,12 +2349,10 @@ impl Brain {
         }
         self.unreachable.retain(|_, until| v.time_ms < *until);
         choices.retain(|(_, g, p)| match g {
-            Goal::Hunt(id) | Goal::Fight(id) => {
-                !self.unreachable.contains_key(id) || !travel(g, *p)
-            }
+            Goal::Hunt(id) | Goal::Fight(id) => !self.unreachable.contains_key(id) || can_shoot(*p),
             // A single kite past weapon range is not a disengagement; pick up nearby loot without a detour.
             Goal::Loot(id) => {
-                !self.unreachable.contains_key(id) && (!fighting_nearby || !travel(g, *p))
+                !self.unreachable.contains_key(id) && (!fighting_nearby || !detour(g, *p))
             }
             _ => true,
         });
@@ -2457,6 +2463,14 @@ impl Brain {
                 }
                 continue;
             }
+            let combat = matches!(goal, Goal::Fight(_) | Goal::Hunt(_));
+            let can_engage = combat && can_shoot(destination);
+            // An in-range enemy behind cover still needs an approach, not combat steering.
+            let travelling = if combat {
+                !can_engage
+            } else {
+                detour(&goal, destination)
+            };
             let movement = match goal {
                 Goal::Hunt(quest) if shortcut.is_some() => {
                     let target = shortcut.expect("selected dungeon shortcut missing");
@@ -2478,10 +2492,7 @@ impl Brain {
                     decision.journey = Some(Journey::Portal(id));
                     None
                 }
-                Goal::Fight(target) | Goal::Hunt(target)
-                    if v.position.distance(destination) < range
-                        && shot_clear(v, grid, destination, s.passes_cover) =>
-                {
+                Goal::Fight(target) | Goal::Hunt(target) if can_engage => {
                     let heading = steering.filter(|(id, _)| *id == target).map_or_else(
                         || {
                             (v.position.y - destination.y).atan2(v.position.x - destination.x)
@@ -2576,8 +2587,7 @@ impl Brain {
                             return Ok(clearing);
                         }
                         // An unreachable trip stays set aside long enough for the bot to do something else.
-                        let aside = if travel(&goal, destination) && !matches!(goal, Goal::Loot(_))
-                        {
+                        let aside = if travelling && !matches!(goal, Goal::Loot(_)) {
                             6000
                         } else {
                             100
@@ -2591,10 +2601,15 @@ impl Brain {
                                 "autonomous loot unreachable; set aside"
                             );
                         }
-                        if travel(&goal, destination) {
+                        if travelling {
                             self.travel = None;
                             if let Goal::Hunt(id) | Goal::Fight(id) = &goal {
                                 self.unreachable.insert(*id, v.time_ms + 300_000);
+                                tracing::info!(
+                                    player = v.session.player,
+                                    ?goal,
+                                    "autonomous fight approach has no route; set aside"
+                                );
                             }
                             self.plan.record(
                                 plan::now(),
@@ -2680,15 +2695,13 @@ impl Brain {
             }
             let approaching_realm =
                 realm.is_some_and(|(id, _)| goal == Goal::Portal(id) && movement.is_some());
-            self.travel = (travel(&goal, destination) || approaching_realm).then(|| {
-                match self.travel.take() {
-                    Some(kept) if kept.0 == goal => kept,
-                    _ => (
-                        goal.clone(),
-                        v.time_ms + 10_000 + (destination.distance(v.position) * 1000.) as u64,
-                        destination,
-                    ),
-                }
+            self.travel = (travelling || approaching_realm).then(|| match self.travel.take() {
+                Some(kept) if kept.0 == goal => kept,
+                _ => (
+                    goal.clone(),
+                    v.time_ms + 10_000 + (destination.distance(v.position) * 1000.) as u64,
+                    destination,
+                ),
             });
             if let (Goal::Explore(..), Some(objective)) = (&goal, explore_objective) {
                 self.nexus_explore_objective = Some(objective);
