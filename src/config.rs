@@ -31,6 +31,7 @@ pub struct Config {
     pub bot_veterans: usize,
     #[serde(default = "default_bot_session_seconds")]
     pub bot_session_seconds: [u64; 2],
+    #[serde(default = "rand::random")]
     pub realm_seed: u64,
     #[serde(default = "default_realm_count")]
     pub realm_count: usize,
@@ -367,6 +368,13 @@ mod bot_view_tests {
                     .contains("initial realm_count")
             );
         }
+    }
+
+    #[test]
+    fn deployment_config_draws_a_fresh_realm_seed_on_each_load() {
+        let json = include_str!("../scripts/deploy/config.json");
+        let load_seed = || serde_json::from_str::<Config>(json).unwrap().realm_seed;
+        assert_ne!(load_seed(), load_seed());
     }
 
     #[test]
