@@ -246,6 +246,73 @@ async fn original_source_survives_pickup_but_player_redeposits_do_not_create_dis
 }
 
 #[tokio::test]
+async fn player_drops_distinguish_unclaimed_loot_from_soulbound_items() {
+    let (mut w, _, owners) = reward_world().await;
+    let mut players = w.players.keys().copied();
+    let (a, b) = (players.next().unwrap(), players.next().unwrap());
+    let pos = w.players[&a].pos;
+    let finish = |w: &mut World, plan: InventoryPlan| {
+        let revision = plan.revision + 1;
+        w.finish_inventory(plan, Ok(revision)).unwrap();
+    };
+    let slot = |object, slot, kind| Slot { object, slot, kind };
+
+    defeat_at(&mut w, 0x6b2, pos, &[(owners[0].1, 1)], 1);
+    let (&(bag, index), entitlement) = w.xml.bag_entitlements.first_key_value().unwrap();
+    assert_eq!(entitlement.2, Owner::Character(owners[0].1));
+    let plan = w.drop_item(a, slot(bag, index, 0xa22)).unwrap();
+    let private = plan.dropped.unwrap();
+    finish(&mut w, plan);
+    assert_eq!(w.entities[&private].kind, 0x503);
+    assert!(!w.entities[&private].accessible(owners[1].0));
+    assert!(!w.xml.bag_entitlements.contains_key(&(bag, index)));
+    assert_eq!(
+        w.xml.bag_entitlements[&(private, 0)].2,
+        Owner::Character(owners[0].1)
+    );
+
+    w.players.get_mut(&a).unwrap().character.items[11] = 0xa23;
+    let plan = w
+        .swap(a, slot(private, 0, 0xa22), slot(a, 11, 0xa23))
+        .unwrap();
+    let ejected = plan.dropped.unwrap();
+    finish(&mut w, plan);
+    assert!(!w.xml.bag_entitlements.contains_key(&(private, 0)));
+    assert_eq!(w.entities[&ejected].kind, 0x500);
+    assert!(w.entities[&ejected].accessible(owners[1].0));
+    assert_eq!(w.entities[&ejected].items[0], 0xa23);
+
+    let plan = w.drop_item(a, slot(a, 11, 0xa22)).unwrap();
+    let public = plan.dropped.unwrap();
+    finish(&mut w, plan);
+    assert_eq!(w.players[&a].character.items[11], -1);
+    assert_eq!(w.entities[&public].kind, 0x500);
+    assert!(w.entities[&public].accessible(owners[1].0));
+    let plan = w.swap(b, slot(public, 0, 0xa22), slot(b, 11, -1)).unwrap();
+    finish(&mut w, plan);
+    assert_eq!(w.entities[&public].items[0], -1);
+    w.players.get_mut(&b).unwrap().character.hp = 1;
+    let plan = w.use_item(b, slot(b, 11, 0xa22), pos).unwrap().unwrap();
+    finish(&mut w, plan);
+    assert_eq!(w.players[&b].character.items[11], -1);
+    assert!(w.players[&b].character.hp > 1);
+
+    w.players.get_mut(&a).unwrap().character.items[11] = 0xb0c;
+    let plan = w.drop_item(a, slot(a, 11, 0xb0c)).unwrap();
+    let soulbound = plan.dropped.unwrap();
+    finish(&mut w, plan);
+    assert_eq!(w.entities[&soulbound].kind, 0x503);
+    assert!(w.entities[&soulbound].accessible(owners[0].0));
+    assert!(!w.entities[&soulbound].accessible(owners[1].0));
+    assert!(
+        w.swap(b, slot(soulbound, 0, 0xb0c), slot(b, 11, -1))
+            .is_err()
+    );
+    assert!(w.use_item(b, slot(soulbound, 0, 0xb0c), pos).is_err());
+    assert_eq!(w.entities[&soulbound].items[0], 0xb0c);
+}
+
+#[tokio::test]
 async fn generated_landmark_chest_loot_has_its_chest_source() {
     let (mut w, _store, _) = reward_world().await;
     let player = *w.players.keys().next().unwrap();

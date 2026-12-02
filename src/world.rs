@@ -5587,14 +5587,14 @@ impl World {
         inventory[slot.slot] = -1;
         let mut plan = self.plan(id, items, source)?;
         self.bind_vaults(&mut plan)?;
-        let private = self
+        let private_entitlement = self
             .xml
             .bag_entitlements
             .get(&(slot.object, slot.slot))
             .is_some_and(|(_, _, owner, _)| {
                 matches!(owner, crate::loot::evaluator::Owner::Character(_))
             });
-        let dropped = self.reserve_drop(pos, account, slot.kind, private)?;
+        let dropped = self.reserve_drop(pos, account, slot.kind, private_entitlement)?;
         self.cancel_trade(id, "Trade cancelled by inventory mutation.");
         for (source, _) in &plan.bags {
             self.set_entity_reserved(*source, true).unwrap();
@@ -5607,19 +5607,24 @@ impl World {
         plan.dropped = Some(dropped);
         Ok(plan)
     }
-    fn reserve_drop(&mut self, pos: Pos, account: i32, kind: i32, private: bool) -> Result<i32> {
-        let soulbound = self.content.get(u16::try_from(kind)?)?.soulbound;
+    fn reserve_drop(
+        &mut self,
+        pos: Pos,
+        account: i32,
+        kind: i32,
+        private_entitlement: bool,
+    ) -> Result<i32> {
+        let owner_only = self.content.get(u16::try_from(kind)?)?.soulbound || private_entitlement;
+        let bag_kind = if owner_only { 0x503 } else { 0x500 };
         self.xml_preflight_native_entity(
-            if soulbound { 0x503 } else { 0x500 },
+            bag_kind,
             NativeService::Container,
             pos,
             "actual dropped item bag appearance",
         )?;
-        let dropped = self.loot_bag(pos, (soulbound || private).then_some(account), vec![kind])?;
+        let dropped = self.loot_bag(pos, owner_only.then_some(account), vec![kind])?;
         self.set_entity_reserved(dropped, true).unwrap();
-        let bag = self
-            .entities
-            .set_kind(dropped, if soulbound { 0x503 } else { 0x500 });
+        let bag = self.entities.set_kind(dropped, bag_kind);
         bag.published = false;
         Ok(dropped)
     }
@@ -5731,10 +5736,7 @@ impl World {
             // A swap must not put Soulbound gear in public loot or violate the source bag's put flags.
             let source = if from.object == id { to } else { from };
             bags.get_mut(&source.object).unwrap()[source.slot] = -1;
-            let private = self.entities[&source.object]
-                .extra_stats
-                .contains(&(54, p.character.account));
-            Some((p.pos, p.character.account, kind, private))
+            Some((p.pos, p.character.account, kind))
         } else {
             None
         };
@@ -5764,8 +5766,8 @@ impl World {
                 }
             }
         }
-        if let Some((pos, account, kind, private)) = drop_request {
-            plan.dropped = Some(self.reserve_drop(pos, account, kind, private)?);
+        if let Some((pos, account, kind)) = drop_request {
+            plan.dropped = Some(self.reserve_drop(pos, account, kind, false)?);
         }
         self.cancel_trade(id, "Trade cancelled by inventory mutation.");
         for (container, _) in &plan.bags {
