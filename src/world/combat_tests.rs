@@ -104,6 +104,82 @@ fn native_hits_keep_effects_separate_from_hp_protection_and_consume_once() {
 }
 
 #[test]
+fn mad_lab_blue_vat_clears_client_predicted_enforcer_stun() {
+    use crate::dungeon::lab::{DEHEXXER, GOOD_VAT};
+
+    let (mut w, id) = fixture(GOOD_VAT, false);
+    w.name = "Mad Lab".into();
+    let p = w.players.get_mut(&id).unwrap();
+    let (packets, mut output) = mpsc::channel(64);
+    p.tx = Some(Output {
+        packets,
+        lost: watch::channel(None).0,
+    });
+    let pos = p.pos;
+    w.spawn_entity(DEHEXXER, pos, vec![]).unwrap();
+    let mut client_conditions = -1;
+    let mut receive = |client_conditions: &mut i32| {
+        while let Ok(packet) = output.try_recv() {
+            if packet.id != wire::NEW_TICK {
+                continue;
+            }
+            let mut r = wire::Reader::new(&packet.body);
+            r.take(8).unwrap();
+            for _ in 0..r.i16().unwrap() {
+                let entity = r.i32().unwrap();
+                r.take(8).unwrap();
+                for _ in 0..r.i16().unwrap() {
+                    let stat = r.u8().unwrap();
+                    if matches!(stat, 31 | 62) {
+                        r.utf().unwrap();
+                    } else {
+                        let value = r.i32().unwrap();
+                        if entity == id && stat == 29 {
+                            *client_conditions = value;
+                        }
+                    }
+                }
+            }
+            r.done().unwrap();
+        }
+    };
+    for _ in 0..4 {
+        w.step();
+    }
+    receive(&mut client_conditions);
+    assert_eq!(client_conditions, 0);
+    let b = shot(&w, 999, 0x0982, 0);
+    assert_eq!(b.spec.effects, [(condition::STUNNED, 1000)]);
+    assert!(native_hits::expect_shoot_ack(
+        w.players.get_mut(&id).unwrap(),
+        vec![b.clone()],
+        &w.clock
+    ));
+    w.acknowledge_shoot(id, 1000).unwrap();
+    w.native_player_hit(id, b.owner, b.id).unwrap();
+    let stunned = bit(condition::STUNNED);
+    assert_eq!(w.players[&id].conditions(w.now) & stunned, stunned);
+    // The 123.5.1 client ORs projectile effects on contact, independently of NEW_TICK.
+    client_conditions |= stunned;
+    for _ in 0..2 {
+        w.step();
+    }
+    assert!(!w.players[&id].statuses.contains_key(&condition::STUNNED));
+    receive(&mut client_conditions);
+    let first_tick_conditions = client_conditions;
+    for _ in 0..20 {
+        w.step();
+        receive(&mut client_conditions);
+    }
+    assert_eq!(client_conditions & stunned, 0, "native stun never cleared");
+    assert_eq!(
+        first_tick_conditions & stunned,
+        0,
+        "blue vat clear was delayed"
+    );
+}
+
+#[test]
 fn ruthven_leech_requires_actual_damage_an_ack_and_a_living_owner() {
     for (flags, living, ack) in [
         (0, true, 1000),

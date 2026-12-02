@@ -6,7 +6,7 @@ pub(super) struct Cache {
     pub elided: u64,
 }
 impl Cache {
-    pub fn encode(&mut self, id: i32, status: Vec<u8>) -> Vec<u8> {
+    pub fn encode(&mut self, id: i32, recipient: i32, status: Vec<u8>) -> Vec<u8> {
         assert!(status.len() >= 14, "truncated object status for {id}");
         let count = i16::from_be_bytes(status[12..14].try_into().unwrap());
         assert!(count >= 0, "negative stat count for {id}");
@@ -45,7 +45,8 @@ impl Cache {
             .any(|(key, _, changed)| *key == 30 && *changed);
         let mut changed = 0i16;
         for (key, value, different) in fields {
-            if different || key == 56 && stars_changed {
+            // 123.5.1 GameObject.damage ORs local hit effects; stat 29 must replace even an unchanged mask.
+            if different || key == 56 && stars_changed || key == 29 && id == recipient {
                 out.push(key);
                 out.extend(value);
                 changed += 1;

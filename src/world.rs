@@ -7107,7 +7107,7 @@ impl World {
                                 .get_mut(&id)
                                 .unwrap()
                                 .tick_stats
-                                .encode(entity, status),
+                                .encode(entity, id, status),
                         );
                     }
                     send(&self.players[&id], wire::NEW_TICK, o.0);
