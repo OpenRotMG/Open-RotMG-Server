@@ -771,17 +771,11 @@ impl World {
         ensure!(scope.identity == identity, "XML full identity mismatch");
         Ok(actor)
     }
-    pub(super) fn godlands_roaming_player(&self, player: &Player) -> bool {
-        eligible(player)
-            && self
-                .map
-                .cell(player.pos.x, player.pos.y)
-                .is_some_and(|cell| cell.terrain == 1)
-    }
-    pub(super) fn godlands_roaming_root(&self, entity: &Entity) -> bool {
+    pub(super) fn standard_godlands_root(&self, entity: &Entity) -> bool {
+        // Rock Bot and Leviathan weren't eligible for offscreen roaming or the seeded cull.
         entity.population_slot.is_some() && {
             let object = &self.content.objects[&entity.kind];
-            object.god && object.terrain == 1
+            object.god && object.terrain == 1 && !matches!(entity.kind, 0x0905 | 0x06d8)
         }
     }
     pub(super) fn xml_step(&mut self) -> Result<()> {
@@ -815,13 +809,18 @@ impl World {
             .collect();
         let mut roaming_gods = BTreeSet::new();
         if self.xml.domain == Some(WorldDomain::Realm) && self.population_count(1) > 0 {
-            let reproduction = &self.realm_rules()?.reproduction;
-            // Use Kithio's ±3 active chunks for Godlands regrowth without waking unrelated encounters.
+            // Kithio's ±3 active chunks let existing gods roam into view without waking unrelated encounters.
             // https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/Collision.cs#L187-L213
             let sections: BTreeSet<_> = self
                 .players
                 .values()
-                .filter(|p| self.godlands_roaming_player(p))
+                .filter(|p| {
+                    eligible(p)
+                        && self
+                            .map
+                            .cell(p.pos.x, p.pos.y)
+                            .is_some_and(|cell| cell.terrain == 1)
+                })
                 .flat_map(|p| {
                     self.cells
                         .sections_near(p.pos.x as usize, p.pos.y as usize, 3)
@@ -831,10 +830,7 @@ impl World {
                 sections
                     .into_iter()
                     .flat_map(|section| self.cells.actors_in_section(section))
-                    .filter(|id| {
-                        let e = &self.entities[id];
-                        self.godlands_roaming_root(e) && reproduction.contains_key(&e.kind)
-                    }),
+                    .filter(|id| self.standard_godlands_root(&self.entities[id])),
             );
             near.extend(&roaming_gods);
         }
@@ -1213,7 +1209,7 @@ impl World {
         Ok(())
     }
 }
-pub(super) const NPC_ACTIVE_RADIUS: f32 = 20.;
+const NPC_ACTIVE_RADIUS: f32 = 20.;
 
 pub(super) fn eligible(p: &Player) -> bool {
     p.character.alive && p.character.hp > 0 && !p.death_pending && !p.departing && !p.paused

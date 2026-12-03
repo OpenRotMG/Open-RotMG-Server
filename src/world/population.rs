@@ -105,18 +105,7 @@ impl World {
         let rules = &self.realm_rules()?.reproduction;
         // Kithio ticks behaviors only in 16-tile chunks within three chunks of a player: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/Collision.cs#L187-L213
         let chunk = |p: Pos| ((p.x / 16.) as i32, (p.y / 16.) as i32);
-        let players: Vec<_> = self
-            .players
-            .values()
-            .map(|p| {
-                (
-                    p.pos,
-                    chunk(p.pos),
-                    super::xml::eligible(p),
-                    self.godlands_roaming_player(p),
-                )
-            })
-            .collect();
+        let players: Vec<_> = self.players.values().map(|p| chunk(p.pos)).collect();
         let parents: Vec<_> = self
             .population
             .iter()
@@ -128,15 +117,10 @@ impl World {
                     return false;
                 }
                 let (x, y) = chunk(e.pos);
-                let god = self.godlands_roaming_root(e);
-                // Reproduce is an active behavior, so Godlands regrowth must not advance in chunks where roaming is dormant.
-                players.iter().any(|(pos, (px, py), eligible, roaming)| {
-                    (x - px).abs() <= 3
-                        && (y - py).abs() <= 3
-                        && (!god
-                            || *roaming
-                            || *eligible && e.pos.distance(*pos) <= super::xml::NPC_ACTIVE_RADIUS)
-                }) && e.conditions(self.now) & crate::condition::bit(crate::condition::STASIS) == 0
+                players
+                    .iter()
+                    .any(|(px, py)| (x - px).abs() <= 3 && (y - py).abs() <= 3)
+                    && e.conditions(self.now) & crate::condition::bit(crate::condition::STASIS) == 0
             })
             .collect();
         for id in parents {

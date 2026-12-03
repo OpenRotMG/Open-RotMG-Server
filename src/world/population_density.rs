@@ -507,8 +507,7 @@ impl World {
         // Oryx traverses an unordered enemy dictionary; allocation order erases old, untouched groups first.
         counted.shuffle(&mut self.rng);
         let excess = counted.len() - self.population_regions[terrain as usize].target;
-        // Only bodies without a player within 10 tiles leave, so active areas keep their regrowth.
-        // Breeding causes the overgrowth; culling species that cannot breed back would let them die out.
+        // Keep the original Mountains cull pool; other habitats still use reproduction-based eligibility.
         let rules = &self
             .realm_rules()
             .expect("configured population")
@@ -518,7 +517,8 @@ impl World {
             .filter(|id| {
                 let e = &self.entities[id];
                 !e.reserved
-                    && rules.contains_key(&e.kind)
+                    && (rules.contains_key(&e.kind)
+                        || terrain == 1 && self.standard_godlands_root(e))
                     && self.players.values().all(|p| p.pos.distance(e.pos) >= 10.)
             })
             .take(excess)
@@ -631,6 +631,45 @@ fn slime_death_births_count_against_ordinary_replenishment() -> Result<()> {
         world.remove_entity(id);
     }
     assert_eq!(world.oryx_counts()[terrain as usize], 0);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn godlands_gods_refill_offscreen_without_self_reproduction() -> Result<()> {
+    let (mut world, player) = movement_tests::fixture(0x18, false);
+    for cell in &mut Arc::make_mut(&mut world.map).cells {
+        cell.terrain = 1;
+    }
+    let observer = world.players[&player].pos;
+    world.rng = rand::rngs::StdRng::seed_from_u64(42);
+    let far = Pos { x: 27.5, y: 27.5 };
+    let survivor = world.place_population_solo(0x651, far)?;
+    let killed = world.place_population_solo(0x651, observer)?;
+    world.population_regions[1].target = 2;
+    world.population_regions[1].sites = vec![observer, Pos { x: 30.5, y: 24.5 }];
+    world.population_regions[1].kinds = vec![0x6d8];
+    assert!(
+        world
+            .realm_rules()?
+            .reproduction
+            .keys()
+            .all(|kind| world.content.objects[kind].terrain != 1)
+    );
+    for _ in 0..1280 {
+        world.now += 50;
+        world.reproduce_active()?;
+    }
+    assert_eq!(world.oryx_counted(1), [survivor, killed]);
+
+    world.defeat_entity(killed)?;
+    xml::tests::drain_events(&mut world)?;
+    assert_eq!(world.oryx_counted(1), [survivor]);
+    world.repopulate()?;
+    let roots = world.oryx_counted(1);
+    assert_eq!(roots.len(), world.population_regions[1].target);
+    let replacement = roots.into_iter().find(|&id| id != survivor).unwrap();
+    assert!(!world.visible_with(player, None).contains(&replacement));
     Ok(())
 }
 
@@ -924,6 +963,10 @@ fn culling_an_overgrown_godlands_keeps_every_species() -> Result<()> {
     // Live, the Godlands bred to 150% and one cull removed every Sprite God.
     world.population_regions[1].target = world.oryx_counted(1).len() / 2;
     world.cull_population(1);
+    assert_eq!(
+        world.oryx_counted(1).len(),
+        world.population_regions[1].target
+    );
     assert!(count(world, &[0x652]) * 4 > sprite_gods);
     assert_eq!(count(world, &[0x6d8, 0x905]), unbred);
     Ok(())

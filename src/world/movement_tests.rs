@@ -480,41 +480,8 @@ fn server_driven_movement_still_enforces_speed_ingress_and_collision() {
 }
 
 #[test]
-fn godlands_reproduction_clock_waits_for_roaming_activation() -> Result<()> {
-    let (mut world, player) = fixture_map(0x18, None, 128);
-    let map = Arc::make_mut(&mut world.map);
-    for cell in &mut map.cells {
-        cell.terrain = 1;
-    }
-    let observer = Pos { x: 96.5, y: 64.5 };
-    let observer_cell = 64 * 128 + 96;
-    map.cells[observer_cell].terrain = 2;
-    world.players.get_mut(&player).unwrap().pos = observer;
-    let parent = world.place_population_solo(0x651, Pos { x: 64.5, y: 64.5 })?;
-    world.reproduction.insert((parent, 0), 1000);
-    let cycle = |world: &mut World| -> Result<()> {
-        for _ in 0..20 {
-            world.now += 50;
-            world.reproduce_active()?;
-        }
-        Ok(())
-    };
-    cycle(&mut world)?;
-    assert_eq!(world.reproduction[&(parent, 0)], 1000);
-    assert_eq!(world.population.len(), 1);
-
-    Arc::make_mut(&mut world.map).cells[observer_cell].terrain = 1;
-    cycle(&mut world)?;
-    assert_eq!(world.reproduction[&(parent, 0)], 0);
-    cycle(&mut world)?;
-    assert_eq!(world.population.len(), 2);
-    assert!(world.outside_player_view(world.population[1].pos));
-    Ok(())
-}
-
-#[test]
 fn ordinary_reproduction_waits_until_the_parent_is_out_of_view() {
-    for kind in [0x602, 0x659, 0x652] {
+    for kind in [0x602, 0x649] {
         let (mut world, player) = fixture_map(0x18, None, 128);
         let terrain = world.content.objects[&kind].terrain;
         for cell in &mut Arc::make_mut(&mut world.map).cells {
@@ -560,7 +527,7 @@ fn ordinary_reproduction_waits_until_the_parent_is_out_of_view() {
 
 #[test]
 fn ordinary_reproduction_cannot_enter_any_players_view() {
-    for kind in [0x602, 0x659, 0x652] {
+    for kind in [0x602, 0x649] {
         let (mut world, first) = fixture_map(0x18, None, 128);
         for cell in &mut Arc::make_mut(&mut world.map).cells {
             cell.terrain = world.content.objects[&kind].terrain;
@@ -593,59 +560,24 @@ fn ordinary_reproduction_cannot_enter_any_players_view() {
 }
 
 #[test]
-fn reproduced_families_keep_their_entire_footprint_out_of_view() {
-    let mut births = 0;
-    for seed in 0..8 {
-        let (mut world, player) = fixture_map(0x18, None, 128);
-        for cell in &mut Arc::make_mut(&mut world.map).cells {
-            cell.terrain = 1;
-        }
-        world.rng = rand::rngs::StdRng::seed_from_u64(seed);
-        let parent = world
-            .place_population_solo(0x652, Pos { x: 64.5, y: 64.5 })
-            .unwrap();
-        world.players.get_mut(&player).unwrap().pos = Pos { x: 85., y: 64.5 };
-        world.reproduction.insert((parent, 0), 0);
-        world.reproduce(parent, 1).unwrap();
-        births += world.population.len() - 1;
-        assert!(
-            world
-                .population
-                .iter()
-                .skip(1)
-                .all(|slot| { slot.pos.distance(world.players[&player].pos) >= 20. }),
-            "family crossed the view boundary for seed {seed}"
-        );
-    }
-    assert!(births > 0, "safe family reproduction was disabled");
-}
-
-#[test]
-fn reproduced_god_walks_into_view_after_an_offscreen_birth() {
+fn godlands_god_wanders_while_offscreen() -> Result<()> {
     let (mut world, player) = fixture_map(0x18, None, 128);
     for cell in &mut Arc::make_mut(&mut world.map).cells {
         cell.terrain = 1;
     }
-    world.population_regions[1].target = 2;
-    world.prepared_seed = Some(29);
-    world.rng = rand::rngs::StdRng::seed_from_u64(29);
-    let observer = Pos { x: 85., y: 64.5 };
-    world.players.get_mut(&player).unwrap().pos = observer;
-    let parent = world
-        .place_population_solo(0x651, Pos { x: 64.5, y: 64.5 })
-        .unwrap();
-    world.reproduction.insert((parent, 0), 0);
-    world.reproduce(parent, 1).unwrap();
-    let child = world.population[1].entity.expect("missing reproduced god");
-    assert!(world.outside_player_view(world.entities[&child].pos));
-    for _ in 0..1200 {
-        world.step();
-        let god = world.entities.get(&child).expect("reproduced god vanished");
-        if god.pos.distance(observer) < PLAYER_VIEW_RADIUS {
-            return;
+    world.players.get_mut(&player).unwrap().pos = Pos { x: 91., y: 64.5 };
+    let home = Pos { x: 64.5, y: 64.5 };
+    let god = world.place_population_solo(0x651, home)?;
+    for _ in 0..40 {
+        world.now += 50;
+        world.xml_step()?;
+        let pos = world.entities[&god].pos;
+        assert!(world.outside_player_view(pos));
+        if pos.distance(home) > 0. {
+            return Ok(());
         }
     }
-    panic!("reproduced Godlands god never walked into view in 60 seconds");
+    panic!("offscreen Godlands god did not wander");
 }
 
 #[test]
