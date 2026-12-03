@@ -1334,7 +1334,9 @@ impl behavior::World for World {
                     .xml_targets(step.token.scope, n(b, F::Range), false)?
                     .is_empty());
             }
-            return Ok(!targeted(b) || self.xml_attack_target(b, step)?.is_some());
+            return Ok(b.kind == K::Shoot
+                || !targeted(b)
+                || self.xml_attack_target(b, step)?.is_some());
         }
         if service == Service::Spawn {
             return self.xml_spawn_ready(b, step);

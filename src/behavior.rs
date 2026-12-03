@@ -167,6 +167,8 @@ pub enum ActionOutcome {
     /// motion/position, packets, conditions/tags, spawns/caps and terminal effects. Core rewinds
     /// only this attempt's local RNG; it spends no opportunity, cooldown or bucket claim.
     Blocked,
+    /// Start the normal cooldown without an emission or bucket claim.
+    CooldownOnly,
     /// A geometric sample was rejected. Keep the draw so the next attempt can choose differently.
     RejectedSample,
     /// Retained native operation: freeze this actor and retry only this opportunity until applied.
@@ -993,6 +995,14 @@ impl Actor {
                                     .checked_add(taunt_interval())
                                     .context("Taunt deadline overflow")?;
                             }
+                            return Ok(false);
+                        }
+                        ActionOutcome::CooldownOnly => {
+                            local.rng = attempt_rng;
+                            local.next = self
+                                .now
+                                .checked_add(cooldown(b, &mut local.rng)?)
+                                .context("idle cooldown deadline overflow")?;
                             return Ok(false);
                         }
                         ActionOutcome::RejectedSample => return Ok(false),

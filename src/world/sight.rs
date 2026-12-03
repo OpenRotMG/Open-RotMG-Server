@@ -48,6 +48,13 @@ impl World {
             })
     }
 
+    pub(super) fn room_sight_allows(&self, from: Pos, to: Pos) -> bool {
+        !self.room_sight_world()
+            || self
+                .room_sight((from.x as i32, from.y as i32))
+                .contains(&(to.x as i16, to.y as i16))
+    }
+
     pub(super) fn invalidate_sight(&mut self) {
         if self.room_sight_world() {
             for p in self.players.values_mut() {

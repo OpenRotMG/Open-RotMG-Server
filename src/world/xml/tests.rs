@@ -38,6 +38,123 @@ fn flat_nonrealm(content: Arc<Content>) -> World {
 }
 
 #[test]
+fn mad_lab_enforcer_lightning_spiral_cadence() -> Result<()> {
+    use crate::condition::{INVULNERABLE, STUNNED};
+    let content = Arc::new(crate::world::test_content());
+    for (label, distances, wall, expected_volleys) in [
+        ("3 tiles", [3., 3.], false, Some(1)),
+        ("boundary", [3.9, 4.1], false, None),
+        ("6 tiles", [6., 6.], false, Some(7)),
+        ("blocked at 6 tiles", [6., 6.], true, Some(0)),
+    ] {
+        let mut w = flat_nonrealm(content.clone());
+        w.set_test_template("mad-lab");
+        let home = Pos { x: 64.5, y: 64.5 };
+        let enemy = spawn(&mut w, 0x982, home.x, home.y);
+        let mut door = None;
+        if wall {
+            for dy in -20..=20 {
+                let id = spawn(&mut w, 0x120, home.x + 2., home.y + dy as f32);
+                if dy == 0 {
+                    door = Some(id);
+                }
+            }
+        }
+        let player = crate::world::movement_tests::test_player(&mut w);
+        let p = w.players.get_mut(&player).unwrap();
+        p.newbie_until = 0;
+        p.controller = Controller::Qa;
+        w.apply_condition(player, INVULNERABLE, 10_050)?;
+        let mut volleys = 0;
+        let mut projectiles = 0;
+        let mut stuns = 0;
+        let mut stunned_ms = 0;
+        for tick in 0..200 {
+            w.position_entity(enemy, home)?;
+            w.players.get_mut(&player).unwrap().pos = Pos {
+                x: home.x + distances[tick % 2],
+                y: home.y,
+            };
+            w.step();
+            let count = w
+                .bullets
+                .iter()
+                .filter(|b| {
+                    b.owner == enemy && b.born == w.now && b.spec.effects.contains(&(STUNNED, 1000))
+                })
+                .count();
+            volleys += usize::from(count > 0);
+            projectiles += count;
+            if let Some(&(since, until)) = w.players[&player].statuses.get(&STUNNED) {
+                stuns += usize::from(since == w.now);
+                stunned_ms += 50 * u64::from(until > w.now);
+            }
+        }
+        println!(
+            "{label}: {volleys} volleys, {projectiles} projectiles, {stuns} stun application ticks, {stunned_ms} ms stunned"
+        );
+        assert_eq!(projectiles, 3 * volleys, "{label}");
+        if let Some(expected) = expected_volleys {
+            assert_eq!((volleys, stuns), (expected, expected), "{label}");
+        }
+        if let Some(door) = door {
+            w.remove_entity(door);
+            w.position_entity(enemy, home)?;
+            w.step();
+            assert_eq!(
+                w.bullets
+                    .iter()
+                    .filter(|b| b.owner == enemy && b.born == w.now)
+                    .count(),
+                3
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn shoot_retries_close_miss_but_cools_down_after_far_miss() -> Result<()> {
+    use crate::condition::{INVISIBLE, PARALYZED};
+    let content = Arc::new(crate::world::test_content());
+    for (initial_distance, first_volley_at) in [(9., 100), (28.5, 100), (29., 1550)] {
+        let mut w = flat_nonrealm(content.clone());
+        let home = Pos { x: 64.5, y: 64.5 };
+        let enemy = spawn(&mut w, 0x982, home.x, home.y);
+        let target = crate::world::movement_tests::test_player(&mut w);
+        let p = w.players.get_mut(&target).unwrap();
+        p.newbie_until = 0;
+        p.pos.x = home.x + initial_distance;
+        let mut ch = p.character.clone();
+        ch.id = 2;
+        ch.account = 2;
+        let observer = w.enter(ch, None)?;
+        w.players.get_mut(&observer).unwrap().pos.x = home.x - 6.;
+        // Keep the NPC awake without offering a nearer Shoot target.
+        w.apply_condition(observer, INVISIBLE, 2000)?;
+        w.apply_condition(enemy, PARALYZED, 2000)?;
+        for at in (50..=1550).step_by(50) {
+            w.now = at;
+            if at == 100 {
+                w.players.get_mut(&target).unwrap().pos.x = home.x + 6.;
+            }
+            w.xml_step()?;
+            let count = w
+                .bullets
+                .iter()
+                .filter(|b| b.owner == enemy && b.born == at)
+                .count();
+            assert_eq!(
+                count,
+                3 * usize::from(at == first_volley_at),
+                "{initial_distance} tiles, {at} ms"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn red_demon_minions_escape_existing_solid_overlap() -> Result<()> {
     const RED_DEMON: u16 = 0x668;
     const IMP: u16 = 0x669;

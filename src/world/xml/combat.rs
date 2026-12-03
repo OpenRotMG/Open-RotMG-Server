@@ -42,7 +42,26 @@ impl World {
         let id = step.token.scope.identity.actor;
         let e = self.xml_scope(step.token.scope)?;
         let (pos, kind) = (e.pos, e.kind);
-        let target = self.xml_attack_target(b, step)?;
+        let target = if b.kind == K::Shoot && targeted(b) {
+            let range = n(b, F::Range);
+            // Only a far or absent target spends cooldown (Release 7.0 behavior.cc:426–442).
+            let Some(target @ (_, target_pos)) =
+                self.xml_nearest_hostile_target(pos, 0., range + 20.)
+            else {
+                return Ok(ActionOutcome::CooldownOnly);
+            };
+            if f64::from(pos.distance(target_pos)) > range
+                || self
+                    .xml_world_template()
+                    .is_some_and(|w| w.instance.is_some())
+                    && !self.room_sight_allows(pos, target_pos)
+            {
+                return Ok(ActionOutcome::Blocked);
+            }
+            Some(target)
+        } else {
+            self.xml_attack_target(b, step)?
+        };
         let mut angle = if targeted(b) {
             let Some((_, target)) = target else {
                 return Ok(ActionOutcome::Blocked);
