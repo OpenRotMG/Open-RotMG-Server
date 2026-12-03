@@ -1,5 +1,14 @@
 use super::*;
 
+const GODLANDS_AREA_SIZE: f32 = 80.;
+
+fn godlands_area(pos: Pos) -> (i32, i32) {
+    (
+        (pos.x / GODLANDS_AREA_SIZE) as i32,
+        (pos.y / GODLANDS_AREA_SIZE) as i32,
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Region {
     pub(super) target: usize,
@@ -335,6 +344,7 @@ impl World {
             let (offspring, retired_offspring) = self.trim_godlands_offspring();
             // Each terrain only fills or culls its own slots, so one pass serves all twelve checks.
             let counts = self.oryx_counts();
+            let mut areas = BTreeMap::new();
             if !self.godland_tiles.is_empty() {
                 // Live: a day-old Realm counted its full 374 Godlands roots, yet farmers crossing 35 of 45 areas met 14 gods in 25 minutes.
                 let on = |pos: Pos| self.godland_tiles.contains(&(pos.x as i16, pos.y as i16));
@@ -350,11 +360,8 @@ impl World {
                     })
                     .map(|e| e.pos)
                     .collect();
-                let mut areas = BTreeMap::new();
-                for pos in gods.iter().filter(|pos| on(**pos)) {
-                    *areas
-                        .entry((pos.x as i32 / 80, pos.y as i32 / 80))
-                        .or_insert(0) += 1;
+                for &pos in gods.iter().filter(|pos| on(**pos)) {
+                    *areas.entry(godlands_area(pos)).or_insert(0) += 1;
                 }
                 tracing::info!(
                     target = self.population_regions[1].target,
@@ -381,7 +388,7 @@ impl World {
                 // Kithio culls above 150% and refills below 75%: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/Oryx.cs#L298-L357
                 let counted = counts[terrain as usize];
                 if counted * 2 > target * 3 {
-                    self.cull_population(terrain);
+                    self.cull_population(terrain, &areas);
                 // Owner chose to top up heavily farmed Godlands on every check instead of Kithio's 75%.
                 } else if counted * 4 < target * 3 || terrain == 1 && counted < target {
                     self.fill_population(terrain)?;
@@ -502,10 +509,37 @@ impl World {
         }
         (offspring - retired.len(), retired.len())
     }
-    pub(super) fn cull_population(&mut self, terrain: u8) {
+    pub(super) fn cull_population(&mut self, terrain: u8, areas: &BTreeMap<(i32, i32), usize>) {
         let mut counted = self.oryx_counted(terrain);
-        // Oryx traverses an unordered enemy dictionary; allocation order erases old, untouched groups first.
+        // Allocation order erases old, untouched groups first.
         counted.shuffle(&mut self.rng);
+        if terrain == 1 && !areas.is_empty() {
+            // Kithio leaves cull order unspecified (Oryx.cs:298–357), so rank offscreen, crowded and far gods first.
+            let mut ranks: Vec<_> = counted
+                .into_iter()
+                .map(|id| {
+                    let pos = self.entities[&id].pos;
+                    let nearest = self
+                        .players
+                        .values()
+                        .map(|p| p.pos.distance(pos))
+                        .fold(f32::INFINITY, f32::min);
+                    let offscreen = nearest >= PLAYER_VIEW_RADIUS;
+                    let crowd = offscreen.then(|| areas.get(&godlands_area(pos))).flatten();
+                    (id, offscreen, crowd, nearest)
+                })
+                .collect();
+            ranks.sort_by(|a, b| {
+                b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then_with(|| {
+                    if a.1 && b.1 {
+                        b.3.total_cmp(&a.3)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+            });
+            counted = ranks.into_iter().map(|(id, _, _, _)| id).collect();
+        }
         let excess = counted.len() - self.population_regions[terrain as usize].target;
         // Only bodies without a player within 10 tiles leave, so active areas keep their regrowth.
         // Breeding causes the overgrowth; culling species that cannot breed back would let them die out.
@@ -923,7 +957,7 @@ fn culling_an_overgrown_godlands_keeps_every_species() -> Result<()> {
     world.compact_population()?;
     // Live, the Godlands bred to 150% and one cull removed every Sprite God.
     world.population_regions[1].target = world.oryx_counted(1).len() / 2;
-    world.cull_population(1);
+    world.cull_population(1, &BTreeMap::new());
     assert!(count(world, &[0x652]) * 4 > sprite_gods);
     assert_eq!(count(world, &[0x6d8, 0x905]), unbred);
     Ok(())

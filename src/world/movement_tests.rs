@@ -696,9 +696,49 @@ fn oryx_culls_excess_away_from_players() {
             .place_population_solo(0x602, Pos { x, y: 24.5 })
             .unwrap();
     }
-    world.cull_population(11);
+    world.cull_population(11, &BTreeMap::new());
     assert_eq!(world.population_count(11), 2);
     assert!(world.entities.contains_key(&kept));
+}
+
+#[test]
+fn godlands_cull_prefers_unseen_piles_and_preserves_seeded_ties() -> Result<()> {
+    let (mut world, _) = fixture_map(0x18, None, 96);
+    world.population_regions[1].target = 3;
+    let mut god = |x: i16, y: i16| {
+        Arc::make_mut(&mut world.map).cells[y as usize * 96 + x as usize].terrain = 1;
+        Arc::make_mut(&mut world.godland_tiles).insert((x, y));
+        world.place_population_solo(
+            0x651,
+            Pos {
+                x: x as f32 + 0.5,
+                y: y as f32 + 0.5,
+            },
+        )
+    };
+    let near = god(23, 8)?;
+    let sparse = god(90, 8)?;
+    let farther_in_pile = god(8, 84)?;
+    let ties = [god(7, 82)?, god(9, 82)?];
+    let mut shuffled = world.oryx_counted(1);
+    shuffled.shuffle(&mut world.rng.clone());
+    shuffled.retain(|id| ties.contains(id));
+    let [first_tie, second_tie] = shuffled.try_into().unwrap();
+
+    world.now = world.population_next;
+    world.repopulate()?;
+
+    assert_eq!(world.oryx_counted(1).len(), 3);
+    for id in [farther_in_pile, first_tie] {
+        assert!(
+            !world.entities.contains_key(&id),
+            "god {id} should be culled"
+        );
+    }
+    for id in [near, sparse, second_tie] {
+        assert!(world.entities.contains_key(&id), "god {id} should survive");
+    }
+    Ok(())
 }
 
 #[test]
