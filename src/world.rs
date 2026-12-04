@@ -3672,7 +3672,7 @@ impl World {
         }
     }
     #[cfg(test)]
-    fn spawn_exit(&mut self, kind: u16, loot: Pos) -> Result<i32> {
+    pub(crate) fn spawn_exit(&mut self, kind: u16, loot: Pos) -> Result<i32> {
         self.spawn_clear_portal(kind, loot, false)
     }
     #[cfg(test)]

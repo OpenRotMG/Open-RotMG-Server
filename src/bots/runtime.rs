@@ -5,7 +5,7 @@ use crate::{
         lifecycle::{self, CloseReason},
     },
     store::Character,
-    world::Output,
+    world::{Output, TransferReservation},
 };
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -862,6 +862,37 @@ pub(super) async fn start_test_persona(
     .await?;
     Ok(character)
 }
+async fn reserve_journey_transfer(
+    app: &App,
+    brain: &mut Brain,
+    view: &PlayerView,
+    portal: Option<i32>,
+) -> Result<(i32, i32, Vec<u8>, TransferReservation)> {
+    let id = view.session.player;
+    let request = app
+        .world
+        .directory(move |d| {
+            let (account, character, destination) = d.destination(id, portal)?;
+            let (time, key, _) = d.issue(account, character, destination)?;
+            d.bind_exit(id, portal, &key)?;
+            let reservation = d.reserve_transfer(key.clone())?;
+            Ok((destination, time, key, reservation))
+        })
+        .await;
+    if let Err(error) = &request {
+        brain.portal = None;
+        let excluded_until_tick = portal
+            .and_then(|target| view.objects.iter().find(|o| o.id == target))
+            .map(|o| {
+                let until = view.tick + 100;
+                brain.blocked.insert(tile(o.position), until);
+                until
+            });
+        tracing::warn!(player=id,?portal,%error,portal_excluded=excluded_until_tick.is_some(),?excluded_until_tick,"autonomous transfer rejected before departure; will reassess");
+    }
+    request
+}
+
 pub(super) async fn start_selected(
     app: &App,
     profile: Profile,
@@ -1286,20 +1317,8 @@ pub(super) async fn launch(
                             Journey::Portal(_) | Journey::Nexus => {
                                 let portal = match journey { Journey::Portal(portal) => Some(portal), Journey::Nexus => None, Journey::Regroup(_) => unreachable!() };
                                 let portal_kind = portal.and_then(|target| view.objects.iter().find(|o| o.id == target).map(|o| o.kind));
-                                let request = app.world.directory(move |d| {
-                                    let (account, character, destination) = d.destination(id, portal)?;
-                                    let (time, key, _) = d.issue(account, character, destination)?;
-                                    d.bind_exit(id,portal,&key)?;
-                                    let reservation=d.reserve_transfer(key.clone())?;
-                                    Ok((destination, time, key,reservation))
-                                }).await;
-                                let (destination, time, key,reservation) = match request {
-                                    Ok(request) => request,
-                                    Err(error) => {
-                                        brain.portal = None;
-                                        tracing::warn!(player=id,?portal,%error,"autonomous transfer rejected before departure");
-                                        continue;
-                                    }
+                                let Ok((destination, time, key,reservation)) = reserve_journey_transfer(&app, &mut brain, &view, portal).await else {
+                                    continue;
                                 };
                                 admission = Some(key.clone());
                                 dialogue::cancel(&mut pending);
