@@ -219,6 +219,7 @@ impl Directory {
                         crate::endgame::RealmCycle::new(world.hero_identities())?,
                         self.tick * 50,
                         now,
+                        Arc::new(id.into()),
                     );
                     record.portal = Some(self.install_realm_portal(slot)?);
                     record.portal_slot = slot;

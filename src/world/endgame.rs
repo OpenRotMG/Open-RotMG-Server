@@ -31,6 +31,8 @@ pub(super) struct RealmRecord {
     pub initial_entries: Arc<std::sync::atomic::AtomicUsize>,
     pub enabled: bool,
     pub(super) replacement: Option<i32>,
+    // Dungeons track the latest Realm without keeping retired predecessors alive.
+    pub(super) latest_realm: Arc<AtomicI32>,
     pub castle: Option<i32>,
     pub pending_transfers: BTreeSet<i32>,
     publish_at: Option<u64>,
@@ -38,7 +40,12 @@ pub(super) struct RealmRecord {
     next_taunt: u64,
 }
 impl RealmRecord {
-    pub(super) fn new(cycle: RealmCycle, now: u64, created_at: Instant) -> Self {
+    pub(super) fn new(
+        cycle: RealmCycle,
+        now: u64,
+        created_at: Instant,
+        latest_realm: Arc<AtomicI32>,
+    ) -> Self {
         Self {
             cycle,
             portal: None,
@@ -49,6 +56,7 @@ impl RealmRecord {
             initial_entries: Arc::default(),
             enabled: true,
             replacement: None,
+            latest_realm,
             castle: None,
             pending_transfers: BTreeSet::new(),
             publish_at: None,
@@ -493,7 +501,12 @@ impl Directory {
         );
         self.endgame.realms.insert(
             origin,
-            RealmRecord::new(cycle, self.tick * 50, self.clock.now()),
+            RealmRecord::new(
+                cycle,
+                self.tick * 50,
+                self.clock.now(),
+                Arc::new(origin.into()),
+            ),
         );
         Ok(())
     }
@@ -795,13 +808,20 @@ impl Directory {
         self.worlds.insert(castle_id, castle);
         self.worlds.insert(realm_id, realm);
         self.idle.insert(castle_id, self.tick);
-        let mut record = RealmRecord::new(next_cycle, self.tick * 50, self.clock.now());
+        let predecessor = &self.endgame.realms[&origin];
+        let mut record = RealmRecord::new(
+            next_cycle,
+            self.tick * 50,
+            self.clock.now(),
+            predecessor.latest_realm.clone(),
+        );
         record.portal = Some(portal);
-        record.portal_slot = self.endgame.realms[&origin].portal_slot;
+        record.portal_slot = predecessor.portal_slot;
         record.name = name;
         record.enabled = false;
         self.endgame.realms.insert(realm_id, record);
         let record = self.endgame.realms.get_mut(&origin).unwrap();
+        record.latest_realm.store(realm_id, Ordering::Relaxed);
         record.replacement = Some(realm_id);
         record.castle = Some(castle_id);
         record.pending_transfers = players.iter().copied().collect();
@@ -1384,6 +1404,62 @@ fn prepare_realm_closure_preserves_other_cycle_and_refuses_reservations() {
     assert!(d.endgame.realms[&-3].cycle.admits() && d.worlds[&-3].admission_open);
     assert_eq!(d.endgame.realms[&1].cycle.remaining, other);
     assert!(d.endgame.realms[&1].cycle.admits() && d.worlds[&1].admission_open);
+}
+
+#[cfg(test)]
+#[test]
+fn cowardice_follows_two_published_successors_after_predecessor_retirement() {
+    use crate::endgame::{CLOSE_DELAY_MS, EARTHQUAKE_MS, REPLACEMENT_DELAY_MS};
+
+    let content = Arc::new(crate::world::test_content());
+    let mut d = Directory::fixture(content.clone(), 16, 12351, Some(12351), 2).unwrap();
+    let route = d.dungeon_return_from(-3).unwrap();
+    let dungeon = d.instance("snake-pit", None, Some(route)).unwrap();
+    let world = d.worlds.get_mut(&dungeon).unwrap();
+    let exit = world.entities.values().find(|e| e.kind == 0x703).unwrap();
+    let (exit, pos) = (exit.id, exit.pos);
+    let mut character = Character::fresh(content.get(crate::content::WIZARD).unwrap()).unwrap();
+    character.account = 1;
+    character.id = 1;
+    let player = world.enter(character, None).unwrap();
+    world.players.get_mut(&player).unwrap().pos = pos;
+    assert_eq!(d.destination(player, Some(exit)).unwrap(), (1, 1, -3));
+
+    let mut origin = -3;
+    for _ in 0..2 {
+        let now = d.tick * 50;
+        let cycle = &mut d.endgame.realms.get_mut(&origin).unwrap().cycle;
+        for hero in cycle.remaining.clone() {
+            assert!(cycle.resolve(hero, now));
+        }
+        assert!(cycle.advance(now + CLOSE_DELAY_MS));
+        assert!(cycle.advance(now + CLOSE_DELAY_MS + EARTHQUAKE_MS));
+        seal_realm(d.worlds.get_mut(&origin).unwrap(), &mut d.grants, origin);
+        d.sync_realm_portal();
+        d.replace_realm(origin).unwrap();
+        let replacement = d.endgame.realms[&origin].replacement.unwrap();
+
+        let error = d.destination(player, Some(exit)).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<CloseReason>(),
+            Some(&CloseReason::Controller)
+        );
+        assert_eq!(
+            error.to_string(),
+            "This dungeon's Realm has closed. Use Nexus."
+        );
+
+        d.tick += REPLACEMENT_DELAY_MS / 50;
+        d.endgame_step(&[]);
+        d.sync_realm_portal();
+        assert!(!d.endgame.realms.contains_key(&origin));
+        assert_eq!(
+            d.destination(player, Some(exit)).unwrap(),
+            (1, 1, replacement)
+        );
+        assert_eq!(d.worlds.summary(&dungeon).unwrap().realm_return, Some(-3));
+        origin = replacement;
+    }
 }
 
 #[cfg(test)]

@@ -1029,9 +1029,12 @@ struct Portal {
     destination: Option<i32>,
     expires: Option<u64>,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum DungeonReturn {
-    Realm(i32),
+    Realm {
+        origin: i32,
+        latest_realm: Arc<AtomicI32>,
+    },
     Random,
 }
 pub struct Directory {
@@ -1809,9 +1812,8 @@ impl Directory {
         };
         let mut world = self.make(template, &name, template == "vault", account)?;
         // Entrances expire before their dungeons; preserve RECONNECT's exact world identity: https://github.com/moistosaurus/realm-cli/blob/a13c855dc5e09ee301fd0a66fcd303cfb5dff74e/src/kabam/rotmg/messaging/impl/incoming/Reconnect.as
-        world.return_route = return_route;
-        if let Some(DungeonReturn::Realm(origin)) = return_route
-            && let Some(record) = self.endgame.realms.get_mut(&origin)
+        if let Some(DungeonReturn::Realm { origin, .. }) = &return_route
+            && let Some(record) = self.endgame.realms.get_mut(origin)
         {
             record.empty_since = None;
         }
@@ -1819,8 +1821,6 @@ impl Directory {
         self.next_world = id
             .checked_add(1)
             .context("world identity space exhausted")?;
-        self.worlds.insert(id, world);
-        self.idle.insert(id, self.tick);
         tracing::info!(
             world = id,
             template,
@@ -1828,27 +1828,39 @@ impl Directory {
             return_route = ?return_route,
             "world instance created"
         );
+        world.return_route = return_route;
+        self.worlds.insert(id, world);
+        self.idle.insert(id, self.tick);
         Ok(id)
     }
     fn dungeon_return_from(&self, origin: i32) -> Result<DungeonReturn> {
         let world = &self.worlds[&origin];
-        if self.endgame.realms.contains_key(&origin) {
-            Ok(DungeonReturn::Realm(origin))
+        if let Some(record) = self.endgame.realms.get(&origin) {
+            Ok(DungeonReturn::Realm {
+                origin,
+                latest_realm: record.latest_realm.clone(),
+            })
         } else if world
             .xml_world_template()
             .is_some_and(|t| t.clear_key.is_some())
         {
             world
                 .return_route
+                .clone()
                 .context("parent dungeon has no return route")
         } else {
             Ok(DungeonReturn::Random)
         }
     }
     fn dungeon_realm(&self, world: &World, account: i32) -> Result<i32> {
-        match world.return_route.context("dungeon has no return route")? {
+        match world
+            .return_route
+            .as_ref()
+            .context("dungeon has no return route")?
+        {
             DungeonReturn::Random => self.initial(-3, account),
-            DungeonReturn::Realm(id) => {
+            DungeonReturn::Realm { latest_realm, .. } => {
+                let id = latest_realm.load(Ordering::Relaxed);
                 ensure!(
                     self.endgame.realms.get(&id).is_some_and(|r| r.enabled)
                         && self.worlds.get(&id).is_some_and(|w| w.admission_open),

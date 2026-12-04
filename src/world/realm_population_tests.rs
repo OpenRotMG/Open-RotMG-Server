@@ -313,7 +313,11 @@ fn continuous_dependency_free_grace_resets_on_dungeon_return_and_reservations() 
     d.realm_population_step(t + IDLE_GRACE - Duration::from_secs(1));
     assert!(d.worlds.contains_key(&-3));
     let dungeon = d
-        .instance("pirate-cave", None, Some(DungeonReturn::Realm(-3)))
+        .instance(
+            "pirate-cave",
+            None,
+            Some(d.dungeon_return_from(-3).unwrap()),
+        )
         .unwrap();
     assert_eq!(d.realm_dependencies(-3), 1);
     d.realm_population_step(t + IDLE_GRACE);
@@ -607,6 +611,7 @@ fn eight_current_slots_keep_free_hard_admission_without_an_empty_spare() {
             crate::endgame::RealmCycle::new(world.hero_identities()).unwrap(),
             d.tick * 50,
             d.clock.now(),
+            Arc::new(id.into()),
         );
         record.portal_slot = id as usize;
         record.name = id as usize;

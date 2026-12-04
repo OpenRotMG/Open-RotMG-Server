@@ -321,8 +321,8 @@ impl World {
     pub(super) fn terminal_return_route(&self) -> serde_json::Value {
         match self.return_route {
             Some(DungeonReturn::Random) => serde_json::json!({"destination":"random-live-realm"}),
-            Some(DungeonReturn::Realm(id)) => {
-                serde_json::json!({"destination":"original-realm","world":id})
+            Some(DungeonReturn::Realm { origin, .. }) => {
+                serde_json::json!({"destination":"original-realm","world":origin})
             }
             None => serde_json::Value::Null,
         }

@@ -62,7 +62,7 @@ impl Snapshot {
                 .collect(),
             admissions_empty: world.admissions.is_empty(),
             realm_return: match world.return_route {
-                Some(super::DungeonReturn::Realm(id)) => Some(id),
+                Some(super::DungeonReturn::Realm { origin, .. }) => Some(origin),
                 _ => None,
             },
             entities: world.entities.len(),

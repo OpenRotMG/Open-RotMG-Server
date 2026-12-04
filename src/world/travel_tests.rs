@@ -23,7 +23,10 @@ fn arachna_realm_exit_preserves_parent_or_explicit_random_route() {
         let (account, character, destination) = d.destination(player, Some(exit)).unwrap();
         assert_eq!((account, character), (before.account, before.id));
         if origin == -2 {
-            assert!(matches!(route, DungeonReturn::Random));
+            assert!(matches!(
+                d.worlds[&dungeon].return_route,
+                Some(DungeonReturn::Random)
+            ));
             assert!(d.endgame.realms[&destination].enabled);
             assert!(d.worlds[&destination].admission_open);
             assert_eq!(d.worlds[&destination].name, "Realm");
@@ -45,7 +48,7 @@ fn travel_denials_bindings_expiry_and_once_only_admission() {
     let mut d = Directory::test_with_seed(std::path::Path::new("data"), content, 2, 791).unwrap();
     d.clock.set_paused(true);
     let dungeon = d
-        .instance("snake-pit", None, Some(DungeonReturn::Realm(-3)))
+        .instance("snake-pit", None, Some(d.dungeon_return_from(-3).unwrap()))
         .unwrap();
     let mut ch = Character::fresh(d.content.get(0x310).unwrap()).unwrap();
     ch.account = 1;

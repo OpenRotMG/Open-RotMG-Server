@@ -20,7 +20,7 @@ fn realm_clear_exits_stay_visible_and_usable_until_instance_retirement() {
         };
         d.prepared_seed = Some(seed ^ d.next_world as u64);
         let world = d
-            .instance(template, None, Some(DungeonReturn::Realm(-3)))
+            .instance(template, None, Some(d.dungeon_return_from(-3).unwrap()))
             .unwrap();
         let w = d.worlds.get_mut(&world).unwrap();
         let boss = w.entities.values().find(|e| e.kind == clear.boss).unwrap();
