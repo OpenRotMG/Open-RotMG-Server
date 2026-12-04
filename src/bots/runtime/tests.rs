@@ -74,7 +74,10 @@ async fn closed_dungeon_realm_exit_is_excluded_after_transfer_rejection() {
             d.instance(
                 "snake-pit",
                 None,
-                Some(crate::world::DungeonReturn::Realm(1)),
+                Some(crate::world::DungeonReturn::Realm {
+                    origin: 1,
+                    latest_realm: std::sync::Arc::new(1.into()),
+                }),
             )
         })
         .await
