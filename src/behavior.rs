@@ -497,8 +497,8 @@ impl Actor {
                 validate_schedule(b).with_context(|| self.context(&b.source))?;
                 // MakeMinions Clear() zeroes its cooldown, so even startWithMinions=false emits on the first update (behavior.cc:1064-1095).
                 let next = time(b, F::Offset)?.unwrap_or(0);
-                // Re-entering at the same wall must not replay a rejected Wander direction.
-                let seed = if b.kind == K::Wander && self.transitioning {
+                // Re-entered states must not replay identical random draws (e.g. a rejected Wander direction).
+                let seed = if self.transitioning {
                     self.seed ^ self.epoch.rotate_left(32)
                 } else {
                     self.seed
