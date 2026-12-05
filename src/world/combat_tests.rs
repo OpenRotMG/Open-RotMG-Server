@@ -698,6 +698,36 @@ fn daggers_keep_selected_piercing_cover_range_and_spirit_parity() {
 }
 
 #[test]
+fn near_entities_preserves_padded_row_and_stack_order() {
+    let (mut world, _) = fixture(0x18, false);
+    for (x, y) in [(8.5, 9.5), (0.5, 0.5), (8.4, 8.4), (8.5, 8.5), (31.5, 31.5)] {
+        world.spawn_entity(0x20e, Pos { x, y }, vec![]).unwrap();
+    }
+    for ((ax, ay), (bx, by)) in [
+        ((8.5_f32, 8.5_f32), (8.5_f32, 8.5_f32)),
+        ((32., 32.), (-1., -1.)),
+        ((32., 32.), (33., 33.)),
+        ((33., 33.), (33., 33.)),
+        ((-3., -2.), (-2., -2.)),
+    ] {
+        let mut expected = Vec::new();
+        for y in (ay.min(by) as i32 - 1).max(0)..=(ay.max(by) as i32 + 1).min(world.map.height - 1)
+        {
+            for x in
+                (ax.min(bx) as i32 - 1).max(0)..=(ax.max(bx) as i32 + 1).min(world.map.width - 1)
+            {
+                expected.extend_from_slice(world.cells.ids((y * world.map.width + x) as usize));
+            }
+        }
+        let observed: Vec<_> = world
+            .near_entities(Pos { x: ax, y: ay }, Pos { x: bx, y: by })
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(observed, expected);
+    }
+}
+
+#[test]
 fn visibility_timestamp_changes_only_when_a_shooter_reenters_view() {
     let (mut world, observer) = fixture(0x18, false);
     let shooter = world

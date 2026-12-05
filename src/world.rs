@@ -4506,23 +4506,25 @@ impl World {
         added.sort_by_key(|entity| (*entity != id, *entity));
         let dropped: Vec<i32> = previous.difference(&visible).copied().collect();
         let mut tiles = Vec::new();
-        for y in ((pos.y as i32 - 20).max(0))..=(pos.y as i32 + 20).min(self.map.height - 1) {
-            for x in ((pos.x as i32 - 20).max(0))..=(pos.x as i32 + 20).min(self.map.width - 1) {
-                let dx = x - pos.x as i32;
-                let dy = y - pos.y as i32;
-                if rescan
-                    && dx * dx + dy * dy <= 20 * 20
-                    && !self.players[&id].tiles.contains(&(x as i16, y as i16))
-                    && self.players[&id]
-                        .sight_tiles
-                        .as_ref()
-                        .is_none_or(|sight| sight.contains(&(x as i16, y as i16)))
-                {
-                    tiles.push((
-                        x as i16,
-                        y as i16,
-                        self.map.cells[(y * self.map.width + x) as usize].ground,
-                    ));
+        if rescan {
+            let player = &self.players[&id];
+            let (cx, cy) = center;
+            for y in (cy - 20).max(0)..=(cy + 20).min(self.map.height - 1) {
+                for x in (cx - 20).max(0)..=(cx + 20).min(self.map.width - 1) {
+                    let tile = (x as i16, y as i16);
+                    if (x - cx).pow(2) + (y - cy).pow(2) <= 20 * 20
+                        && !player.tiles.contains(&tile)
+                        && player
+                            .sight_tiles
+                            .as_ref()
+                            .is_none_or(|sight| sight.contains(&tile))
+                    {
+                        tiles.push((
+                            tile.0,
+                            tile.1,
+                            self.map.cells[(y * self.map.width + x) as usize].ground,
+                        ));
+                    }
                 }
             }
         }
@@ -4975,6 +4977,11 @@ impl World {
             .filter(move |e| e.pos.distance(pos) < radius)
     }
     fn actors_in_sections(&self, pos: Pos, radius: f32) -> impl Iterator<Item = &Entity> {
+        self.actor_sections_in(pos, radius)
+            .flat_map(|section| self.cells.actors_in_section(section))
+            .map(|id| &self.entities[&id])
+    }
+    fn actor_sections_in(&self, pos: Pos, radius: f32) -> impl Iterator<Item = usize> {
         let clamp = |v: f32, max: i32| (v as i32).clamp(0, max - 1) as usize;
         let (x0, x1) = (
             clamp(pos.x - radius - 1., self.map.width),
@@ -4984,9 +4991,7 @@ impl World {
             clamp(pos.y - radius - 1., self.map.height),
             clamp(pos.y + radius + 1., self.map.height),
         );
-        self.cells
-            .actors_in(x0, y0, x1, y1)
-            .map(|id| &self.entities[&id])
+        self.cells.sections_in(x0, y0, x1, y1)
     }
     fn entities_at(&self, pos: Pos) -> impl Iterator<Item = &Entity> {
         self.map.cell(pos.x, pos.y).into_iter().flat_map(move |_| {
@@ -4997,16 +5002,21 @@ impl World {
         })
     }
     fn near_entities(&self, a: Pos, b: Pos) -> impl Iterator<Item = &Entity> {
-        let x0 = (a.x.min(b.x) as i32 - 1).max(0);
-        let x1 = (a.x.max(b.x) as i32 + 1).min(self.map.width - 1);
-        let y0 = (a.y.min(b.y) as i32 - 1).max(0);
-        let y1 = (a.y.max(b.y) as i32 + 1).min(self.map.height - 1);
-        (y0..=y1)
-            .flat_map(move |y| {
-                (x0..=x1)
-                    .flat_map(move |x| self.cells.ids((y * self.map.width + x) as usize).iter())
+        let tiles = |a: f32, b: f32, limit: i32| {
+            let first = (a.min(b) as i32).saturating_sub(1).clamp(0, limit) as usize;
+            let end = (a.max(b) as i32).saturating_add(2).clamp(0, limit) as usize;
+            first..end
+        };
+        self.cells
+            .ids_in_rect(
+                tiles(a.x, b.x, self.map.width),
+                tiles(a.y, b.y, self.map.height),
+            )
+            .map(|id| {
+                self.entities
+                    .get(&id)
+                    .expect("occupied cell missing entity")
             })
-            .map(move |id| self.entities.get(id).expect("occupied cell missing entity"))
     }
 
     pub fn native_shoot_received(
@@ -7249,6 +7259,8 @@ mod shop_tests;
 
 #[cfg(test)]
 mod cheat_evidence_tests;
+#[cfg(test)]
+mod combat_surge_tests;
 #[cfg(test)]
 mod combat_tests;
 #[cfg(test)]

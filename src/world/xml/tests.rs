@@ -4,6 +4,26 @@ use crate::content::{Cell, game};
 #[path = "journal_tests.rs"]
 mod journal_tests;
 
+#[test]
+fn xml_near_runnable_deduplicates_overlaps_without_widening_the_radius() {
+    let (mut world, first) = crate::world::movement_tests::fixture(0x18, false);
+    let mut character = world.players[&first].character.clone();
+    character.id += 1;
+    character.account += 1;
+    let second = world.enter(character, None).unwrap();
+    world.players.get_mut(&second).unwrap().pos = Pos { x: 31.5, y: 8.5 };
+    let overlap = spawn(&mut world, 0x20e, 19.5, 8.5);
+    let inside = spawn(&mut world, 0x20e, 28.99, 8.5);
+    let edge = spawn(&mut world, 0x20e, 29., 8.5);
+    spawn(&mut world, 0x20e, 31., 31.);
+    assert_eq!(
+        world.xml_near_runnable(),
+        BTreeSet::from([overlap, inside, edge])
+    );
+    world.players.get_mut(&second).unwrap().paused = true;
+    assert_eq!(world.xml_near_runnable(), BTreeSet::from([overlap, inside]));
+}
+
 fn authored(name: &str, id: u16, body: &str) -> String {
     format!(
         r#"<Object type="{id}" id="{name}" disposition="active" provenance="authored" reason="native World regression" origin="independent fixture">{body}</Object>"#

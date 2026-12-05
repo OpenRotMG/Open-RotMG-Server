@@ -784,6 +784,34 @@ impl World {
             object.god && object.terrain == 1
         }
     }
+    fn xml_near_runnable(&self) -> BTreeSet<i32> {
+        const RADIUS: f32 = 20.5;
+        let mut sections: Vec<_> = self
+            .players
+            .values()
+            .filter(|p| eligible(p))
+            .flat_map(|p| {
+                self.actor_sections_in(p.pos, RADIUS)
+                    .map(move |section| (section, p.pos))
+            })
+            .collect();
+        sections.sort_unstable_by_key(|(section, _)| *section);
+        // Overlapping player circles must not repeat the same actor lookups and set insertions.
+        sections
+            .chunk_by(|a, b| a.0 == b.0)
+            .flat_map(|group| {
+                self.cells.actors_in_section(group[0].0).filter(move |id| {
+                    if !self.xml.runnable.contains(id) {
+                        return false;
+                    }
+                    let pos = self.entities[id].pos;
+                    group
+                        .iter()
+                        .any(|(_, player)| pos.distance(*player) < RADIUS)
+                })
+            })
+            .collect()
+    }
     pub(super) fn xml_step(&mut self) -> Result<()> {
         self.xml_check_catalog()?;
         let expired = self
@@ -806,13 +834,7 @@ impl World {
         self.last_npc_step = self.now;
         self.xml.auras.retain(|_, until| *until > self.now);
         self.xml_refresh_auras();
-        let mut near: BTreeSet<i32> = self
-            .players
-            .values()
-            .filter(|p| eligible(p))
-            .flat_map(|p| self.actors_near(p.pos, 20.5).map(|e| e.id))
-            .filter(|id| self.xml.runnable.contains(id))
-            .collect();
+        let mut near = self.xml_near_runnable();
         let mut roaming_gods = BTreeSet::new();
         if self.xml.domain == Some(WorldDomain::Realm) && self.population_count(1) > 0 {
             let reproduction = &self.realm_rules()?.reproduction;

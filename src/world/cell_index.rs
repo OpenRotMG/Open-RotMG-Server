@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 
 const EMPTY: i32 = i32::MIN;
 const SECTION: usize = 16;
@@ -35,11 +35,23 @@ impl CellIndex {
         (cell / self.width / SECTION) * self.sections_wide + (cell % self.width) / SECTION
     }
     pub fn ids(&self, cell: usize) -> &[i32] {
-        match self.heads[cell] {
+        self.occupants(&self.heads[cell])
+    }
+    fn occupants<'a>(&'a self, head: &'a i32) -> &'a [i32] {
+        match *head {
             EMPTY => &[],
-            head if head >= 0 => std::slice::from_ref(&self.heads[cell]),
-            head => &self.overflow[(-head - 1) as usize],
+            n if n >= 0 => std::slice::from_ref(head),
+            n => &self.overflow[(-n - 1) as usize],
         }
+    }
+    pub fn ids_in_rect(&self, x: Range<usize>, y: Range<usize>) -> impl Iterator<Item = i32> + '_ {
+        self.heads
+            .chunks_exact(self.width)
+            .skip(y.start)
+            .take(y.len())
+            .flat_map(move |row| row[x.clone()].iter())
+            .filter(|&&head| head != EMPTY)
+            .flat_map(|head| self.occupants(head).iter().copied())
     }
     pub fn obstructions(&self, cell: usize) -> impl Iterator<Item = i32> + '_ {
         self.obstructions
@@ -141,16 +153,15 @@ impl CellIndex {
     pub fn actors_in_section(&self, section: usize) -> impl Iterator<Item = i32> + '_ {
         self.actors[section].iter().copied()
     }
-    pub fn actors_in(
+    pub fn sections_in(
         &self,
         x0: usize,
         y0: usize,
         x1: usize,
         y1: usize,
-    ) -> impl Iterator<Item = i32> + '_ {
+    ) -> impl Iterator<Item = usize> + '_ {
         (y0 / SECTION..=y1 / SECTION).flat_map(move |sy| {
-            (x0 / SECTION..=x1 / SECTION)
-                .flat_map(move |sx| self.actors[sy * self.sections_wide + sx].iter().copied())
+            (x0 / SECTION..=x1 / SECTION).map(move |sx| sy * self.sections_wide + sx)
         })
     }
 }
