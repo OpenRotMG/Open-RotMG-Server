@@ -30,6 +30,7 @@ pub(super) struct RealmRecord {
     pub empty_since: Option<Instant>,
     pub initial_entries: Arc<std::sync::atomic::AtomicUsize>,
     pub enabled: bool,
+    liches: Option<usize>,
     pub(super) replacement: Option<i32>,
     // Dungeons track the latest Realm without keeping retired predecessors alive.
     pub(super) latest_realm: Arc<AtomicI32>,
@@ -55,6 +56,7 @@ impl RealmRecord {
             empty_since: None,
             initial_entries: Arc::default(),
             enabled: true,
+            liches: None,
             replacement: None,
             latest_realm,
             castle: None,
@@ -144,6 +146,17 @@ fn seal_realm(world: &mut World, grants: &mut BTreeMap<Vec<u8>, Grant>, origin: 
     world.admissions.clear();
 }
 impl Directory {
+    pub(crate) fn realm_liches(&self) -> Vec<serde_json::Value> {
+        self.endgame
+            .realms
+            .iter()
+            .filter_map(|(world, record)| {
+                let liches = record.liches?;
+                let name = realm_portal::NAMES[record.name];
+                Some(serde_json::json!({"world": world, "name": name, "liches": liches}))
+            })
+            .collect()
+    }
     /// Starts the ordinary closure countdown for the Realm a player is standing in.
     pub(crate) fn force_realm_closure(&mut self, player: i32) -> Result<String> {
         let origin = self.location(player)?;
@@ -155,6 +168,7 @@ impl Directory {
             .filter(|record| record.enabled)
             .context("You must be inside a Realm to close it.")?;
         ensure!(record.cycle.admits(), "This Realm is already closing.");
+        record.liches = None;
         record.cycle.remaining.clear();
         record.cycle.stage = RealmStage::Closing {
             deadline: now + crate::endgame::CLOSE_DELAY_MS,
@@ -527,18 +541,20 @@ impl Directory {
                 continue;
             };
             let cycle = &mut record.cycle;
+            let mut roster_changed = false;
             if cycle.admits()
                 && let Some(source) = world.event_waiting
             {
-                admit_realm_event(world, *origin, cycle, source);
+                roster_changed = admit_realm_event(world, *origin, cycle, source);
             }
             for id in deaths {
                 if cycle.admits() && cycle.remaining.contains(&id) && world.event_waiting.is_none()
                 {
-                    admit_realm_event(world, *origin, cycle, id);
+                    roster_changed |= admit_realm_event(world, *origin, cycle, id);
                 }
                 let killer = world.critical_killers.remove(&id);
                 if cycle.resolve(id, now) {
+                    roster_changed = true;
                     if let Some((kind, player)) = killer {
                         world.realm_killed_notice(kind, &player);
                     }
@@ -554,20 +570,47 @@ impl Directory {
                     }
                 }
             }
-            if record.enabled && cycle.admits() && now >= record.next_taunt {
+            let taunt = record.enabled && cycle.admits() && now >= record.next_taunt;
+            if taunt {
                 record.next_taunt = now + REMAINING_TAUNT_MS;
                 world.resolve_absent_realm_quests(*origin, cycle, now);
                 if !cycle.admits() {
                     seal_realm(world, &mut self.grants, *origin);
                 }
-                match world.remaining_taunt(&cycle.remaining) {
-                    Ok(Some((kind, count, text))) => {
-                        world.oryx_notice(&text);
-                        tracing::info!(world = origin, time_ms = now, kind, count, %text, "Oryx remaining encounters announced");
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::error!(world = origin, error = %format_args!("{error:#}"), "Oryx remaining taunt refused")
+            }
+            if roster_changed || taunt {
+                let families = world.remaining_quest_families(&cycle.remaining);
+                let liches = families
+                    .get(realm_voice::LICH_FAMILY)
+                    .filter(|(_, tags)| {
+                        record.enabled
+                            && world.admission_open
+                            && cycle.admits()
+                            && families.len() == 1
+                            && tags.len() == cycle.remaining.len()
+                    })
+                    .map(|(_, tags)| tags.len());
+                if let Some(count) = liches
+                    && record.liches.is_none()
+                {
+                    tracing::info!(
+                        origin,
+                        name = realm_portal::NAMES[record.name],
+                        count,
+                        "Realm is on Liches"
+                    );
+                }
+                record.liches = liches;
+                if taunt {
+                    match world.remaining_taunt(families) {
+                        Ok(Some((kind, count, text))) => {
+                            world.oryx_notice(&text);
+                            tracing::info!(world = origin, time_ms = now, kind, count, %text, "Oryx remaining encounters announced");
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::error!(world = origin, error = %format_args!("{error:#}"), "Oryx remaining taunt refused")
+                        }
                     }
                 }
             }
@@ -961,7 +1004,7 @@ impl Directory {
         }))
     }
 }
-fn admit_realm_event(world: &mut World, origin: i32, cycle: &mut RealmCycle, source: i32) {
+fn admit_realm_event(world: &mut World, origin: i32, cycle: &mut RealmCycle, source: i32) -> bool {
     use realm_events::EventAdmission;
     // Only an admitted event is a quest; a blocked site must not keep its defeated source on the roster.
     match world.earn_realm_event(source) {
@@ -970,10 +1013,12 @@ fn admit_realm_event(world: &mut World, origin: i32, cycle: &mut RealmCycle, sou
                 cycle.remaining.insert(event),
                 "summoned event already counted"
             );
+            true
         }
-        Ok(EventAdmission::Miss | EventAdmission::Waiting) => {}
+        Ok(EventAdmission::Miss | EventAdmission::Waiting) => false,
         Err(error) => {
             tracing::error!(origin, source, %error, "Realm event admission refused");
+            false
         }
     }
 }
@@ -1751,6 +1796,49 @@ fn blocked_pending_event_does_not_keep_the_realm_open() -> Result<()> {
             deadline: crate::endgame::CLOSE_DELAY_MS
         }
     );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn realm_liches_follow_endgame_roster_until_closure() -> Result<()> {
+    let content = Arc::new(crate::world::test_content());
+    let mut d = Directory::fixture(content, 16, 12351, Some(12351), 1)?;
+    let origin = -3;
+    let world = d.worlds.get_mut(&origin).unwrap();
+    let pos = Pos { x: 50.5, y: 50.5 };
+    let first = world.spawn_site_actor(0x91b, pos, SiteRole::Closure, false)?;
+    let second = world.spawn_site_actor(0x91b, pos, SiteRole::Closure, false)?;
+    let other = world
+        .actors()
+        .find(|e| e.kind == 0x67d)
+        .context("fixture Cyclops God missing")?
+        .id;
+    world.event_reserves.clear();
+    let record = d.endgame.realms.get_mut(&origin).unwrap();
+    record.cycle = RealmCycle::new(BTreeSet::from([first, second, other]))?;
+    d.tick = REMAINING_TAUNT_MS / 50;
+    d.endgame_step(&[origin]);
+    assert!(d.realm_liches().is_empty());
+
+    for (hero, count) in [(other, 2), (first, 1), (second, 0)] {
+        let world = d.worlds.get_mut(&origin).unwrap();
+        world.remove_entity(hero);
+        world.critical_deaths.push(hero);
+        d.endgame_step(&[origin]);
+        if count == 0 {
+            assert!(!d.worlds[&origin].admission_open);
+            assert!(d.endgame.realms[&origin].cycle.remaining.is_empty());
+            assert!(d.realm_liches().is_empty());
+        } else {
+            assert_eq!(
+                d.realm_liches(),
+                [serde_json::json!({
+                    "world": origin, "name": "Djinn", "liches": count
+                })]
+            );
+        }
+    }
     Ok(())
 }
 

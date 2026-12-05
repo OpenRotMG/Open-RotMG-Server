@@ -592,6 +592,22 @@ async fn swf(State(a): State<App>) -> Response {
     )
         .into_response()
 }
+async fn discord_realm_liches(
+    State(a): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = hiscores::private_denial(&a, peer, &headers) {
+        return response;
+    }
+    hiscores::json_result(
+        a.world
+            .directory(|d| Ok(d.realm_liches()))
+            .await
+            .map(|realms| serde_json::json!({"epoch": crate::audit::run_id(), "realms": realms})),
+    )
+}
+
 async fn critical_incident(
     State(a): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -3769,6 +3785,7 @@ fn routes(a: &App, client: PathBuf) -> Router {
             post(discord_give_realm_close),
         )
         .route("/internal/discord/close-realm", post(discord_close_realm))
+        .route("/internal/discord/realm-liches", post(discord_realm_liches))
         .route("/internal/discord/kick", post(discord_kick))
         .route(
             "/internal/moderation/cheat-kick",

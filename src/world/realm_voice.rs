@@ -3,13 +3,16 @@ use super::*;
 use crate::content::game::{TerminalAnnouncements, TextPart};
 use rand::seq::SliceRandom;
 
+pub(super) const LICH_FAMILY: &str = "Lich";
+pub(super) type QuestFamilies = BTreeMap<&'static str, (u16, BTreeSet<i32>)>;
+
 /// Realm quest lineages share their root's StringList name (strings.xml one/many).
 pub(super) fn family_name(kind: u16) -> Option<&'static str> {
     Some(match kind {
         0x668 => "Red Demon",
         0x67d => "Cyclops God",
         0x91f | 0x920 => "Ent Ancient",
-        0x91b | 0x91c => "Lich",
+        0x91b | 0x91c => LICH_FAMILY,
         0x928 | 0x92d => "Ghost King",
         0x675 | 0x6c1 | 0x6c2 => "Phoenix Lord",
         0x678 => "Oasis Giant",
@@ -55,12 +58,8 @@ impl World {
             self.oryx_notice(&format!("A {name} still guards me!"));
         }
     }
-    /// A family is taunted only through its recovered one/many category; Ghost Ship has no `many` lines.
-    pub(super) fn remaining_taunt(
-        &self,
-        remaining: &BTreeSet<i32>,
-    ) -> Result<Option<(u16, usize, String)>> {
-        let mut families: BTreeMap<&str, (u16, BTreeSet<i32>)> = BTreeMap::new();
+    pub(super) fn remaining_quest_families(&self, remaining: &BTreeSet<i32>) -> QuestFamilies {
+        let mut families = QuestFamilies::new();
         for e in self.actors().filter(|e| e.hp > 0) {
             let tag = e.quest.unwrap_or(e.id);
             if let Some(name) = family_name(e.kind)
@@ -73,6 +72,13 @@ impl World {
                     .insert(tag);
             }
         }
+        families
+    }
+    /// A family is taunted only through its recovered one/many category; Ghost Ship has no `many` lines.
+    pub(super) fn remaining_taunt(
+        &self,
+        families: QuestFamilies,
+    ) -> Result<Option<(u16, usize, String)>> {
         let game = self.xml_game();
         let mut choices = Vec::new();
         for (name, (kind, tags)) in families {

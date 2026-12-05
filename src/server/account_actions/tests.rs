@@ -82,3 +82,49 @@ fn fixture_with_control(native: bool) -> (PathBuf, App) {
     };
     (dir, app)
 }
+
+#[tokio::test]
+async fn discord_realm_liches_route_requires_private_link_auth() {
+    let (dir, app) = fixture();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/internal/discord/realm-liches",
+        listener.local_addr().unwrap()
+    );
+    let router = super::super::routes(&app, dir.join("client"));
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let token = app.discord_link_token.as_ref().unwrap();
+    for request in [
+        client.post(&url),
+        client.post(&url).bearer_auth("wrong-token"),
+        client
+            .post(&url)
+            .bearer_auth(token)
+            .header("forwarded", "for=127.0.0.1"),
+    ] {
+        let denied = request.send().await.unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            denied.json::<serde_json::Value>().await.unwrap(),
+            serde_json::json!({"error": "account API authorization denied"})
+        );
+    }
+    let response = client.post(&url).bearer_auth(token).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap(),
+        serde_json::json!({"epoch": crate::audit::run_id(), "realms": []})
+    );
+    server.abort();
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
