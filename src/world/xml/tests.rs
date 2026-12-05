@@ -114,6 +114,51 @@ fn mad_lab_enforcer_lightning_spiral_cadence() -> Result<()> {
 }
 
 #[test]
+fn mad_lab_enforcer_wander_resamples_on_state_reentry() -> Result<()> {
+    let content = Arc::new(crate::world::test_content());
+    let map = crate::dungeon::generate_selected(&content, "mad-lab", 12351)?;
+    let mut w = World::in_domain(content, Arc::new(map), WorldDomain::NonRealm)?;
+    w.set_test_template("mad-lab");
+    for id in w.actor_ids.iter().copied().collect::<Vec<_>>() {
+        w.remove_entity(id);
+    }
+    let home = Pos {
+        x: 86.01849,
+        y: 129.77979,
+    };
+    let corridor = Pos {
+        x: 84.433136,
+        y: 126.107376,
+    };
+    let player = crate::world::movement_tests::test_player(&mut w);
+    let p = w.players.get_mut(&player).unwrap();
+    p.pos = corridor;
+    p.newbie_until = 0;
+    let bot = spawn(&mut w, 0x982, home.x, home.y);
+    // This actor seed picks a blocked Wander direction at the doorway corner.
+    w.prepared_seed = Some(5211 ^ bot as u64);
+    assert!(w.walkable(corridor) && w.room_sight_allows(home, corridor));
+    w.step();
+    assert_eq!(w.entities[&bot].bullet, 3);
+    w.step();
+    assert_eq!(w.entities[&bot].bullet, 7);
+    let retreat = w.entities[&bot].pos;
+    assert!(retreat.distance(corridor) > 4.);
+    let mut departed = false;
+    for _ in 0..30 {
+        w.step();
+        let pos = w.entities[&bot].pos;
+        assert!(w.xml_birth_placeable(0x982, pos, &[bot])?);
+        departed |= pos.distance(home).min(pos.distance(retreat)) > 0.01;
+    }
+    assert!(
+        departed,
+        "Wander repeated the same blocked draw on every Ini entry"
+    );
+    Ok(())
+}
+
+#[test]
 fn shoot_retries_close_miss_but_cools_down_after_far_miss() -> Result<()> {
     use crate::condition::{INVISIBLE, PARALYZED};
     let content = Arc::new(crate::world::test_content());
