@@ -517,3 +517,29 @@ async fn veteran_slots_admit_only_level_20s_beyond_the_rank_mix() {
     }
     app.shutdown.send_replace(true);
 }
+
+#[tokio::test]
+async fn missing_level_20s_do_not_starve_the_rank_bands() {
+    let (_dir, mut app) = crate::server::test_app();
+    (app.bot_population, app.bot_veterans) = (3, 2);
+    let mut resting = BTreeMap::new();
+    let later = app.world.clock.now() + Duration::from_secs(3600);
+    for profile in persona::PERSONAS.iter() {
+        if runtime::persona_character(&app, *profile)
+            .await
+            .unwrap()
+            .level
+            == 20
+        {
+            resting.insert(profile.identity, later);
+        }
+    }
+    let (done, _departed) = mpsc::channel(3);
+    let (mut online, mut veterans) = (BTreeMap::new(), BTreeSet::new());
+    fill(&app, &done, &mut online, &mut veterans, &resting)
+        .await
+        .unwrap();
+    assert!(veterans.is_empty());
+    assert_eq!(online.len(), targets(1).iter().sum::<usize>());
+    app.shutdown.send_replace(true);
+}

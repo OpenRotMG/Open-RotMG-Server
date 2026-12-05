@@ -92,15 +92,17 @@ async fn fill(
         };
         candidates.push((profile, rank_band(profile.identity, stars, classes)));
     }
+    let mut below_twenty = BTreeSet::new();
+    let mut veterans_exhausted = false;
     while online.len() < app.bot_population {
         // Owner, Nov 2026: extra slots beyond the rank mix go to level 20s, so the Realm has enough of them.
-        let veteran = veterans.len() < app.bot_veterans;
+        let veteran = !veterans_exhausted && veterans.len() < app.bot_veterans;
         let Some(index) = candidates
             .iter()
             .enumerate()
             .filter(|(_, (p, band))| {
                 if veteran {
-                    !p.is_guest()
+                    !p.is_guest() && !below_twenty.contains(p.identity)
                 } else {
                     counts[*band] < targets[*band]
                 }
@@ -114,9 +116,19 @@ async fn fill(
             })
             .map(|(index, _)| index)
         else {
+            if veteran {
+                // Too few free level 20s must not starve the rank bands (Dec 5 2026: 8/50 online).
+                tracing::warn!(
+                    veterans = veterans.len(),
+                    target = app.bot_veterans,
+                    "no free level 20 persona for a veteran slot; filling rank bands"
+                );
+                veterans_exhausted = true;
+                continue;
+            }
             break;
         };
-        let (profile, _) = candidates.swap_remove(index);
+        let (profile, candidate_band) = candidates.swap_remove(index);
         let character = match runtime::persona_character(app, profile).await {
             Ok(character) => character,
             Err(error)
@@ -148,6 +160,8 @@ async fn fill(
                 level = character.level,
                 "persona is not level 20; remaining offline from a veteran slot"
             );
+            below_twenty.insert(profile.identity);
+            candidates.push((profile, candidate_band));
             continue;
         }
         if !veteran && counts[band] >= targets[band] {
