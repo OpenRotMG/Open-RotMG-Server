@@ -3373,13 +3373,39 @@ async fn prune_journal_history(
     .context("journal retention Store timeout; history retained")??;
     Ok(pruned.max(compacted) >= crate::store::world_events::JOURNAL_PRUNE_BATCH)
 }
-/// Returns whether terminal journal events were drained, so the caller can poll again without the full idle delay.
+enum PendingPlayerWork {
+    ItemUses,
+    Progress(Box<crate::store::Character>),
+}
+
+async fn persist_queued_item_use(a: &App, id: i32) -> Result<()> {
+    if let Some(plan) = a
+        .world
+        .for_player(id)
+        .call(move |w| w.next_queued_item_use(id))
+        .await?
+    {
+        persist(a, plan).await?;
+    }
+    Ok(())
+}
+
+/// Returns whether queued uses or terminal events were serviced, so the caller can poll again promptly.
 pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
+    let mut serviced_items = false;
     // Commit progress across worlds before death settlement so causal recipients stay durable.
     for world in a.world.worlds() {
         let app = a.clone();
-        let Some(progress) = world
+        let Some(work) = world
             .registered_world(move |world| {
+                let mut work = Vec::new();
+                for (id, account) in world.ready_item_users() {
+                    if let Some(guard) =
+                        lifecycle::reserve_player(&app, account, id, "queued_item")?
+                    {
+                        work.push((guard, id, PendingPlayerWork::ItemUses));
+                    }
+                }
                 let mut owned = BTreeMap::new();
                 let mut failure = None;
                 let plans = world.pending_progress_where(|id, account| {
@@ -3398,29 +3424,33 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
                 if let Some(error) = failure {
                     return Err(error);
                 }
-                Ok(plans
-                    .into_iter()
-                    .map(|(id, snapshot)| {
-                        (
-                            owned.remove(&id).expect("reserved progress owner"),
-                            id,
-                            snapshot,
-                        )
-                    })
-                    .collect::<Vec<_>>())
+                work.extend(plans.into_iter().map(|(id, snapshot)| {
+                    (
+                        owned.remove(&id).expect("reserved progress owner"),
+                        id,
+                        PendingPlayerWork::Progress(Box::new(snapshot)),
+                    )
+                }));
+                Ok(work)
             })
             .await?
         else {
             continue;
         };
+        serviced_items |= work
+            .iter()
+            .any(|(_, _, work)| matches!(work, PendingPlayerWork::ItemUses));
         // Every plan already holds its account; serial completion makes native input wait for unrelated saves.
-        futures_util::future::join_all(progress.into_iter().map(|(guard, id, snapshot)| async move {
+        futures_util::future::join_all(work.into_iter().map(|(guard, id, work)| async move {
             if let Err(error) = lifecycle::complete(guard, move |a| async move {
-                persist_progress_inner(&a, id, snapshot).await
+                match work {
+                    PendingPlayerWork::ItemUses => persist_queued_item_use(&a, id).await,
+                    PendingPlayerWork::Progress(snapshot) => persist_progress_inner(&a, id, *snapshot).await,
+                }
             })
             .await
             {
-                tracing::error!(player=id,error=%format_args!("{error:#}"),"progress completion failed");
+                tracing::error!(player=id,error=%format_args!("{error:#}"),"pending player work completion failed");
             }
         }))
         .await;
@@ -3661,7 +3691,7 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
             }
         }
     }
-    Ok(drained)
+    Ok(drained || serviced_items)
 }
 fn client_assets(client: &std::path::Path) -> Router<App> {
     let mut router = Router::new();

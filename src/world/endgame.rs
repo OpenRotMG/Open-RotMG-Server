@@ -989,7 +989,7 @@ impl Directory {
         world.cancel_trade(player, "Trade cancelled by Realm closure.");
         let p = world.players.get_mut(&player).unwrap();
         // Freeze in the same actor job as grant issuance, before an enemy can kill the departing avatar.
-        p.departing = true;
+        p.mark_departing(player);
         p.tx = None;
         p.bot_goal = None;
         p.bot_aim = None;

@@ -270,7 +270,7 @@ impl World {
                 if let Some(output) = &p.tx {
                     lose(&output.lost, "shoot_ack_timeout");
                 }
-                p.departing = true;
+                p.mark_departing(*id);
                 let (sent, bullets) = p.shoot_acks.front().expect("expired acknowledgement");
                 tracing::error!(
                     player = id,
@@ -325,10 +325,7 @@ impl World {
             );
         }
         if p.character.hp == 0 {
-            p.death_pending = true;
-            p.killer = self.content.objects[&b.source_kind].name.clone();
-            p.bot_goal = None;
-            p.bot_aim = None;
+            p.mark_dying(id, self.content.objects[&b.source_kind].name.clone());
         }
         if echo {
             let mut out = Writer::new();

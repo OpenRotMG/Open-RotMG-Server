@@ -298,10 +298,7 @@ impl World {
                 "conditions":flags,"defense":defense,"hp_before":hp_before,"hp_after":p.character.hp}));
         }
         if p.character.hp == 0 {
-            p.death_pending = true;
-            p.killer = self.content.objects[&kind].name.clone();
-            p.bot_goal = None;
-            p.bot_aim = None;
+            p.mark_dying(id, self.content.objects[&kind].name.clone());
         }
         Ok(())
     }

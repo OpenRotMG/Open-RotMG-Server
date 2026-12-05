@@ -71,10 +71,7 @@ impl World {
             p.character.hp = (p.character.hp - damage).max(0);
             p.record_bot_damage(self.now, hp_before);
             if p.character.hp == 0 {
-                p.death_pending = true;
-                p.killer = self.content.objects[&kind].name.clone();
-                p.bot_goal = None;
-                p.bot_aim = None;
+                p.mark_dying(id, self.content.objects[&kind].name.clone());
             }
             p.audit_fact(id, &self.name, self.now, "area_damage", || serde_json::json!({"source_kind":kind,
                 "position":[position.x,position.y],"radius":radius,"raw_damage":amount,"damage":damage,

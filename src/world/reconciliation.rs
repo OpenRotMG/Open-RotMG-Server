@@ -536,7 +536,7 @@ impl World {
                 if let Some(output) = &p.tx {
                     lose(&output.lost, "goto_ack_timeout");
                 }
-                p.departing = true;
+                p.mark_departing(*id);
                 tracing::error!(
                     player = id,
                     "GOTO acknowledgement timed out; connection closed"

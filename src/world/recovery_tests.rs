@@ -383,6 +383,195 @@ fn dungeon_drinks_commit_once_and_gate_each_resource_independently() {
 }
 
 #[test]
+fn native_item_uses_queue_inventory_and_reserved_bag_potions_in_arrival_order() {
+    let (mut w, id) = fixture();
+    let pos = w.players[&id].pos;
+    let revision = w.players[&id].character.revision;
+    let bag = w.loot_bag(pos, Some(1), vec![0xa22, 0xa22]).unwrap();
+    let ground = Slot {
+        object: bag,
+        slot: 0,
+        kind: 0xa22,
+    };
+    let inventory = Slot {
+        object: id,
+        slot: 4,
+        kind: 0xa23,
+    };
+    w.players.get_mut(&id).unwrap().character.items[4] = inventory.kind;
+
+    let first = w.native_use_item(id, 1, ground, pos).unwrap().unwrap();
+    assert!(w.entities[&bag].reserved);
+    assert!(w.native_use_item(id, 2, inventory, pos).unwrap().is_none());
+    assert!(
+        w.native_use_item(id, 3, Slot { slot: 1, ..ground }, pos)
+            .unwrap()
+            .is_none()
+    );
+    assert!(w.next_queued_item_use(id).unwrap().is_none());
+    assert_eq!(
+        (w.players[&id].character.hp, w.players[&id].character.mp),
+        (100, 100)
+    );
+
+    w.finish_inventory(first, Ok(revision + 1)).unwrap();
+    assert_eq!(w.ready_item_users().collect::<Vec<_>>(), [(id, 1)]);
+    let second = w.next_queued_item_use(id).unwrap().unwrap();
+    assert_eq!(second.potion.unwrap().slot, inventory.slot);
+    assert_eq!(second.revision, revision + 1);
+    assert!(w.next_queued_item_use(id).unwrap().is_none());
+    assert_eq!(w.entities[&bag].items[..2], [-1, 0xa22]);
+    w.finish_inventory(second, Ok(revision + 2)).unwrap();
+    assert_eq!(
+        (w.players[&id].character.hp, w.players[&id].character.mp),
+        (200, 200)
+    );
+
+    let third = w.next_queued_item_use(id).unwrap().unwrap();
+    assert_eq!(third.loot_slot, Some((bag, 1)));
+    assert_eq!(third.revision, revision + 2);
+    w.finish_inventory(third, Ok(revision + 3)).unwrap();
+    let p = &w.players[&id];
+    assert_eq!(
+        (p.character.hp, p.character.mp, p.character.revision),
+        (300, 200, revision + 3)
+    );
+    assert_eq!(p.character.items[4], -1);
+    assert_eq!(w.entities[&bag].items[..2], [-1, -1]);
+    assert!(w.next_queued_item_use(id).unwrap().is_none());
+}
+
+#[test]
+fn native_item_use_queue_drops_on_death_departure_or_quarantine() {
+    for state in ["death", "departure", "quarantine"] {
+        let (mut w, id) = fixture();
+        let pos = w.players[&id].pos;
+        let first = Slot {
+            object: id,
+            slot: 4,
+            kind: 0xa22,
+        };
+        let second = Slot {
+            object: id,
+            slot: 5,
+            kind: 0xa23,
+        };
+        w.players.get_mut(&id).unwrap().character.items[4..6]
+            .copy_from_slice(&[first.kind, second.kind]);
+        let plan = w.native_use_item(id, 1, first, pos).unwrap().unwrap();
+        assert!(w.native_use_item(id, 2, second, pos).unwrap().is_none());
+        let revision = plan.revision;
+        match state {
+            "death" => {
+                w.area_damage(0x936, pos, 1., 1000).unwrap();
+                assert!(w.players[&id].death_pending);
+                w.finish_inventory(plan, Ok(revision + 1)).unwrap();
+            }
+            "departure" => {
+                assert!(w.begin_departure(id).unwrap().is_none());
+                w.finish_inventory(plan, Ok(revision + 1)).unwrap();
+            }
+            _ => assert!(
+                w.finish_inventory(plan, Err(anyhow::anyhow!("injected commit failure")))
+                    .is_err()
+            ),
+        }
+        assert!(w.ready_item_users().next().is_none());
+        assert!(w.next_queued_item_use(id).unwrap().is_none());
+        assert!(w.players[&id].queued_item_uses.is_empty());
+        assert_eq!(w.players[&id].character.items[5], second.kind, "{state}");
+        assert_eq!(w.players[&id].character.mp, 100, "{state}");
+        assert!(w.native_use_item(id, 3, second, pos).is_err(), "{state}");
+    }
+}
+
+#[test]
+fn native_item_use_queue_revalidates_bag_ownership_and_continues_after_rejection() {
+    let (mut w, id) = fixture();
+    let pos = w.players[&id].pos;
+    let bag = w.loot_bag(pos, Some(1), vec![0xa23]).unwrap();
+    let (packets, mut inbox) = mpsc::channel(64);
+    let (lost, _) = watch::channel(None);
+    let p = w.players.get_mut(&id).unwrap();
+    p.tx = Some(Output { packets, lost });
+    p.character.items[4..6].copy_from_slice(&[0xa22, 0xa22]);
+    let use_item = |w: &mut World, object, slot, kind| {
+        w.native_use_item(id, 1, Slot { object, slot, kind }, pos)
+            .unwrap()
+    };
+    let plan = use_item(&mut w, id, 4, 0xa22).unwrap();
+    assert!(use_item(&mut w, bag, 0, 0xa23).is_none());
+    assert!(use_item(&mut w, id, 5, 0xa22).is_none());
+    w.entities.get_mut(&bag).unwrap().bag_owners = vec![2];
+    let revision = plan.revision;
+    w.finish_inventory(plan, Ok(revision + 1)).unwrap();
+    while inbox.try_recv().is_ok() {}
+
+    let next = w.next_queued_item_use(id).unwrap().unwrap();
+    let chat = inbox.try_recv().unwrap();
+    assert_eq!(chat.id, wire::TEXT);
+    assert!(String::from_utf8_lossy(&chat.body).contains("item container inaccessible"));
+    let acknowledgement = inbox.try_recv().unwrap();
+    assert_eq!(
+        (acknowledgement.id, acknowledgement.body.as_slice()),
+        (4, &1i32.to_be_bytes()[..])
+    );
+    assert_eq!(next.potion.unwrap().slot, 5);
+    w.finish_inventory(next, Ok(revision + 2)).unwrap();
+    assert_eq!(w.players[&id].character.mp, 100);
+    assert_eq!(w.entities[&bag].items[0], 0xa23);
+    assert!(!w.entities[&bag].reserved);
+    assert!(w.next_queued_item_use(id).unwrap().is_none());
+}
+
+#[test]
+fn native_item_use_queue_is_bounded_without_delaying_equipped_abilities() {
+    let (mut w, id) = fixture();
+    let pos = w.players[&id].pos;
+    let ability = Slot {
+        object: id,
+        slot: 1,
+        kind: 0xa2e,
+    };
+    let potion = Slot {
+        object: id,
+        slot: 4,
+        kind: 0xa23,
+    };
+    let p = w.players.get_mut(&id).unwrap();
+    p.character.items[1] = ability.kind;
+    p.character.items[4] = potion.kind;
+    p.character.lifetime.tiles += 1;
+    let (_, snapshot) = w.pending_progress_where(|_, _| true).pop().unwrap();
+    for _ in 0..MAX_QUEUED_ITEM_USES {
+        assert!(w.native_use_item(id, 1, potion, pos).unwrap().is_none());
+    }
+    let error = w.native_use_item(id, 1, potion, pos).err().unwrap();
+    assert!(rule_rejection(&error));
+    assert!(error.to_string().contains("Too many item uses"));
+    let target = Pos {
+        x: pos.x + 1.,
+        ..pos
+    };
+    assert!(w.native_use_item(id, 2, ability, target).unwrap().is_none());
+    let remaining_mp = 100 - w.content.objects[&(ability.kind as u16)].mana_cost;
+    assert!(remaining_mp < 100);
+    assert_eq!(w.players[&id].character.mp, remaining_mp);
+    assert_eq!(w.players[&id].character.items[1], ability.kind);
+    assert_eq!(w.players[&id].queued_item_uses.len(), MAX_QUEUED_ITEM_USES);
+
+    w.finish_progress(id, snapshot).unwrap();
+    let plan = w.next_queued_item_use(id).unwrap().unwrap();
+    let revision = plan.revision + 1;
+    w.finish_inventory(plan, Ok(revision)).unwrap();
+    assert_eq!(w.players[&id].character.mp, remaining_mp + 100);
+    assert!(
+        w.next_queued_item_use(id).unwrap().is_none(),
+        "same slot cannot be consumed twice"
+    );
+}
+
+#[test]
 fn dungeon_drink_refusals_and_failed_commit_publish_no_effects() {
     for state in 0..5 {
         let (mut w, id) = fixture();

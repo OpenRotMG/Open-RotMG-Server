@@ -1,4 +1,4 @@
-use crate::server::lifecycle::{CloseReason, controller, protocol};
+use crate::server::lifecycle::{CloseReason, controller, protocol, rule_rejection};
 use crate::{
     content::{
         Content, Map, PARALYZED, Projectile, SLOWED, SPEEDY, STUNNED,
@@ -294,6 +294,8 @@ struct QueuedExperience {
     assists: [Vec<LevelAssist>; 2],
 }
 
+const MAX_QUEUED_ITEM_USES: usize = 8;
+
 pub struct Player {
     spectators: Option<tokio::sync::broadcast::Sender<Packet>>,
     dungeon_entries: VecDeque<view::ObservedDungeonEntry>,
@@ -344,6 +346,7 @@ pub struct Player {
     hp_fraction: f32,
     mp_fraction: f32,
     pub pending: bool,
+    queued_item_uses: VecDeque<(Slot, Pos)>,
     pub experience_queued: i32,
     experience_queue: Option<QueuedExperience>,
     progress_snapshot: Option<Character>,
@@ -524,6 +527,24 @@ impl Player {
             at,
         };
     }
+    fn discard_queued_item_uses(&mut self, id: i32, reason: &'static str) {
+        let count = self.queued_item_uses.len();
+        if count != 0 {
+            self.queued_item_uses.clear();
+            tracing::info!(player = id, count, reason, "discarded queued item uses");
+        }
+    }
+    fn mark_dying(&mut self, id: i32, killer: String) {
+        self.death_pending = true;
+        self.killer = killer;
+        self.bot_goal = None;
+        self.bot_aim = None;
+        self.discard_queued_item_uses(id, "death");
+    }
+    fn mark_departing(&mut self, id: i32) {
+        self.departing = true;
+        self.discard_queued_item_uses(id, "departure");
+    }
     fn quarantine(&mut self, id: i32, error: String) {
         self.persistence_failure = Some(error);
         self.pending = true;
@@ -533,11 +554,9 @@ impl Player {
             lose(&output.lost, "persistence_quarantine");
         }
         // Quarantine remains authoritative even when its diagnostic sink fails.
-        let error = self
-            .persistence_failure
-            .as_ref()
-            .expect("recorded persistence failure");
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.discard_queued_item_uses(id, "quarantine");
+            let error = self.persistence_failure.as_deref().expect("recorded persistence failure");
             tracing::error!(player=id,account=self.character.account,%error,"character quarantined; avatar and reservations retained");
         }))
         .is_err()
@@ -546,7 +565,8 @@ impl Player {
             let _ = writeln!(
                 std::io::stderr(),
                 "quarantine diagnostic sink panicked; player={id} account={} error={error}",
-                self.character.account
+                self.character.account,
+                error = self.persistence_failure.as_deref().expect("recorded persistence failure"),
             );
         }
     }
@@ -4023,6 +4043,7 @@ impl World {
                 hp_fraction: 0.,
                 mp_fraction: 0.,
                 pending: false,
+                queued_item_uses: VecDeque::new(),
                 experience_queued: 0,
                 experience_queue: None,
                 progress_snapshot: None,
@@ -4102,6 +4123,7 @@ impl World {
         );
         self.clear_companions(id);
         let mut p = self.players.remove(&id).unwrap();
+        p.discard_queued_item_uses(id, "departure");
         self.xml_clear_player_effects(id, p.character.id);
         if p.controller == Controller::Human {
             crate::audit::flush_combat(true);
@@ -5347,6 +5369,25 @@ impl World {
         slot: Slot,
         pos: Pos,
     ) -> Result<Option<InventoryPlan>> {
+        let p = self.players.get_mut(&id).context("player missing")?;
+        if (p.pending || !p.queued_item_uses.is_empty())
+            && u16::try_from(slot.kind)
+                .ok()
+                .and_then(|kind| self.content.objects.get(&kind))
+                .is_some_and(|item| {
+                    item.abilities.is_empty()
+                        && (item.consumable || matches!(item.activate.as_str(), "Pet" | "PermaPet"))
+                })
+        {
+            Self::validate_item_user(p)?;
+            ensure!(
+                p.queued_item_uses.len() < MAX_QUEUED_ITEM_USES,
+                controller("Too many item uses are waiting for inventory saves.")
+            );
+            // The previous commit can change or unlock this slot; validate the source only on replay.
+            p.queued_item_uses.push_back((slot, pos));
+            return Ok(None);
+        }
         let ability = slot.kind >= 0
             && slot.slot == 1
             && slot.object == id
@@ -5368,14 +5409,58 @@ impl World {
         }
         plan
     }
-    pub fn use_item(&mut self, id: i32, slot: Slot, pos: Pos) -> Result<Option<InventoryPlan>> {
-        self.xml_check_catalog()?;
-        let p = self.players.get(&id).context("player missing")?;
+    pub(crate) fn ready_item_users(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.players.iter().filter_map(|(&id, p)| {
+            (!p.pending && p.active() && p.character.hp > 0 && !p.queued_item_uses.is_empty())
+                .then_some((id, p.character.account))
+        })
+    }
+    pub(crate) fn next_queued_item_use(&mut self, id: i32) -> Result<Option<InventoryPlan>> {
+        loop {
+            let p = self.players.get_mut(&id).context("player missing")?;
+            if p.pending || !p.active() || p.character.hp <= 0 {
+                return Ok(None);
+            }
+            let Some((slot, pos)) = p.queued_item_uses.pop_front() else {
+                return Ok(None);
+            };
+            match self.audit_native(
+                id,
+                "queued_item",
+                serde_json::json!({"object":slot.object,"slot":slot.slot,"item":slot.kind,"x":pos.x,"y":pos.y}),
+                |w| w.use_item(id, slot, pos),
+            ) {
+                Ok(Some(plan)) => return Ok(Some(plan)),
+                Ok(None) => bail!("queued item use unexpectedly had no inventory plan"),
+                Err(error) => {
+                    tracing::warn!(player=id, item=slot.kind, slot=slot.slot, error=%error, "queued item use rejected");
+                    let p = &self.players[&id];
+                    let chat = chat::chat_error(&error.to_string());
+                    send(p, chat.id, chat.body);
+                    send(p, 4, 1i32.to_be_bytes().to_vec());
+                    if !rule_rejection(&error) {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+    }
+    fn validate_item_user(p: &Player) -> Result<()> {
         ensure!(!p.paused, controller("Cannot use items while paused."));
         ensure!(
             p.persistence_failure.is_none(),
-            "player is busy, departing, quarantined or dead"
+            "quarantined player cannot use items"
         );
+        ensure!(
+            p.active() && p.character.hp > 0,
+            controller("dead or departing player cannot use items")
+        );
+        Ok(())
+    }
+    pub fn use_item(&mut self, id: i32, slot: Slot, pos: Pos) -> Result<Option<InventoryPlan>> {
+        self.xml_check_catalog()?;
+        let p = self.players.get(&id).context("player missing")?;
+        Self::validate_item_user(p)?;
         let source = if slot.object == id {
             &p.character.items
         } else {
@@ -5402,10 +5487,8 @@ impl World {
         let item = self.content.get(slot.kind as u16)?.clone();
         // Saving earned XP must not freeze abilities; inventory mutations remain serialized.
         ensure!(
-            p.active()
-                && p.character.hp > 0
-                && (!p.pending || p.progress_started && !item.abilities.is_empty()),
-            controller("player is busy, departing, quarantined or dead")
+            !p.pending || p.progress_started && !item.abilities.is_empty(),
+            controller("inventory commit is pending")
         );
         self.xml_game().admission(
             item.kind,
@@ -6445,7 +6528,7 @@ impl World {
             .players
             .get_mut(&id)
             .context("stopping controller missing")?;
-        p.departing = true;
+        p.mark_departing(id);
         p.tx = None;
         p.bot_goal = None;
         p.bot_aim = None;

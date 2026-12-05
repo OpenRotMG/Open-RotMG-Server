@@ -169,6 +169,117 @@ async fn realm_progress_starts_each_owned_save_before_waiting_for_other_accounts
     }
 }
 
+#[tokio::test]
+async fn native_item_use_waits_for_prior_inventory_publication_and_commits_once() {
+    let (_dir, mut app) = fixture();
+    let (owner, id, mut saved) = avatar(&app, "deferred-native-use").await;
+    saved.items[5] = 0xa23;
+    assert_eq!(saved.items[4], 0xa22);
+    saved.revision = app
+        .store
+        .exchange(
+            vec![InventoryWrite {
+                id: saved.id,
+                account: saved.account,
+                revision: saved.revision,
+                items: saved.items.clone(),
+            }],
+            vec![],
+        )
+        .await
+        .unwrap()[0];
+    let prepared = saved.clone();
+    let (tx, mut rx) = mpsc::channel(64);
+    let (lost, _) = tokio::sync::watch::channel(None);
+    let output = crate::world::Output {
+        packets: tx.clone(),
+        lost: lost.clone(),
+    };
+    let (first, pos) = app
+        .world
+        .for_player(id)
+        .call(move |w| {
+            let p = w.players.get_mut(&id).unwrap();
+            p.character = prepared;
+            p.character.hp = 1;
+            p.character.mp = 1;
+            p.tx = Some(output);
+            let pos = p.pos;
+            let first = w
+                .native_use_item(
+                    id,
+                    1,
+                    Slot {
+                        object: id,
+                        slot: 4,
+                        kind: 0xa22,
+                    },
+                    pos,
+                )?
+                .context("immediate potion plan")?;
+            Ok((first, pos))
+        })
+        .await
+        .unwrap();
+
+    let mut session = Session {
+        account: Some(owner),
+        player: Some(id),
+        ..Session::default()
+    };
+    let mut body = Writer::new();
+    body.i32(2).i32(id).u8(5).i16(0xa23).f32(pos.x).f32(pos.y);
+    handle(
+        &mut app,
+        vec![(
+            Packet {
+                id: 30,
+                body: body.0,
+            },
+            std::time::Instant::now(),
+        )],
+        &mut session,
+        &tx,
+        &lost,
+    )
+    .await
+    .unwrap();
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        app.store.load(saved.account, saved.id).await.unwrap().items,
+        saved.items
+    );
+
+    player(&app, id, "held_inventory", move |a| async move {
+        persist(&a, first).await
+    })
+    .await
+    .unwrap();
+    let applied = app.store.load(saved.account, saved.id).await.unwrap();
+    assert_eq!(applied.items[4..6], [-1, 0xa23]);
+    assert_eq!(applied.revision, saved.revision + 1);
+    assert!(persistence_tick(&app).await.unwrap());
+    assert!(!persistence_tick(&app).await.unwrap());
+    let applied = app.store.load(saved.account, saved.id).await.unwrap();
+    assert_eq!(applied.items[4..6], [-1, -1]);
+    assert_eq!(applied.revision, saved.revision + 2);
+    let results: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|packet| packet.id == 4)
+        .map(|packet| packet.body)
+        .collect();
+    assert_eq!(results, [0i32.to_be_bytes(), 0i32.to_be_bytes()]);
+    session
+        .account
+        .take()
+        .unwrap()
+        .close(&app, CloseReason::Transport)
+        .unwrap()
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_shutdown_drain_records_incident_and_restart_admits_the_account() {
     let (dir, app) = fixture();
