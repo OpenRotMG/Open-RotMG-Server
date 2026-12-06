@@ -506,6 +506,68 @@ fn trap_cast_waits_for_walkable_cursor_without_releasing_movement() {
     );
 }
 
+#[test]
+fn inventory_action_waits_out_xp_save_without_dropping_movement() {
+    use crate::{
+        content::{Cell, Map},
+        world::{Controller, Slot, World},
+    };
+    let content = Arc::new(crate::world::test_content());
+    let cell = Cell {
+        ground: 1,
+        object: None,
+        config: String::new(),
+        terrain: 0,
+        region: 0,
+    };
+    let mut w = World::new(
+        content.clone(),
+        Arc::new(Map {
+            elevation: None,
+            width: 16,
+            height: 16,
+            cells: vec![cell; 16 * 16],
+            spawns: vec![(8.5, 4.5)],
+        }),
+    )
+    .unwrap();
+    let mut ch = Character::fresh(content.get(0x322).unwrap()).unwrap();
+    ch.id = 1;
+    ch.account = 1;
+    let id = w.enter(ch, None).unwrap();
+    w.players.get_mut(&id).unwrap().controller = Controller::Autonomous;
+    w.players
+        .get_mut(&id)
+        .unwrap()
+        .queue_experience(10, None, false)
+        .unwrap();
+    assert_eq!(w.pending_progress_where(|_, _| true).len(), 1);
+    let kind = w.players[&id].character.items[0];
+    let drop = Some(Action::Drop {
+        slot: Slot {
+            object: id,
+            slot: 0,
+            kind,
+        },
+    });
+    let start = w.players[&id].pos;
+    let goal = Some(Pos {
+        x: start.x,
+        y: start.y + 3.,
+    });
+    assert!(
+        execute_inputs(&mut w, (id, 1, 1), goal, None, drop, 1)
+            .unwrap()
+            .is_none()
+    );
+    w.step();
+    assert!(
+        w.players[&id].pos.y > start.y,
+        "movement survives the held item action"
+    );
+    assert_eq!(w.players[&id].character.items[0], kind);
+}
+
 #[tokio::test]
 async fn virtual_inputs_execute_held_diagonal_and_actual_cursor_between_decisions() {
     let (dir, app) = server::test_app();

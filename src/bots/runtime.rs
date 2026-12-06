@@ -179,11 +179,11 @@ fn execute_inputs(
     reaction: u64,
 ) -> Result<Option<crate::world::InventoryPlan>> {
     w.bot_inputs(session, movement, aim, reaction)?;
-    let item = item.filter(|_| {
-        w.players[&session.0]
-            .inputs
-            .as_ref()
-            .is_none_or(|i| i.composition.phase == 0)
+    let p = &w.players[&session.0];
+    // XP saves run almost continuously in combat; inventory writes retry next decision instead of failing the route.
+    let item = item.filter(|action| {
+        p.inputs.as_ref().is_none_or(|i| i.composition.phase == 0)
+            && (matches!(action, Action::Use { slot: 1, .. }) || !p.save_in_flight())
     });
     if let Some(Action::Use { slot: 1, x, y }) = item {
         use crate::content::Ability;
