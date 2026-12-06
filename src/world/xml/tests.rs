@@ -3,6 +3,8 @@ use crate::content::{Cell, game};
 
 #[path = "journal_tests.rs"]
 mod journal_tests;
+#[path = "thessal_tests.rs"]
+mod thessal_tests;
 
 #[test]
 fn xml_near_runnable_deduplicates_overlaps_without_widening_the_radius() {
