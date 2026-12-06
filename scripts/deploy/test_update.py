@@ -3,6 +3,7 @@ import importlib.util
 import io
 import contextlib
 import json
+import re
 from pathlib import Path
 import tarfile
 import tempfile
@@ -17,6 +18,24 @@ spec.loader.exec_module(update)
 
 
 class UpdateTest(unittest.TestCase):
+
+    def test_low_priority_shadow_gets_minutes_to_become_ready_but_not_the_retention_grace(self):
+        clock = [0.0]
+        def health(url, timeout):
+            if clock[0] < 120:
+                raise OSError('starting')
+            return contextlib.nullcontext(io.StringIO('{"uptime_seconds": 120}'))
+        process = unittest.mock.Mock(**{'poll.return_value': None})
+        with patch.object(update.urllib.request, 'urlopen', side_effect=health), \
+                patch.object(update.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(update.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            self.assertEqual(update.ready(18939, process, update.SHADOW_READINESS_SECONDS)['uptime_seconds'], 120)
+            clock[0] = 0.0
+            with self.assertRaisesRegex(RuntimeError, 'readiness deadline'):
+                update.ready(18923)
+        grace = int(re.search(r'JOURNAL_RETENTION_GRACE[^=]*= std::time::Duration::from_secs\((\d+)\)',
+                              Path(__file__).parents[2].joinpath('src/server.rs').read_text())[1])
+        self.assertLess(update.SHADOW_READINESS_SECONDS + 20, grace)
 
     def test_rehearsal_may_settle_live_world_events_only_as_origin_lost(self):
         payload = {'event': 'e', 'kind': 'terminal', 'version': 1, 'content_fp': 'f', 'payload': 'p', 'payload_hash': 'h'}

@@ -3344,7 +3344,7 @@ async fn journal_maintenance(
     }
     Ok(reconciled)
 }
-// Deploy rehearsals require a copied Store to survive a shadow run unchanged, bounded by update.py's 45 s readiness deadline.
+// Deploy rehearsals require a copied Store to survive a shadow run unchanged, bounded by update.py's SHADOW_READINESS_SECONDS plus its 20 s stop.
 const JOURNAL_RETENTION_GRACE: std::time::Duration = std::time::Duration::from_secs(300);
 /// Returns whether a full batch shows a remaining backlog.
 async fn prune_journal_history(

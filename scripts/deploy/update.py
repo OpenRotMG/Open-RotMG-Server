@@ -320,8 +320,12 @@ def verify_migration(before, after):
                 for table, data in before.items()), 'Migration changed existing records')
 
 
-def ready(port, process=None):
-    deadline = time.monotonic() + 45
+# The shadow runs at user.slice CPUWeight 1 behind live players; plus its 20 s stop it must stay under the server's 300 s retention grace.
+SHADOW_READINESS_SECONDS = 240
+
+
+def ready(port, process=None, seconds=45):
+    deadline = time.monotonic() + seconds
     while True:
         if process is not None:
             require(process.poll() is None, 'Rehearsal exited before readiness; inspect shadow.log')
@@ -627,7 +631,7 @@ def rehearse(stage, work, config):
         process = subprocess.Popen([str(stage / 'openrotmg'), '--config', str(path)],
                                    stdout=log, stderr=subprocess.STDOUT)
         try:
-            health = ready(18939, process)
+            health = ready(18939, process, SHADOW_READINESS_SECONDS)
             require(health['players'] == health['bots'] == health['qa_actors'] == 0, 'Unexpected rehearsal actors')
         finally:
             if process.poll() is None:
