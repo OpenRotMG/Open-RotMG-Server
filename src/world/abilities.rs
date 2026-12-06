@@ -95,9 +95,8 @@ impl World {
             p.character.alive
                 && !p.death_pending
                 && !p.departing
-                && (!p.pending || p.progress_started)
-                && !p.paused
-                && p.persistence_failure.is_none(),
+                && p.live_actions_unlocked()
+                && !p.paused,
             controller("ability caster is unavailable")
         );
         ensure!(

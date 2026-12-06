@@ -13,10 +13,9 @@ pub struct TeleportReceipt {
 }
 
 pub(super) fn ready(p: &Player) -> bool {
-    // Progress reservations do not lock live cooperative state.
     p.active()
         && p.character.hp > 0
-        && (!p.pending || p.progress_started)
+        && p.live_actions_unlocked()
         && p.tx
             .as_ref()
             .is_none_or(|tx| !tx.lost.borrow().is_some() && !tx.packets.is_closed())

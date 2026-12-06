@@ -226,8 +226,10 @@ impl Directory {
             }
         };
         let p = &w.players[&plan.player];
+        // A progress reservation at this revision cannot authorize the inventory event.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.character.revision == plan.revision
                 && p.character.account == plan.account
                 && p.character.id == plan.character,
@@ -298,8 +300,10 @@ impl Directory {
         self.check_portal_catalog(origin)?;
         let w = &self.worlds[&origin];
         let p = &w.players[&player];
+        // A progress reservation at this revision cannot authorize the inventory event.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.character.revision == plan.revision
                 && p.character.account == plan.account
                 && p.character.id == plan.character,
@@ -960,7 +964,11 @@ impl Directory {
             self.endgame.forced.remove(&player);
             return Ok(None);
         }
-        if p.pending || p.experience_queued > 0 || p.clears_queued.iter().any(|count| *count > 0) {
+        // Transfer saves the departing avatar with its settled XP and clears.
+        if p.save_in_flight()
+            || p.experience_queued > 0
+            || p.clears_queued.iter().any(|count| *count > 0)
+        {
             return Ok(None);
         }
         let destination = (!select_when_paused || !p.paused).then_some(destination);
@@ -1160,9 +1168,11 @@ impl World {
             .players
             .get(&plan.player)
             .context("portal owner missing")?;
+        // The portal must be bound to an inventory reservation, not a progress snapshot.
         ensure!(
             portal.world == self.xml_world_id()
                 && p.pending
+                && !p.progress_started
                 && p.character.id == plan.character
                 && p.character.account == plan.account
                 && p.character.revision == plan.revision
@@ -1967,8 +1977,10 @@ impl Directory {
             .players
             .get(&plan.player)
             .context("journal inventory owner absent")?;
+        // A progress reservation at this revision cannot authorize the inventory event.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.character.id == plan.character
                 && p.character.account == plan.account
                 && p.character.revision == plan.revision,

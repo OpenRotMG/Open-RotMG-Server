@@ -669,7 +669,8 @@ async fn virtual_inputs_execute_held_diagonal_and_actual_cursor_between_decision
                 .is_none()
         );
     }
-    app.world
+    let plan = app
+        .world
         .for_player(id)
         .call(move |w| {
             assert!(
@@ -679,12 +680,31 @@ async fn virtual_inputs_execute_held_diagonal_and_actual_cursor_between_decision
                 execute_inputs(w, session, None, Some(Pos { x: f32::NAN, y: 1. }), None, 6)
                     .is_err()
             );
-            w.players.get_mut(&id).unwrap().pending = true;
+            let plan = w.drop_item(
+                id,
+                crate::world::Slot {
+                    object: id,
+                    slot: 0,
+                    kind: w.players[&id].character.items[0],
+                },
+            )?;
             w.step();
             let p = &w.players[&id];
             let state = p.inputs.as_ref().unwrap();
             assert!(!state.fire && state.cursor.is_some() && state.keys == [0, 0]);
-            w.players.get_mut(&id).unwrap().pending = false;
+            Ok(plan)
+        })
+        .await
+        .unwrap();
+    assert!(
+        server::inventory(&app, id, move |_| Ok(Some(plan)))
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    app.world
+        .for_player(id)
+        .call(move |w| {
             w.step();
             assert!(
                 !w.players[&id].inputs.as_ref().unwrap().fire,

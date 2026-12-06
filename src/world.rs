@@ -371,14 +371,14 @@ pub struct Player {
     movement_credit: f32,
     hp_fraction: f32,
     mp_fraction: f32,
-    pub pending: bool,
+    pending: bool,
     queued_inventory_commands: VecDeque<InventoryCommand>,
     pub experience_queued: i32,
     experience_queue: Option<QueuedExperience>,
     progress_snapshot: Option<Character>,
     pub(crate) level_assists_prepared: Vec<LevelAssist>,
     clears_queued: [u64; ProgressKey::COUNT],
-    pub(crate) progress_started: bool,
+    progress_started: bool,
     terminal_captures: usize,
     pub death_pending: bool,
     persistence_failure: Option<String>,
@@ -406,6 +406,13 @@ pub struct Player {
     ability_shot: Option<(u16, i32, bool, i32)>,
 }
 impl Player {
+    // Progress publishes earned fields without replacing live inventory or ordinary HP/MP changes.
+    fn live_actions_unlocked(&self) -> bool {
+        self.persistence_failure.is_none() && (!self.pending || self.progress_started)
+    }
+    pub(crate) fn save_in_flight(&self) -> bool {
+        self.pending || self.progress_started
+    }
     fn record_bot_damage(&mut self, now: u64, hp_before: i32) {
         let damage = hp_before - self.character.hp;
         if self.controller != Controller::Autonomous || damage <= 0 {
@@ -643,7 +650,7 @@ impl Player {
             self.death_pending,
             self.persistence_failure
         );
-        if self.pending || self.progress_started {
+        if self.save_in_flight() {
             ensure!(
                 self.pending && self.progress_started,
                 "native pause has non-progress pending or malformed progress flags: pending={} progress_started={}",
@@ -4148,9 +4155,10 @@ impl World {
         self.clear_abilities(id);
         self.cancel_trade(id, "Trade cancelled by departure.");
         let p = self.players.get(&id).context("player not found")?;
+        // Publication needs the live avatar until its save and captured rewards settle.
         ensure!(
-            !p.pending && !p.death_pending && p.terminal_captures == 0,
-            "inventory, captured terminal or death operation pending"
+            !p.save_in_flight() && !p.death_pending && p.terminal_captures == 0,
+            "character save, captured terminal or death operation pending"
         );
         self.clear_companions(id);
         let mut p = self.players.remove(&id).unwrap();
@@ -5419,7 +5427,8 @@ impl World {
         self.audit_native(id, operation, request, |w| {
             if !replay {
                 let p = w.players.get_mut(&id).context("player missing")?;
-                if (p.pending || !p.queued_inventory_commands.is_empty())
+                // These commands write at the same character revision as progress.
+                if (p.save_in_flight() || !p.queued_inventory_commands.is_empty())
                     && match command {
                         InventoryCommand::Use { slot, .. } => u16::try_from(slot.kind)
                             .ok()
@@ -5493,7 +5502,8 @@ impl World {
     }
     pub(crate) fn ready_inventory_players(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         self.players.iter().filter_map(|(&id, p)| {
-            (!p.pending
+            // Do not reserve a queued write before the prior receipt publishes.
+            (!p.save_in_flight()
                 && p.active()
                 && p.character.hp > 0
                 && !p.queued_inventory_commands.is_empty())
@@ -5506,7 +5516,8 @@ impl World {
     ) -> Result<Option<InventoryPlan>> {
         loop {
             let p = self.players.get_mut(&id).context("player missing")?;
-            if p.pending || !p.active() || p.character.hp <= 0 {
+            // Replay takes a new character write reservation.
+            if p.save_in_flight() || !p.active() || p.character.hp <= 0 {
                 return Ok(None);
             }
             let Some(command) = p.queued_inventory_commands.pop_front() else {
@@ -5572,9 +5583,13 @@ impl World {
         self.check_entitlement_slot(id, slot)?;
         ensure!(slot.kind >= 0, controller("empty item slot"));
         let item = self.content.get(slot.kind as u16)?.clone();
-        // Saving earned XP must not freeze abilities; inventory mutations remain serialized.
+        // Unlike abilities, item consumption writes at the same revision as progress.
         ensure!(
-            !p.pending || p.progress_started && !item.abilities.is_empty(),
+            if item.abilities.is_empty() {
+                !p.save_in_flight()
+            } else {
+                p.live_actions_unlocked()
+            },
             controller("inventory commit is pending")
         );
         self.xml_game().admission(
@@ -5744,8 +5759,9 @@ impl World {
             p.persistence_failure.is_none(),
             "player busy, departing or dead"
         );
+        // Inventory advances the revision that an in-flight progress write expects.
         ensure!(
-            !p.pending && !p.death_pending && !p.departing && p.character.alive,
+            !p.save_in_flight() && !p.death_pending && !p.departing && p.character.alive,
             controller("player busy, departing or dead")
         );
         let pos = p.pos;
@@ -5829,8 +5845,9 @@ impl World {
             p.persistence_failure.is_none(),
             "player busy, departing or dead"
         );
+        // Inventory advances the revision that an in-flight progress write expects.
         ensure!(
-            !p.pending && !p.death_pending && !p.departing && p.character.alive,
+            !p.save_in_flight() && !p.death_pending && !p.departing && p.character.alive,
             controller("player busy, departing or dead")
         );
         ensure!(
@@ -6022,8 +6039,10 @@ impl World {
             .players
             .get_mut(&plan.player)
             .context("player disappeared during save")?;
+        // An XP reservation at the same revision cannot authorize item publication.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.persistence_failure.is_none()
                 && p.character.id == plan.character
                 && p.character.account == plan.account
@@ -6277,9 +6296,10 @@ impl World {
     ) -> Vec<(i32, Character)> {
         let mut plans = Vec::new();
         for (id, p) in &mut self.players {
+            // A new snapshot would otherwise compete with the current character writer.
             if !p.progress_queued()
                 || (p.terminal_captures > 0 && !p.ordinary_rewards_queued())
-                || p.pending
+                || p.save_in_flight()
                 || p.death_started
                 || ((p.death_pending || p.departing) && !p.rewards_queued())
             {
@@ -6523,7 +6543,8 @@ impl World {
             .filter_map(|id| {
                 self.cancel_trade(id, "Trade cancelled by permanent death.");
                 let p = self.players.get_mut(&id).unwrap();
-                if p.pending || p.rewards_queued() || p.death_started {
+                // The permanent-death snapshot must include all earned progress.
+                if p.save_in_flight() || p.rewards_queued() || p.death_started {
                     return None;
                 }
                 if !accept(id, p.character.account) {
@@ -6655,7 +6676,8 @@ impl World {
             .players
             .get_mut(&id)
             .context("departing player missing")?;
-        if p.pending || p.death_pending || p.rewards_queued() {
+        // Departure persists a full snapshot and cannot leave an unpublished progress receipt behind.
+        if p.save_in_flight() || p.death_pending || p.rewards_queued() {
             return Ok(None);
         };
         p.pending = true;
@@ -6668,8 +6690,10 @@ impl World {
             .departure_snapshot
             .as_ref()
             .context("departure snapshot missing")?;
+        // Only the departure write authorizes removing the live avatar.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.departing
                 && snapshot.id == p.character.id
                 && snapshot.account == p.character.account

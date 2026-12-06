@@ -385,7 +385,10 @@ impl World {
             })
             .collect();
         let view = PlayerView {
-            inputs: p.inputs.clone().filter(|_| p.active() && !p.pending),
+            inputs: p
+                .inputs
+                .clone()
+                .filter(|_| p.active() && p.live_actions_unlocked()),
             session: Session {
                 world: scope,
                 player: id,
@@ -454,7 +457,7 @@ impl World {
                 alive: p.character.alive,
                 death_pending: p.death_pending,
                 departing: p.departing,
-                busy: p.pending,
+                busy: !p.live_actions_unlocked(),
                 quarantined: p.persistence_failure.is_some(),
                 output: match &p.tx {
                     None => OutputState::Detached,

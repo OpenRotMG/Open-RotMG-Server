@@ -32,6 +32,41 @@ fn fixture() -> (World, i32) {
     (w, id)
 }
 
+#[test]
+fn live_actions_unlock_only_for_idle_and_healthy_progress_reservations() {
+    let (mut w, id) = fixture();
+    assert!(w.players[&id].live_actions_unlocked());
+    w.players
+        .get_mut(&id)
+        .unwrap()
+        .queue_experience(10, None, false)
+        .unwrap();
+    let (_, snapshot) = w.pending_progress_where(|_, _| true).pop().unwrap();
+    assert!(w.players[&id].save_in_flight());
+    assert!(w.players[&id].live_actions_unlocked());
+    w.finish_progress(id, snapshot).unwrap();
+
+    let slot = Slot {
+        object: id,
+        slot: 4,
+        kind: 0xa22,
+    };
+    w.players.get_mut(&id).unwrap().character.items[4] = slot.kind;
+    let plan = w.drop_item(id, slot).unwrap();
+    assert!(!w.players[&id].live_actions_unlocked());
+    let revision = plan.revision;
+    w.finish_inventory(plan, Ok(revision + 1)).unwrap();
+
+    w.players
+        .get_mut(&id)
+        .unwrap()
+        .queue_experience(10, None, false)
+        .unwrap();
+    assert_eq!(w.pending_progress_where(|_, _| true).len(), 1);
+    w.poison(id, "injected progress failure".into()).unwrap();
+    assert!(!w.players[&id].live_actions_unlocked());
+}
+
 fn steps(w: &mut World, count: usize) {
     for _ in 0..count {
         w.step();

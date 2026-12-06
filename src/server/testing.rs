@@ -572,7 +572,8 @@ async fn native_state(a: &App, t: &Testing, actors: Vec<i32>, observations: bool
                     && p.character.hp > 0 && !p.death_pending && !p.death_started
                     && d.native_resurrection_waiting(*id, *world)
                     && p.tx.as_ref().is_some_and(|o| !o.packets.is_closed() && o.lost.borrow().is_none());
-                let stage = if !p.character.alive { "dead" } else if resurrection_waiting { "busy" } else if p.native_transferring() { "transferring" } else if p.tx.as_ref().is_none_or(|o| o.packets.is_closed() || o.lost.borrow().is_some()) { "lost" } else if p.death_pending { pending_death_stage(&p.character, &w.content) } else if p.pending || p.progress_started { "busy" } else if !p.native_ready(paused) { "loading" } else { "ready" };
+                // The QA runner's ready state is a settled snapshot boundary, not a gameplay gate.
+                let stage = if !p.character.alive { "dead" } else if resurrection_waiting { "busy" } else if p.native_transferring() { "transferring" } else if p.tx.as_ref().is_none_or(|o| o.packets.is_closed() || o.lost.borrow().is_some()) { "lost" } else if p.death_pending { pending_death_stage(&p.character, &w.content) } else if p.save_in_flight() { "busy" } else if !p.native_ready(paused) { "loading" } else { "ready" };
                 let transition = if stage == "transferring" {
                     Some(d.prepared_native_transition(actor)?.context("native transfer lacks live grant/admission ownership")?)
                 } else { None };
@@ -787,9 +788,10 @@ async fn native_rebind(
                 .flat_map(|(world, w)| w.players.iter().map(move |(id, p)| (*world, *id, p)))
                 .filter(|(_, _, p)| p.controller == crate::world::Controller::Human)
                 .map(|(world, player, p)| {
+                    // Rebinding requires the replacement avatar to have settled its writes.
                     let ready = p.character.alive
                         && !p.death_pending
-                        && !p.pending
+                        && !p.save_in_flight()
                         && !p.native_transferring()
                         && p.tx
                             .as_ref()
@@ -1292,10 +1294,10 @@ async fn prepare_guild(
                 .for_player(player)
                 .call(move |w| {
                     let p = w.players.get(&player).context("guild player missing")?;
+                    // Fixture setup requires all actors settled at the paused tick.
                     ensure!(
                         p.character.alive
-                            && !p.pending
-                            && !p.progress_started
+                            && !p.save_in_flight()
                             && !p.death_pending
                             && !p.departing,
                         super::lifecycle::controller(
@@ -1447,7 +1449,8 @@ async fn execute(a: &App, t: &Testing, id: &str, command: Command) -> Result<Val
             let player=resolve(a,actor).await?;
             super::lifecycle::player(a,player,"qa_cheat",move |a| async move {
             super::lifecycle::stage(Stage::Reservation);
-            let mut ch=a.world.for_player(player).call(move |w| {let p=w.players.get(&player).context("player missing")?;ensure!(p.character.alive&&!p.death_pending,"actor is dead");ensure!(!p.pending&&!p.progress_started&&!p.departing,"actor has pending gameplay or persistence");Ok(p.character.clone())}).await?;
+            // Cheat snapshots can overwrite data from an in-flight save.
+            let mut ch=a.world.for_player(player).call(move |w| {let p=w.players.get(&player).context("player missing")?;ensure!(p.character.alive&&!p.death_pending,"actor is dead");ensure!(!p.save_in_flight()&&!p.departing,"actor has pending gameplay or persistence");Ok(p.character.clone())}).await?;
             match change {
                 Cheat::StatModifier{index,amount,duration_ms}=>{a.world.for_player(player).call(move |w| w.prepare_stat_modifier(player,index,amount,duration_ms)).await?;},
                 Cheat::Protection{condition,duration_ms}=>{a.world.for_player(player).call(move |w| {

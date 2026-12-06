@@ -12,7 +12,13 @@ pub(super) struct Trade {
     accepted: [bool; 2],
     // The selected 123.5.1 client (§_-KK§) counts getTimer(), not simulation ticks: https://openrotmg.org/restoration/reference-data/client-123.5.1.swf
     ready: Instant,
-    pending: bool,
+    settlement: Settlement,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settlement {
+    Negotiating,
+    WaitingForSaves { market_pair: Option<[i32; 2]> },
+    Committing,
 }
 pub struct TradePlan {
     pub transaction: String,
@@ -83,7 +89,7 @@ impl World {
             p.controller == Controller::Autonomous && session[1..] == [id, p.character.id],
             "autonomous revocation controller/session changed"
         );
-        if p.pending {
+        if !p.live_actions_unlocked() {
             return Ok(false);
         }
         self.trade_requests
@@ -182,7 +188,15 @@ impl World {
                     .iter()
                     .position(|p| *p == id)
                     .unwrap();
-                self.trades.get_mut(&key).unwrap().deliveries[index] = Some(delivery);
+                let trade = self.trades.get_mut(&key).unwrap();
+                if trade.settlement == Settlement::Negotiating {
+                    trade.deliveries[index] = Some(delivery);
+                } else {
+                    ensure!(
+                        trade.deliveries[index].as_ref() == Some(&delivery),
+                        "market delivery changed after mutual acceptance"
+                    );
+                }
                 return self.accept_trade(id, mine, theirs);
             }
             TradeAction::Cancel => {
@@ -505,10 +519,7 @@ impl World {
                         })
                         .collect(),
                 };
-                let mut plan = self.accept_trade(id, mine, theirs)?;
-                if let Some(plan) = &mut plan {
-                    plan.market_pair = market_pair;
-                }
+                let plan = self.accept_trade_with_market_pair(id, mine, theirs, market_pair)?;
                 return Ok(IncomingTradeOutcome {
                     plan,
                     witness: Some(witness),
@@ -570,7 +581,7 @@ impl World {
             "trade player busy, dead, departing or quarantined"
         );
         ensure!(
-            p.active() && !p.pending,
+            p.active() && p.live_actions_unlocked(),
             controller("trade player busy, dead, departing or quarantined")
         );
         Ok(())
@@ -645,7 +656,7 @@ impl World {
                     offers: [[false; 12]; 2],
                     accepted: [false; 2],
                     ready: self.clock.now() + Duration::from_millis(3000),
-                    pending: false,
+                    settlement: Settlement::Negotiating,
                 },
             );
             for (mine, body) in starts {
@@ -674,7 +685,7 @@ impl World {
         let Some(key) = self.trade_key(id) else {
             return false;
         };
-        if self.trades[&key].pending {
+        if self.trades[&key].settlement == Settlement::Committing {
             tracing::info!(player=id,%reason,"trade cancellation deferred until atomic commit finishes");
             return false;
         }
@@ -692,7 +703,10 @@ impl World {
         let key = self
             .trade_key(id)
             .ok_or_else(|| controller("no active trade"))?;
-        ensure!(!self.trades[&key].pending, "trade commit pending");
+        ensure!(
+            self.trades[&key].settlement != Settlement::Committing,
+            "trade commit pending"
+        );
         self.trade_ready(id)?;
         let side = self.trades[&key]
             .players
@@ -712,6 +726,7 @@ impl World {
         );
         trade.offers[side] = values;
         trade.accepted = [false; 2];
+        trade.settlement = Settlement::Negotiating;
         trade.deliveries = [None, None];
         trade.ready = self.clock.now() + Duration::from_millis(3000);
         let other = trade.players[1 - side];
@@ -726,11 +741,23 @@ impl World {
         mine: [bool; 12],
         theirs: [bool; 12],
     ) -> Result<Option<TradePlan>> {
+        self.accept_trade_with_market_pair(id, mine, theirs, None)
+    }
+    fn accept_trade_with_market_pair(
+        &mut self,
+        id: i32,
+        mine: [bool; 12],
+        theirs: [bool; 12],
+        market_pair: Option<[i32; 2]>,
+    ) -> Result<Option<TradePlan>> {
         let key = self
             .trade_key(id)
             .ok_or_else(|| controller("no active trade"))?;
         let trade = &self.trades[&key];
-        ensure!(!trade.pending, "trade commit pending or offer settling");
+        ensure!(
+            trade.settlement != Settlement::Committing,
+            "trade commit pending or offer settling"
+        );
         ensure!(
             self.clock.now() >= trade.ready,
             controller("trade commit pending or offer settling")
@@ -740,12 +767,9 @@ impl World {
             mine == trade.offers[side] && theirs == trade.offers[1 - side],
             controller("stale trade acceptance")
         );
-        for (index, player) in trade.players.iter().enumerate() {
-            self.trade_ready(*player)?;
-            ensure!(
-                self.players[player].character.items == trade.items[index],
-                "trade inventory changed"
-            );
+        self.validate_trade_inventories(trade)?;
+        if matches!(trade.settlement, Settlement::WaitingForSaves { .. }) {
+            return Ok(None);
         }
         let trade = self.trades.get_mut(&key).unwrap();
         trade.accepted[side] = true;
@@ -757,6 +781,24 @@ impl World {
         if !trade.accepted.iter().all(|accepted| *accepted) {
             return Ok(None);
         }
+        self.reserve_accepted_trade(key, market_pair)
+    }
+    fn validate_trade_inventories(&self, trade: &Trade) -> Result<()> {
+        for (index, player) in trade.players.iter().enumerate() {
+            self.trade_ready(*player)?;
+            ensure!(
+                self.players[player].character.items == trade.items[index],
+                "trade inventory changed"
+            );
+        }
+        Ok(())
+    }
+    fn reserve_accepted_trade(
+        &mut self,
+        key: i32,
+        market_pair: Option<[i32; 2]>,
+    ) -> Result<Option<TradePlan>> {
+        let trade = &self.trades[&key];
         let delivery = trade.deliveries.iter().flatten().next().cloned();
         if let Some(delivery) = &delivery {
             ensure!(
@@ -794,6 +836,12 @@ impl World {
         let transaction = trade.transaction.clone();
         let players = trade.players;
         let inventories = exchanged_items(&trade.items, &trade.offers)?;
+        // The exchange advances both revisions; a progress writer can still require either old revision.
+        if players.iter().any(|id| self.players[id].save_in_flight()) {
+            self.trades.get_mut(&key).unwrap().settlement =
+                Settlement::WaitingForSaves { market_pair };
+            return Ok(None);
+        }
         let plans = [
             self.plan(players[0], inventories[0].clone(), None)?,
             self.plan(players[1], inventories[1].clone(), None)?,
@@ -801,14 +849,57 @@ impl World {
         for player in players {
             self.players.get_mut(&player).unwrap().pending = true;
         }
-        self.trades.get_mut(&key).unwrap().pending = true;
+        self.trades.get_mut(&key).unwrap().settlement = Settlement::Committing;
         Ok(Some(TradePlan {
             key,
             plans,
             transaction,
             delivery,
-            market_pair: None,
+            market_pair,
         }))
+    }
+    pub(crate) fn ready_queued_trades(&self) -> impl Iterator<Item = (i32, [(i32, i32); 2])> + '_ {
+        self.trades
+            .iter()
+            .filter(|(_, trade)| {
+                // Acquire both account claims only after their character writes have published.
+                matches!(trade.settlement, Settlement::WaitingForSaves { .. })
+                    && trade.players.iter().all(|id| {
+                        let p = &self.players[id];
+                        p.active() && !p.save_in_flight()
+                    })
+            })
+            .map(|(&key, trade)| {
+                (
+                    key,
+                    trade
+                        .players
+                        .map(|id| (self.players[&id].character.account, id)),
+                )
+            })
+    }
+    pub(crate) fn reserve_queued_trade(
+        &mut self,
+        key: i32,
+        players: [i32; 2],
+    ) -> Option<TradePlan> {
+        let trade = self.trades.get(&key)?;
+        let Settlement::WaitingForSaves { market_pair } = trade.settlement else {
+            return None;
+        };
+        if trade.players != players {
+            return None;
+        }
+        match self
+            .validate_trade_inventories(trade)
+            .and_then(|()| self.reserve_accepted_trade(key, market_pair))
+        {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.cancel_trade(key, &format!("Queued trade could not settle: {error:#}"));
+                None
+            }
+        }
     }
     pub fn finish_trade(&mut self, plan: TradePlan, result: Result<Vec<i32>>) -> Result<()> {
         let result = result.and_then(|revisions| {
@@ -818,7 +909,8 @@ impl World {
                         .trades
                         .get(&plan.key)
                         .context("reserved trade missing")?
-                        .pending,
+                        .settlement
+                        == Settlement::Committing,
                 "trade completion shape or state mismatch"
             );
             for (index, write) in plan.plans.iter().enumerate() {
@@ -826,8 +918,10 @@ impl World {
                     .players
                     .get(&write.player)
                     .context("reserved trade participant missing")?;
+                // An XP save holding the old revision is not an exchange reservation.
                 ensure!(
                     p.pending
+                        && !p.progress_started
                         && p.character.revision == write.revision
                         && p.character.id == write.character
                         && p.character.account == write.account
@@ -883,7 +977,10 @@ impl World {
         let interrupted: Vec<_> = self
             .trades
             .values()
-            .filter(|t| !t.pending && t.players.iter().any(|id| !self.players[id].active()))
+            .filter(|t| {
+                t.settlement != Settlement::Committing
+                    && t.players.iter().any(|id| !self.players[id].active())
+            })
             .map(|t| t.players[0])
             .collect();
         for id in interrupted {

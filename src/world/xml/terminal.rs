@@ -379,6 +379,7 @@ impl World {
             .players
             .get(&player)
             .context("credit recipient missing")?;
+        // A matching journal snapshot must still own its progress reservation.
         match &p.progress_snapshot {
             Some(snapshot) if p.pending => self.terminal_holds_progress(snapshot),
             _ => Ok(false),
@@ -525,9 +526,10 @@ impl World {
                 Ok((recipient, p))
             })
             .collect::<Result<Vec<_>>>()?;
+        // Terminal snapshots must follow every ordinary reward and use the settled revision.
         if !recipients
             .iter()
-            .all(|(_, p)| !p.pending && !p.ordinary_rewards_queued())
+            .all(|(_, p)| !p.save_in_flight() && !p.ordinary_rewards_queued())
         {
             return Err(TerminalWait(format!(
                 "terminal progress backpressure actor={}; original defeat facts/seed retained",

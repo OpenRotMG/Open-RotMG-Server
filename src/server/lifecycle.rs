@@ -1204,14 +1204,24 @@ pub(super) fn reserve_player(
     player: i32,
     operation: &'static str,
 ) -> Result<Option<Operation>> {
-    let expected = generations(a, &[account])?;
+    reserve_players(a, [(account, player)], operation)
+}
+
+pub(super) fn reserve_players<const N: usize>(
+    a: &App,
+    players: [(i32, i32); N],
+    operation: &'static str,
+) -> Result<Option<Operation>> {
+    let expected = generations(a, &players.map(|(account, _)| account))?;
     match reserve(a, &expected, operation) {
         Ok(guard) => {
-            bind(&a.owners, account, &guard.accounts[0].1, player)?;
+            for ((account, player), (_, generation)) in players.into_iter().zip(&guard.accounts) {
+                bind(&a.owners, account, generation, player)?;
+            }
             Ok(Some(guard))
         }
         Err(error) if error.is::<Busy>() || error.is::<CloseReason>() => {
-            tracing::debug!(account, player, operation, error=%error, "completion preparation not admitted");
+            tracing::debug!(?players, operation, error=%error, "completion preparation not admitted");
             Ok(None)
         }
         Err(error) => Err(error),

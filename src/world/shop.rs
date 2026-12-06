@@ -216,8 +216,9 @@ impl World {
             p.persistence_failure.is_none(),
             "Cannot buy while busy, paused or dead."
         );
+        // Purchases advance the same revision an in-flight progress write expects.
         ensure!(
-            p.active() && !p.pending && !p.paused && p.character.hp > 0,
+            p.active() && !p.save_in_flight() && !p.paused && p.character.hp > 0,
             controller("Cannot buy while busy, paused or dead.")
         );
         if self.closed_vaults.contains_key(&merchant) {
@@ -392,8 +393,10 @@ impl World {
             .entities
             .get(&purchase.opened)
             .context("Reserved owned chest disappeared")?;
+        // Progress at the same revision cannot authorize publishing a purchase receipt.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.persistence_failure.is_none()
                 && p.character.id == plan.character
                 && p.character.account == plan.account
@@ -473,8 +476,10 @@ impl World {
             .players
             .get(&plan.player)
             .context("purchase owner disappeared")?;
+        // Progress at the same revision cannot authorize publishing a purchase receipt.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.character.revision == plan.revision
                 && p.character.account == plan.account
                 && p.character.id == plan.character,

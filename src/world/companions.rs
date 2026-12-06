@@ -483,7 +483,7 @@ impl World {
                     for (target, p) in &mut self.players {
                         if !p.active()
                             || p.paused
-                            || p.pending
+                            || !p.live_actions_unlocked()
                             || p.death_started
                             || p.character.hp <= 0
                             || p.pos.distance(position) >= 3.
@@ -627,4 +627,24 @@ impl World {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn sand_castle_heals_during_progress_save_and_keeps_live_hp_on_publication() {
+    let (mut w, owner) = super::movement_tests::fixture(0x18, false);
+    let pos = w.players[&owner].pos;
+    let p = w.players.get_mut(&owner).unwrap();
+    p.character.hp -= 20;
+    p.queue_experience(10, None, false).unwrap();
+    let pet = w.reserve_companion(owner, 0x140a, false, pos).unwrap();
+    w.publish_companion(pet).unwrap();
+    let (_, snapshot) = w.pending_progress_where(|_, _| true).pop().unwrap();
+    w.now += 1000;
+    w.companion_step().unwrap();
+    let healed = snapshot.hp + 10;
+    assert_eq!(w.players[&owner].character.hp, healed);
+    w.finish_progress(owner, snapshot).unwrap();
+    assert_eq!(w.players[&owner].character.hp, healed);
+    assert_eq!(w.players[&owner].character.exp, 10);
 }

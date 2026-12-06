@@ -183,11 +183,11 @@ impl Directory {
         );
         let w = self.resolve(Target::Player(player))?;
         let p = w.players.get(&player).context("pause actor missing")?;
+        // QA pause preparation requires an actor settled at the paused tick.
         ensure!(
             p.controller == Controller::Qa
                 && p.character.alive
-                && !p.pending
-                && !p.progress_started
+                && !p.save_in_flight()
                 && !p.death_pending
                 && !p.departing,
             controller("pause preparation requires an available direct actor")

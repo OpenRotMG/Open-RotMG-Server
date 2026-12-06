@@ -3368,6 +3368,7 @@ async fn prune_journal_history(
 }
 enum PendingPlayerWork {
     InventoryCommand,
+    Trade { key: i32, players: [i32; 2] },
     Progress(Box<crate::store::Character>),
 }
 
@@ -3383,7 +3384,7 @@ async fn persist_queued_inventory_command(a: &App, id: i32) -> Result<()> {
     Ok(())
 }
 
-/// Returns whether queued inventory commands or terminal events were serviced, so the caller can poll again promptly.
+/// Returns whether queued inventory work or terminal events were serviced, so the caller can poll again promptly.
 pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
     let mut serviced_inventory = false;
     // Commit progress across worlds before death settlement so causal recipients stay durable.
@@ -3397,6 +3398,12 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
                         lifecycle::reserve_player(&app, account, id, "queued_inventory")?
                     {
                         work.push((guard, id, PendingPlayerWork::InventoryCommand));
+                    }
+                }
+                for (key, owners) in world.ready_queued_trades() {
+                    if let Some(guard) = lifecycle::reserve_players(&app, owners, "queued_trade")? {
+                        let players = owners.map(|(_, player)| player);
+                        work.push((guard, players[0], PendingPlayerWork::Trade { key, players }));
                     }
                 }
                 let mut owned = BTreeMap::new();
@@ -3432,12 +3439,20 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
         };
         serviced_inventory |= work
             .iter()
-            .any(|(_, _, work)| matches!(work, PendingPlayerWork::InventoryCommand));
+            .any(|(_, _, work)| !matches!(work, PendingPlayerWork::Progress(_)));
         // Every plan already holds its account; serial completion makes native input wait for unrelated saves.
         futures_util::future::join_all(work.into_iter().map(|(guard, id, work)| async move {
             if let Err(error) = lifecycle::complete(guard, move |a| async move {
                 match work {
                     PendingPlayerWork::InventoryCommand => persist_queued_inventory_command(&a, id).await,
+                    PendingPlayerWork::Trade { key, players } => {
+                        if let Some(plan) = a.world.for_player(id)
+                            .call(move |w| Ok(w.reserve_queued_trade(key, players))).await?
+                        {
+                            persist_trade(&a, plan).await?;
+                        }
+                        Ok(())
+                    }
                     PendingPlayerWork::Progress(snapshot) => persist_progress_inner(&a, id, *snapshot).await,
                 }
             })

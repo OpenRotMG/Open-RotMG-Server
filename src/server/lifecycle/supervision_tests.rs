@@ -170,6 +170,107 @@ async fn realm_progress_starts_each_owned_save_before_waiting_for_other_accounts
 }
 
 #[tokio::test]
+async fn mutually_accepted_trade_waits_for_progress_and_transfers_items_once() {
+    let (_dir, app) = fixture();
+    let (owner_a, a, first) = avatar(&app, "deferred-trade-a").await;
+    let (owner_b, b, second) = avatar(&app, "deferred-trade-b").await;
+    assert_eq!(first.items[4], 0xa22);
+    assert_eq!(second.items[4..6], [0xa22, -1]);
+    let (entered, release) = app.store.lifecycle_test_pause_reply();
+    let saving = tokio::spawn({
+        let app = app.clone();
+        async move {
+            player(&app, a, "trade_test_progress", move |app| async move {
+                let (_, snapshot) = app
+                    .world
+                    .for_player(a)
+                    .call(move |w| {
+                        w.players
+                            .get_mut(&a)
+                            .unwrap()
+                            .queue_experience(10, None, false)?;
+                        w.pending_progress_where(|id, _| id == a)
+                            .pop()
+                            .context("wanted one in-flight progress save")
+                    })
+                    .await?;
+                persist_progress_inner(&app, a, snapshot).await
+            })
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mine = std::array::from_fn(|i| i == 4);
+    let theirs = [false; 12];
+    app.world
+        .for_player(a)
+        .call(move |w| {
+            assert!(w.players[&a].save_in_flight());
+            w.request_trade(a, w.players[&b].character.name.clone())?;
+            w.request_trade(b, w.players[&a].character.name.clone())?;
+            w.change_trade(a, mine)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    app.world.clock.set_paused(false);
+    tokio::time::sleep(Duration::from_millis(3050)).await;
+    app.world.clock.set_paused(true);
+    app.world
+        .for_player(b)
+        .call(move |w| {
+            assert!(w.accept_trade(a, mine, theirs)?.is_none());
+            for _ in 0..2 {
+                assert!(w.accept_trade(b, theirs, mine)?.is_none());
+            }
+            assert!(w.ready_queued_trades().next().is_none());
+            assert!(w.players[&a].save_in_flight());
+            assert!(!w.players[&b].save_in_flight());
+            assert_eq!(w.players[&a].character.items[4], 0xa22);
+            assert_eq!(w.players[&b].character.items[5], -1);
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    release.send(()).unwrap();
+    saving.await.unwrap().unwrap();
+    assert!(persistence_tick(&app).await.unwrap());
+    assert!(!persistence_tick(&app).await.unwrap());
+    let mut expected = [first, second];
+    expected[0].items[4] = -1;
+    expected[0].exp = 10;
+    expected[1].items[5] = 0xa22;
+    for ((owner, player), before) in [(owner_a, a), (owner_b, b)].into_iter().zip(expected) {
+        let saved = app.store.load(before.account, before.id).await.unwrap();
+        assert_eq!(saved.items, before.items);
+        assert_eq!(saved.exp, before.exp);
+        assert_eq!(saved.revision, before.revision + 1);
+        app.world
+            .for_player(player)
+            .call(move |w| {
+                assert!(!w.has_active_trade(player));
+                assert_eq!(w.players[&player].character.items, saved.items);
+                assert_eq!(w.players[&player].character.revision, saved.revision);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        owner
+            .close(&app, CloseReason::Transport)
+            .unwrap()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn native_inventory_queue_commits_swap_then_potion_use_then_drop_once() {
     let (_dir, mut app) = fixture();
     let (owner, id, mut saved) = avatar(&app, "deferred-native-inventory").await;

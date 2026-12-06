@@ -389,7 +389,7 @@ async fn finalization_retires_origin_when_reserved_grant_disappears() {
             assert!(
                 a.world
                     .for_player(player)
-                    .call(move |w| Ok(w.players[&player].pending))
+                    .call(move |w| Ok(w.players[&player].save_in_flight()))
                     .await
                     .unwrap()
             );

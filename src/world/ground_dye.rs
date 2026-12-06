@@ -38,7 +38,7 @@ impl World {
         );
         // Consuming ground dye reserves both appearance and inventory writes.
         ensure!(
-            !p.pending && cooperative::ready(p) && p.known.contains(&bag.id),
+            !p.save_in_flight() && cooperative::ready(p) && p.known.contains(&bag.id),
             controller("appearance source is not known to a ready player")
         );
         Ok(Reservation {
@@ -62,8 +62,10 @@ impl World {
             .entities
             .get(&source.bag.id)
             .context("ground dye source disappeared")?;
+        // A progress write cannot authorize consuming the reserved dye.
         ensure!(
             p.pending
+                && !p.progress_started
                 && p.active()
                 && p.character.hp > 0
                 && p.character.id == plan.character
