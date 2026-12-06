@@ -113,3 +113,118 @@ async fn xml_rewards_journal_terminal_plan_seed_ledger_and_pickup_bind_exact_rep
     body.ledger[0].effective_damage = 39999;
     assert!(store.prepare_world_event(modified).await.is_err());
 }
+
+#[test]
+fn journal_retention_uses_candidate_indexes_on_schema_25() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    migrate(&db, 25).unwrap();
+    migrate(&db, 25).unwrap();
+    for (sql, indexes) in [
+        (compaction_candidates(), &["world_events_uncompacted"][..]),
+        (prune_candidates(), &["world_events_retention"][..]),
+        (
+            LOST_ORIGIN_CANDIDATES.to_owned(),
+            &["world_events_pending", "world_entitlements_pending"][..],
+        ),
+    ] {
+        let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan = stmt
+            .query_map(
+                rusqlite::params_from_iter(std::iter::repeat_n(
+                    rusqlite::types::Null,
+                    stmt.parameter_count(),
+                )),
+                |row| row.get::<_, String>(3),
+            )
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        for index in indexes {
+            assert!(
+                plan.iter().any(|step| step.contains(index)),
+                "expected {index}: {plan:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn journal_pruning_preserves_live_ids_origins_and_settlement() {
+    let store = Store::open(Path::new(":memory:"), &crate::world::test_content()).unwrap();
+    let now = 1_800_000_000;
+    store.call(move |db| {
+        db.execute(r#"WITH cases(event,kind,status,age,payload) AS (VALUES
+            ('progress','terminal',2,?1,'{"compacted":{"instance":"live"}}'),
+            ('recent','terminal',2,?1-1,'{"compacted":{}}'),
+            ('full-progress','terminal',2,?1,'{}'),
+            ('live-id','terminal',2,?2,'{"compacted":{}}'),
+            ('live-loot','terminal',2,?2,'{"compacted":{"instance":"live"}}'),
+            ('parent','terminal',2,?2,'{"compacted":{}}'),
+            ('pickup','inventory',2,?2,'{}'),
+            ('open-pickup-parent','terminal',2,?2,'{"compacted":{}}'),
+            ('open-pickup','inventory',1,?2,'{"payload":{"data":{"origin":{"instance":"gone"}}}}'),
+            ('undelivered','terminal',2,?2,'{"payload":{"data":{"actions":{"instance":"gone"}}}}'),
+            ('reconciled','terminal',3,?2,'{"payload":{"data":{"actions":{"instance":"gone"}}}}'))
+            INSERT INTO world_events
+            SELECT event,kind,1,'',payload,'',status,json_object('published_unix',?3-age) FROM cases"#,
+            params![PROGRESS_ONLY_RETENTION_S, JOURNAL_RETENTION_S, now])?;
+        db.execute_batch("INSERT INTO world_entitlements VALUES
+            ('live-loot',0,NULL,1,NULL,2), ('parent',0,NULL,1,'pickup',1),
+            ('open-pickup-parent',0,NULL,1,'open-pickup',1),
+            ('undelivered',0,NULL,1,NULL,0), ('undelivered',1,NULL,1,NULL,0);")?;
+        Ok(())
+    }).await.unwrap();
+    let live = vec!["live".into()];
+    let ids = vec!["live-id".into()];
+    assert_eq!(
+        store.lost_world_candidates(live.clone()).await.unwrap(),
+        [
+            ("open-pickup".into(), "gone".into()),
+            ("undelivered".into(), "gone".into())
+        ]
+    );
+    assert_eq!(
+        store
+            .prune_settled_world_events(live.clone(), ids.clone(), now)
+            .await
+            .unwrap(),
+        (2, 1)
+    );
+    assert_eq!(
+        store
+            .prune_settled_world_events(live.clone(), ids.clone(), now)
+            .await
+            .unwrap(),
+        (1, 0)
+    );
+    assert_eq!(
+        store
+            .prune_settled_world_events(live, ids, now)
+            .await
+            .unwrap(),
+        (0, 0)
+    );
+    let retained = store
+        .call(|db| {
+            Ok(db
+                .prepare("SELECT event FROM world_events ORDER BY event")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        retained,
+        [
+            "full-progress",
+            "live-id",
+            "live-loot",
+            "open-pickup",
+            "open-pickup-parent",
+            "recent",
+            "reconciled",
+            "undelivered"
+        ]
+    );
+}

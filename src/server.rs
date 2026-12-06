@@ -3316,7 +3316,6 @@ pub(crate) async fn reconcile_world_origins(
     store.reconcile_confirmed_lost_events(absent).await
 }
 /// Runs about once a minute, or again next tick while a full batch shows a backlog.
-/// Each step scans the whole journal table, so running reconciliation every persistence tick saturated the Store thread.
 async fn journal_maintenance(
     a: &App,
     live: Vec<String>,

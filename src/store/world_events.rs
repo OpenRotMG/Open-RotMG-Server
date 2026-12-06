@@ -15,7 +15,10 @@ pub(crate) const JOURNAL_RETENTION_S: i64 = 2 * 24 * 3600;
 // Terminal ids are (instance, never-reused actor) and unreleased ids are excluded, so only a Store call queued before
 // release (10 s timeouts) can still replay a compacted progress-only row; an hour covers that without bot-kill audit volume.
 pub(crate) const PROGRESS_ONLY_RETENTION_S: i64 = 3600;
-pub(crate) const JOURNAL_PRUNE_BATCH: usize = 512;
+pub(crate) const JOURNAL_PRUNE_BATCH: usize = 64;
+const PUBLISHED_UNIX: &str = "json_extract(result,'$.published_unix')";
+const COMPACTED_TYPE: &str = "json_type(payload,'$.compacted')";
+const PRUNE_ORIGIN: &str = "coalesce(json_extract(payload,'$.payload.data.actions.instance'),json_extract(payload,'$.payload.data.origin.instance'),json_extract(payload,'$.compacted.instance'),'')";
 /// Published, nothing deliverable, every pickup published, and not itself a pickup a parent row still binds.
 const SETTLED: &str = "status=2 AND NOT EXISTS(SELECT 1 FROM world_entitlements w WHERE w.event=e.event AND w.status=0)
     AND NOT EXISTS(SELECT 1 FROM world_entitlements w JOIN world_events p ON p.event=w.pickup_operation WHERE w.event=e.event AND p.status<>2)
@@ -41,6 +44,11 @@ pub(super) fn migrate(db: &Connection, version: i32) -> Result<()> {
             })?;
         ensure!(sql == statement, "world event schema mismatch: {name}");
     }
+    db.execute_batch(&format!("
+        CREATE INDEX IF NOT EXISTS world_events_uncompacted ON world_events(event) WHERE status=2 AND {COMPACTED_TYPE} IS NULL;
+        CREATE INDEX IF NOT EXISTS world_events_retention ON world_events(event,{PUBLISHED_UNIX},kind,{COMPACTED_TYPE},{PRUNE_ORIGIN}) WHERE status=2;
+        CREATE INDEX IF NOT EXISTS world_events_pending ON world_events(event) WHERE status IN (0,1);
+        CREATE INDEX IF NOT EXISTS world_entitlements_pending ON world_entitlements(event) WHERE status=0;"))?;
     Ok(())
 }
 
@@ -702,7 +710,11 @@ fn validate_event(db: &Connection, id: &str) -> Result<()> {
     if let Some(settled) = compacted(db, id)? {
         return validate_compacted(db, id, &settled);
     }
-    let record = read(db, id)?.context("journal row disappeared")?;
+    validate_record(db, &read(db, id)?.context("journal row disappeared")?)
+}
+
+fn validate_record(db: &Connection, record: &Record) -> Result<()> {
+    let id = record.event.id.as_str();
     if record.status == 3 {
         let result = record
             .result
@@ -1263,12 +1275,44 @@ impl Store {
     }
 }
 
+const LOST_ORIGIN_CANDIDATES: &str = "SELECT event,origin FROM (
+    SELECT event,coalesce(json_extract(payload,'$.payload.data.actions.instance'),json_extract(payload,'$.payload.data.origin.instance')) AS origin
+    FROM world_events WHERE status IN (0,1,2) AND rowid IN (
+        SELECT rowid FROM world_events INDEXED BY world_events_pending WHERE status IN (0,1)
+        UNION ALL SELECT e.rowid FROM world_entitlements w JOIN world_events e ON e.event=w.event WHERE w.status=0
+    )) WHERE origin IS NOT NULL AND origin NOT IN (SELECT value FROM json_each(?1)) ORDER BY event LIMIT 8";
+
+fn compaction_candidates() -> String {
+    format!("SELECT event FROM world_events e INDEXED BY world_events_uncompacted WHERE {SETTLED} AND {COMPACTED_TYPE} IS NULL
+        AND event NOT IN (SELECT value FROM json_each(?1)) ORDER BY event LIMIT ?2")
+}
+
+fn prune_candidates() -> String {
+    // Preserve event order without reading each payload and receipt from the table.
+    format!("SELECT event,progress_only FROM (
+        SELECT event,status,{PUBLISHED_UNIX} AS published,{PRUNE_ORIGIN} AS origin,
+            kind='terminal' AND {COMPACTED_TYPE} IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM world_entitlements w WHERE w.event=e.event) AS progress_only
+        FROM world_events e INDEXED BY world_events_retention) e
+        WHERE published<=?5 AND (published<=?1 OR progress_only)
+        AND (origin NOT IN (SELECT value FROM json_each(?2)) OR progress_only)
+        AND event NOT IN (SELECT value FROM json_each(?3)) AND {SETTLED} ORDER BY event LIMIT ?4")
+}
+
 impl Store {
     pub(crate) async fn lost_world_candidates(
         &self,
         live: Vec<String>,
     ) -> Result<Vec<(String, String)>> {
-        self.call(move|db|{let mut q=db.prepare("SELECT event,coalesce(json_extract(payload,'$.payload.data.actions.instance'),json_extract(payload,'$.payload.data.origin.instance')) FROM world_events WHERE status IN (0,1,2) AND coalesce(json_extract(payload,'$.payload.data.actions.instance'),json_extract(payload,'$.payload.data.origin.instance')) IS NOT NULL AND coalesce(json_extract(payload,'$.payload.data.actions.instance'),json_extract(payload,'$.payload.data.origin.instance')) NOT IN (SELECT value FROM json_each(?1)) AND (status IN (0,1) OR EXISTS(SELECT 1 FROM world_entitlements WHERE world_entitlements.event=world_events.event AND status=0)) ORDER BY event LIMIT 8")?;Ok(q.query_map([serde_json::to_string(&live)?],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)}).await
+        self.call(move |db| {
+            Ok(db
+                .prepare(LOST_ORIGIN_CANDIDATES)?
+                .query_map([serde_json::to_string(&live)?], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
     }
     pub(crate) async fn reconcile_confirmed_lost_events(
         &self,
@@ -1301,29 +1345,51 @@ impl Store {
     ) -> Result<usize> {
         self.call(move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let events = tx.prepare(&format!("SELECT event FROM world_events e WHERE {SETTLED} AND json_type(payload,'$.compacted') IS NULL
-                AND event NOT IN (SELECT value FROM json_each(?1)) ORDER BY event LIMIT ?2"))?
-                .query_map(params![serde_json::to_string(&live_events)?, JOURNAL_PRUNE_BATCH], |r| r.get::<_, String>(0))?
+            let events = tx
+                .prepare(&compaction_candidates())?
+                .query_map(
+                    params![serde_json::to_string(&live_events)?, JOURNAL_PRUNE_BATCH],
+                    |r| r.get::<_, String>(0),
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut released = 0;
             for id in &events {
                 // The payload is the evidence for this row, so it must validate before it is discarded.
-                validate_event(&tx, id).with_context(|| format!("event {id} not compacted"))?;
-                let record = read(&tx, id)?.context("compaction candidate disappeared")?;
-                let payload = serde_json::to_string(&Compacted { compacted: Tombstone::of(&record.event)? })?;
-                released += tx.query_row("SELECT length(payload) FROM world_events WHERE event=?1", [id], |r| r.get::<_, usize>(0))? - payload.len();
-                ensure!(tx.execute("UPDATE world_events SET payload=?2 WHERE event=?1 AND status=2", params![id, payload])? == 1, "event {id} settlement changed during compaction");
+                let record = read(&tx, id)
+                    .with_context(|| format!("event {id} not compacted"))?
+                    .context("compaction candidate disappeared")?;
+                validate_record(&tx, &record)
+                    .with_context(|| format!("event {id} not compacted"))?;
+                let payload = serde_json::to_string(&Compacted {
+                    compacted: Tombstone::of(&record.event)?,
+                })?;
+                released += tx.query_row(
+                    "SELECT length(payload) FROM world_events WHERE event=?1",
+                    [id],
+                    |r| r.get::<_, usize>(0),
+                )? - payload.len();
+                ensure!(
+                    tx.execute(
+                        "UPDATE world_events SET payload=?2 WHERE event=?1 AND status=2",
+                        params![id, payload]
+                    )? == 1,
+                    "event {id} settlement changed during compaction"
+                );
             }
             tx.commit()?;
             if !events.is_empty() {
-                tracing::info!(events = events.len(), payload_bytes_released = released, "compacted settled world journal payloads");
+                tracing::info!(
+                    events = events.len(),
+                    payload_bytes_released = released,
+                    "compacted settled world journal payloads"
+                );
             }
             Ok(events.len())
         })
         .await
     }
     /// Deletes one bounded batch of published history whose entitlements and pickups are all settled.
-    /// Live events and status-3 reconciliation rows are never candidates; live origins only keep entitlement-bearing rows.
+    /// Live events and reconciliation rows are never candidates. Only compacted terminals without entitlements bypass live origins.
     pub(crate) async fn prune_settled_world_events(
         &self,
         live_instances: Vec<String>,
@@ -1332,20 +1398,41 @@ impl Store {
     ) -> Result<(usize, usize)> {
         self.call(move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let candidates = tx.prepare(&format!("SELECT event,progress_only FROM (SELECT event,payload,result,kind='terminal' AND json_type(payload,'$.compacted') IS NOT NULL
-                AND NOT EXISTS(SELECT 1 FROM world_entitlements w WHERE w.event=e.event) AS progress_only FROM world_events e WHERE {SETTLED})
-                WHERE json_extract(result,'$.published_unix')<=iif(progress_only,?5,?1)
-                AND (progress_only OR coalesce(json_extract(payload,'$.payload.data.actions.instance'),json_extract(payload,'$.payload.data.origin.instance'),json_extract(payload,'$.compacted.instance'),'') NOT IN (SELECT value FROM json_each(?2)))
-                AND event NOT IN (SELECT value FROM json_each(?3)) ORDER BY event LIMIT ?4"))?
-                .query_map(params![now - JOURNAL_RETENTION_S, serde_json::to_string(&live_instances)?, serde_json::to_string(&live_events)?, JOURNAL_PRUNE_BATCH, now - PROGRESS_ONLY_RETENTION_S], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
+            let candidates = tx
+                .prepare(&prune_candidates())?
+                .query_map(
+                    params![
+                        now - JOURNAL_RETENTION_S,
+                        serde_json::to_string(&live_instances)?,
+                        serde_json::to_string(&live_events)?,
+                        JOURNAL_PRUNE_BATCH,
+                        now - PROGRESS_ONLY_RETENTION_S
+                    ],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let progress_only = candidates.iter().filter(|(_, fast)| *fast).count();
-            let events = serde_json::to_string(&candidates.into_iter().map(|(id, _)| id).collect::<Vec<_>>())?;
-            let entitlements = tx.execute("DELETE FROM world_entitlements WHERE event IN (SELECT value FROM json_each(?1))", [&events])?;
-            let pruned = tx.execute("DELETE FROM world_events WHERE event IN (SELECT value FROM json_each(?1))", [&events])?;
+            let events = serde_json::to_string(
+                &candidates.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            )?;
+            let entitlements = tx.execute(
+                "DELETE FROM world_entitlements WHERE event IN (SELECT value FROM json_each(?1))",
+                [&events],
+            )?;
+            let pruned = tx.execute(
+                "DELETE FROM world_events WHERE event IN (SELECT value FROM json_each(?1))",
+                [&events],
+            )?;
             tx.commit()?;
             if pruned > 0 {
-                tracing::info!(events = pruned, progress_only, entitlements, retention_s = JOURNAL_RETENTION_S, progress_only_retention_s = PROGRESS_ONLY_RETENTION_S, "pruned settled world journal history");
+                tracing::info!(
+                    events = pruned,
+                    progress_only,
+                    entitlements,
+                    retention_s = JOURNAL_RETENTION_S,
+                    progress_only_retention_s = PROGRESS_ONLY_RETENTION_S,
+                    "pruned settled world journal history"
+                );
             }
             Ok((pruned, entitlements))
         })
