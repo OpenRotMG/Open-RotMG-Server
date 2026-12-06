@@ -126,7 +126,18 @@ fn aura_recipients_and_inventory_commit_remain_authoritative() {
         assert_eq!(stats(&w, ally)[5], base[5] + if included { 30 } else { 0 });
         w.now += 30_000;
     }
-    w.players.get_mut(&ally).unwrap().pos = pos;
+    let p = w.players.get_mut(&ally).unwrap();
+    p.pos = pos;
+    p.queue_experience(10, None, false).unwrap();
+    let (_, snapshot) = w
+        .pending_progress_where(|player, _| player == ally)
+        .pop()
+        .unwrap();
+    drink(&mut w, id, 0xb10);
+    w.finish_progress(ally, snapshot).unwrap();
+    assert_eq!(stats(&w, ally)[5], base[5] + 30);
+    w.now += 30_000;
+
     for state in 0..3 {
         let p = w.players.get_mut(&ally).unwrap();
         p.paused = state == 0;

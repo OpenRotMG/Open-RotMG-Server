@@ -93,7 +93,7 @@ fn manor_permits_teleport_to_observed_player_destination() {
 }
 
 #[test]
-fn teleport_to_progress_save_target_preserves_its_reservation_and_commit() {
+fn teleport_during_progress_saves_preserves_reservations_and_commit() {
     for controller in [Controller::Human, Controller::Autonomous] {
         let (mut world, sender) = movement_tests::fixture(0x18, false);
         world.name = "Nexus".into();
@@ -109,9 +109,18 @@ fn teleport_to_progress_save_target_preserves_its_reservation_and_commit() {
         q.controller = controller;
         q.pos = Pos { x: 12.25, y: 9.75 };
         q.queue_experience(10, None, false).unwrap();
-        let plans = world.pending_progress_where(|id, _| id == target);
-        assert_eq!(plans.len(), 1);
-        let snapshot = plans[0].1.clone();
+        world
+            .players
+            .get_mut(&sender)
+            .unwrap()
+            .queue_experience(10, None, false)
+            .unwrap();
+        let mut plans: BTreeMap<_, _> = world
+            .pending_progress_where(|_, _| true)
+            .into_iter()
+            .collect();
+        let sender_snapshot = plans.remove(&sender).unwrap();
+        let snapshot = plans.remove(&target).unwrap();
         let q = &world.players[&target];
         q.validate_progress_reservation(&snapshot).unwrap();
         let before = q.character.clone();
@@ -132,11 +141,16 @@ fn teleport_to_progress_save_target_preserves_its_reservation_and_commit() {
         assert_eq!(q.character, before);
         assert_eq!(q.pos.distance(destination), 0.);
         q.validate_progress_reservation(&snapshot).unwrap();
-        assert!(!cooperative::ready(q));
+        assert!(cooperative::ready(q));
         w.finish_progress(target, snapshot.clone()).unwrap();
         assert!(cooperative::ready(&w.players[&target]));
         assert_eq!(w.players[&target].character.exp, snapshot.exp);
         assert!(w.finish_progress(target, snapshot).is_err());
+        assert!(!sender_snapshot.lifetime.teleported);
+        w.finish_progress(sender, sender_snapshot).unwrap();
+        assert!(w.players[&sender].character.lifetime.teleported);
+        assert!(w.players[&sender].progress_queued());
+        assert_eq!(w.players[&sender].pos.distance(destination), 0.);
     }
 }
 
@@ -152,7 +166,6 @@ fn progress_save_target_teleport_keeps_all_other_refusals_and_quarantine() {
     .unwrap();
     for state in [
         "sender_pending",
-        "sender_progress",
         "inventory_pending",
         "hp",
         "dead",
@@ -189,14 +202,6 @@ fn progress_save_target_teleport_keeps_all_other_refusals_and_quarantine() {
         let q = w.players.get_mut(&target).unwrap();
         match state {
             "sender_pending" => w.players.get_mut(&sender).unwrap().pending = true,
-            "sender_progress" => {
-                w.players
-                    .get_mut(&sender)
-                    .unwrap()
-                    .queue_experience(10, None, false)
-                    .unwrap();
-                assert_eq!(w.pending_progress_where(|id, _| id == sender).len(), 1);
-            }
             "inventory_pending" => {
                 w.finish_progress(target, snapshot.clone()).unwrap();
                 let kind = w.players[&target].character.items[0];

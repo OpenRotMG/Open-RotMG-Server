@@ -36,8 +36,9 @@ impl World {
                     .is_some_and(|expiry| *expiry > self.now),
             controller("appearance source must be an ephemeral ground bag, not a Vault chest")
         );
+        // Consuming ground dye reserves both appearance and inventory writes.
         ensure!(
-            cooperative::ready(p) && p.known.contains(&bag.id),
+            !p.pending && cooperative::ready(p) && p.known.contains(&bag.id),
             controller("appearance source is not known to a ready player")
         );
         Ok(Reservation {
