@@ -124,6 +124,10 @@ impl World {
         let Some(cell) = self.map.cell(pos.x, pos.y) else {
             return Ok(false);
         };
+        // Corpse loot shares its tile with scenery and other containers without occupying it.
+        if matches!(usage, GeometryUse::Placement) && LOOT_BAGS.contains(&kind) {
+            return Ok(true);
+        }
         let ground = ground.unwrap_or(cell.ground);
         ensure!(
             self.content.grounds.contains_key(&ground),
@@ -171,26 +175,16 @@ impl World {
         // Short steps must be able to leave a solid cell the actor already occupies.
         let existing_overlap = matches!(usage, GeometryUse::Movement { from, .. }
             if from.x.floor() == pos.x.floor() && from.y.floor() == pos.y.floor());
-        let loot = crate::world::LOOT_BAGS.contains(&kind);
-        let mut under_scenery = false;
-        let mut clear_of = |e: &Entity| {
+        let clear_of = |e: &Entity| {
             #[cfg(test)]
             COLLISION_VISITS.set(COLLISION_VISITS.get() + 1);
             if ignored.contains(&e.id) {
                 return true;
             }
             let o = &self.content.objects[&e.kind];
-            // Original loot could rest under a tree or rock a flying/enemy corpse stood over (base refused it too).
-            let scenery = loot
-                && o.static_object
-                && o.occupy_square
-                && !o.full_occupy
-                && !o.enemy_occupy_square;
-            under_scenery |= scenery;
             // A corpse in terminal custody is leaving; its reservation must not deadlock neighbours' publications.
             (!e.reserved || self.xml.terminal_leases.contains_key(&e.id))
                 && (existing_overlap
-                    || scenery
                     || !if is_npc {
                         o.enemy_occupy_square || o.full_occupy
                     } else {
@@ -198,26 +192,14 @@ impl World {
                     })
         };
         // Crowded tiles can hold thousands of nonblocking enemies; only solids and reservations affect motion.
-        let clear = if matches!(usage, GeometryUse::Movement { .. }) && !loot {
+        Ok(if matches!(usage, GeometryUse::Movement { .. }) {
             let cell = pos.y as usize * self.map.width as usize + pos.x as usize;
             self.cells
                 .obstructions(cell)
                 .map(|id| &self.entities[&id])
                 .all(clear_of)
         } else {
-            self.entities_at(pos).all(&mut clear_of)
-        };
-        // Such a bag must stay pickable (1.5 tiles) from a walkable neighbour.
-        Ok(clear
-            && (!under_scenery
-                || (-1..=1)
-                    .flat_map(|dx| (-1..=1).map(move |dy| (dx, dy)))
-                    .any(|(dx, dy)| {
-                        let tile = Pos {
-                            x: pos.x.floor() + dx as f32 + 0.5,
-                            y: pos.y.floor() + dy as f32 + 0.5,
-                        };
-                        pos.distance(tile) < 1.5 && self.walkable(tile)
-                    })))
+            self.entities_at(pos).all(clear_of)
+        })
     }
 }

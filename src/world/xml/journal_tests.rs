@@ -2,6 +2,87 @@ use super::*;
 use rand::SeedableRng;
 
 #[test]
+fn mad_lab_mini_bot_loot_publishes_on_monster_cage() -> Result<()> {
+    const MINI_BOT: u16 = 0x1e25;
+    const MAGIC_POTION: i32 = 0xa23;
+    let mut w = flat_nonrealm(Arc::new(crate::world::test_content()));
+    w.set_test_template("mad-lab");
+    let mut ch = Character::fresh(w.content.get(crate::content::WIZARD)?)?;
+    ch.id = 1;
+    ch.account = 1;
+    ch.name = "Lab Tester".into();
+    let player = w.enter(ch, None)?;
+    let approach = Pos { x: 64.9, y: 64.5 };
+    let cage = Pos { x: 65.5, y: 64.5 };
+    let wall = Pos { x: 64.5, y: 65.5 };
+    w.players.get_mut(&player).unwrap().pos = approach;
+    spawn(&mut w, crate::dungeon::lab::CAGE, cage.x, cage.y);
+    spawn(&mut w, 0x188c, wall.x, wall.y);
+    let bot = spawn(&mut w, MINI_BOT, approach.x, approach.y);
+    let scope = Scope {
+        identity: w.xml_identity(bot)?,
+        issuer: bot,
+        order: None,
+        listener: None,
+        generation: 0,
+    };
+    assert!(!w.content.get(MINI_BOT)?.flying);
+    assert!(!w.xml_npc_walkable(scope, wall)?);
+    assert!(w.xml_npc_walkable(scope, cage)?);
+    assert!(!w.walkable(cage) && w.walkable(approach));
+    w.position_entity(bot, cage)?;
+
+    w.rng = rand::rngs::StdRng::seed_from_u64(19);
+    let hp = w.entities[&bot].hp;
+    assert_eq!(w.damage_enemy(player, bot, hp, true, &[], None)?, hp);
+    assert!(w.bag_expiry.is_empty());
+    drain_events(&mut w)?;
+    let bag = *w
+        .bag_expiry
+        .keys()
+        .next()
+        .context("Magic Potion bag not published")?;
+    let loot = &w.entities[&bag];
+    assert_eq!((loot.pos.x.floor(), loot.pos.y.floor()), (65., 64.));
+    assert_eq!(loot.items[0], MAGIC_POTION);
+    w.swap(
+        player,
+        Slot {
+            object: bag,
+            slot: 0,
+            kind: MAGIC_POTION,
+        },
+        Slot {
+            object: player,
+            slot: 11,
+            kind: -1,
+        },
+    )?;
+    assert!(w.entities[&bag].reserved);
+    let second = w.loot_bag(cage, Some(1), vec![MAGIC_POTION])?;
+    assert_ne!(bag, second);
+    assert_eq!(w.entities[&second].pos.distance(cage), 0.);
+    Ok(())
+}
+
+#[test]
+fn loot_bag_rejects_invalid_entity_destinations() {
+    let mut w = flat_nonrealm(Arc::new(crate::world::test_content()));
+    for (x, error) in [
+        (-0.1, "entity destination outside map"),
+        (128., "entity destination outside map"),
+        (f32::NAN, "non-finite entity destination"),
+        (f32::INFINITY, "non-finite entity destination"),
+    ] {
+        let actual = w
+            .loot_bag(Pos { x, y: 64.5 }, Some(1), vec![0xa23])
+            .unwrap_err();
+        assert!(actual.to_string().contains(error), "{actual:#}");
+    }
+    assert!(w.bag_expiry.is_empty() && w.entities.is_empty());
+}
+
+#[test]
 fn realm_clear_exits_stay_visible_and_usable_until_instance_retirement() {
     use crate::content::game::ClearRoute;
 

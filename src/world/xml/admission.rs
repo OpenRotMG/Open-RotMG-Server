@@ -260,7 +260,12 @@ impl World {
         );
 
         ensure!(
-            pos.x.is_finite() && pos.y.is_finite() && self.map.cell(pos.x, pos.y).is_some(),
+            pos.x.is_finite() && pos.y.is_finite(),
+            "world={} kind={kind:#x} non-finite entity destination {pos:?}",
+            self.name
+        );
+        ensure!(
+            self.map.cell(pos.x, pos.y).is_some(),
             "world={} kind={kind:#x} entity destination outside map",
             self.name
         );
