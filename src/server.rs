@@ -3344,6 +3344,8 @@ async fn journal_maintenance(
     }
     Ok(reconciled)
 }
+// Deploy rehearsals require a copied Store to survive a shadow run unchanged, bounded by update.py's 45 s readiness deadline.
+const JOURNAL_RETENTION_GRACE: std::time::Duration = std::time::Duration::from_secs(300);
 /// Returns whether a full batch shows a remaining backlog.
 async fn prune_journal_history(
     a: &App,
@@ -3351,6 +3353,9 @@ async fn prune_journal_history(
     ids: Vec<String>,
     now: i64,
 ) -> Result<bool> {
+    if a.started.elapsed() < JOURNAL_RETENTION_GRACE {
+        return Ok(false);
+    }
     let compacted = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         a.store.compact_settled_world_events(ids.clone()),
@@ -4047,6 +4052,8 @@ fn shutdown_signal() -> Result<impl std::future::Future<Output = Result<()>>> {
     Ok(async { Ok(tokio::signal::ctrl_c().await?) })
 }
 
+#[cfg(test)]
+mod journal_retention_tests;
 #[cfg(test)]
 mod lifecycle_finalize_tests;
 #[cfg(test)]
