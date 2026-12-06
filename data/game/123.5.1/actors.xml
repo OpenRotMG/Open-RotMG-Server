@@ -9725,7 +9725,7 @@
       <Transition playerWithin="15" noPlayerWithin="6" afterTime="1.2">Target</Transition>
     </State>
   </Object>
-  <Object type="0x0d90" id="Septavius the Ghost God" disposition="active" provenance="corrected" origin="data/reference/release-7.0/xml/dungeons/undeadLair.xml:3" reason="Recovered server rules only; selected client owns properties. Corrections: authored Follow predictive1 -&gt; documented boolean nonzero=true (DOCX38); fractional original intent unresolved, no numeric strength claim.">
+  <Object type="0x0d90" id="Septavius the Ghost God" disposition="active" provenance="corrected" origin="data/reference/release-7.0/xml/dungeons/undeadLair.xml:3" reason="Recovered server rules only; selected client owns properties. Corrections: authored Follow predictive1 -&gt; documented boolean nonzero=true (DOCX38); fractional original intent unresolved, no numeric strength claim; authored spiral-entry escorts: https://youtu.be/qxxOtynQTEE?t=3 and https://web.archive.org/web/20161209174156id_/http://www.realmeye.com/wiki/septavius-the-ghost-god corroborate the opening cohort distinct from the later phase; moistosaurus/realm-src@1855c017:wServer/logic/db/BehaviorDb.UndeadLair.cs:38-44 and wServer/logic/behaviors/Spawn.cs:22-77 give counts at boss position and entry cadence. Exact original counts, cadence and XP are unverified. A cooldown beyond the spiral prevents within-phase refill; recovered child XP and loot rules unchanged.">
     <XpMult>0.7</XpMult>
     <SoulboundLoot tier="7" prob=".10" threshold=".18">Weapon</SoulboundLoot>
     <SoulboundLoot tier="3" prob=".10" threshold=".01">ClassSpecial</SoulboundLoot>
@@ -9743,6 +9743,12 @@
     </State>
     <State id="Daisy_attack">
       <Behavior speed="0.4">Wander</Behavior>
+      <Behavior childIds="Lair Ghost Archer" maxChildren="1" cooldown="30" startWithMinions="true">MakeMinions</Behavior>
+      <Behavior childIds="Lair Ghost Knight" maxChildren="4" cooldown="30" startWithMinions="true">MakeMinions</Behavior>
+      <Behavior childIds="Lair Ghost Mage" maxChildren="1" cooldown="30" startWithMinions="true">MakeMinions</Behavior>
+      <Behavior childIds="Lair Ghost Rogue" maxChildren="4" cooldown="30" startWithMinions="true">MakeMinions</Behavior>
+      <Behavior childIds="Lair Ghost Paladin" maxChildren="1" cooldown="30" startWithMinions="true">MakeMinions</Behavior>
+      <Behavior childIds="Lair Ghost Warrior" maxChildren="4" cooldown="30" startWithMinions="true">MakeMinions</Behavior>
       <State id="Triforce1">
         <Behavior effect="Invulnerable">ConditionEffect</Behavior>
         <Behavior numShots="3" projectileId="0" cooldown="0.3" type="auto" defaultAngle="0" angle="120">Shoot</Behavior>

@@ -1,3 +1,4 @@
+use crate::content::game::geometry::{GroupSelection, PopulationSelector};
 use crate::content::{Cell, Content, Map};
 use anyhow::{Context, Result, ensure};
 use rand::{Rng, SeedableRng, seq::SliceRandom};
@@ -48,6 +49,20 @@ pub(super) fn generate_for(
         reaper.as_slice(),
         vampires.as_slice(),
     ];
+    let bat_room = |id: &str| {
+        generator
+            .rooms
+            .iter()
+            .filter(|room| room.id == id)
+            .flat_map(|room| &room.groups)
+            .filter(|group| matches!(group.selection, GroupSelection::Weighted))
+            .flat_map(|group| &group.choices)
+            .find(|p| {
+                matches!(&p.population.selector, PopulationSelector::Group { name, .. } if name == "Lair Bats")
+            })
+            .with_context(|| format!("Undead Lair room {id} lacks its weighted Lair Bats population"))
+    };
+    let bats = [bat_room("default")?, bat_room("default-shape-1")?];
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
     let mut rooms = vec![Room {
         x: 0,
@@ -211,8 +226,21 @@ pub(super) fn generate_for(
         }
         if number != 0 && number != entrance {
             sites.shuffle(&mut rng);
-            let family = *families.choose(&mut rng).unwrap();
-            for _ in 0..rng.gen_range(6..=10) {
+            let bats = bats[usize::from(room.round)];
+            let (family, count) = if rng.gen_bool(bats.probability) {
+                // The corridor pass clears these cells; reserve enough surviving sites for the XML count.
+                sites.retain(|&i| {
+                    let (x, y) = (i as i32 % width, i as i32 / width);
+                    !edges
+                        .iter()
+                        .any(|e| (e.x..e.x + e.w).contains(&x) && (e.y..e.y + e.h).contains(&y))
+                });
+                let p = &bats.population;
+                (p.selector.candidates(), rng.gen_range(p.min..=p.max))
+            } else {
+                (*families.choose(&mut rng).unwrap(), rng.gen_range(6..=10))
+            };
+            for _ in 0..count {
                 let i = sites.pop().context("Undead Lair room has no enemy site")?;
                 map.cells[i].object = Some(*family.choose(&mut rng).unwrap());
             }

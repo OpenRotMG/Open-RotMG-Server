@@ -591,7 +591,8 @@
     "name": "Septavius the Ghost God",
     "origin": "data/reference/release-7.0/xml/dungeons/undeadLair.xml:3",
     "changes": [
-      "authored Follow predictive1 -> documented boolean nonzero=true (DOCX38); fractional original intent unresolved, no numeric strength claim"
+      "authored Follow predictive1 -> documented boolean nonzero=true (DOCX38); fractional original intent unresolved, no numeric strength claim",
+      "authored spiral-entry escorts: https://youtu.be/qxxOtynQTEE?t=3 and https://web.archive.org/web/20161209174156id_/http://www.realmeye.com/wiki/septavius-the-ghost-god corroborate the opening cohort distinct from the later phase; moistosaurus/realm-src@1855c017:wServer/logic/db/BehaviorDb.UndeadLair.cs:38-44 and wServer/logic/behaviors/Spawn.cs:22-77 give counts at boss position and entry cadence. Exact original counts, cadence and XP are unverified. A cooldown beyond the spiral prevents within-phase refill; recovered child XP and loot rules unchanged"
     ]
   },
   {

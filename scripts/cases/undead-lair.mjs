@@ -115,8 +115,7 @@ export async function runLair(game,segment){
     await save('phases-observed');
     const bossShots=[...shots.values()].filter(p=>p.owner===boss.id);
     game.check('all four configured Septavius projectile types are observed',[[80,1500],[40,4000],[90,2600],[57,3000]].every(([speed,life])=>bossShots.some(p=>p.speed===speed&&p.lifetime_ms===life)));
-    // XML Septavius summons one owned Ghost wave (actors.xml:9852-9854); the Lair Ghosts are natural dungeon population.
-    game.check('summoned escort wave retains the same boss owner',[...escorts.values()].some(e=>e.kind>=0xdb0&&e.kind<=0xdb2&&e.parent===boss.id));
+    game.check('opening class ghosts and later phase ghosts retain the same boss owner',[[0xdaa,0xdaf],[0xdb0,0xdb2]].every(([lo,hi])=>[...escorts.values()].some(e=>e.kind>=lo&&e.kind<=hi&&e.parent===boss.id)));
     const witness=await observer.observe();
     game.check('late observer remains alive in the same lair through the phase windows',witness.lifecycle.alive&&witness.session.world===entered.view.session.world);
     return;

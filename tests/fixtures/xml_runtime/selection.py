@@ -161,6 +161,13 @@ def actors(ids):
                     leash.text = 'Protect'
                     state.insert(0, leash)
             changes.append('Authored #1465 parent leash: reacquire the living owned Hermit outside 10 tiles; bound charges and return toward the five-tile orbit')
+        if k == 0xd90:
+            spiral = next(n for n in body if n.tag == 'State' and n.attrib['id'] == 'Daisy_attack')
+            for index, (ghost, count) in enumerate([('Archer', 1), ('Knight', 4), ('Mage', 1), ('Rogue', 4), ('Paladin', 1), ('Warrior', 4)], 1):
+                wave = X.Element('Behavior', childIds='Lair Ghost '+ghost, maxChildren=str(count), cooldown='30', startWithMinions='true')
+                wave.text = 'MakeMinions'
+                spiral.insert(index, wave)
+            changes.append('authored spiral-entry escorts: https://youtu.be/qxxOtynQTEE?t=3 and https://web.archive.org/web/20161209174156id_/http://www.realmeye.com/wiki/septavius-the-ghost-god corroborate the opening cohort distinct from the later phase; moistosaurus/realm-src@1855c017:wServer/logic/db/BehaviorDb.UndeadLair.cs:38-44 and wServer/logic/behaviors/Spawn.cs:22-77 give counts at boss position and entry cadence. Exact original counts, cadence and XP are unverified. A cooldown beyond the spiral prevents within-phase refill; recovered child XP and loot rules unchanged')
         if k == 0x1706:
             part1 = next(n for n in body if n.tag == 'State' and n.attrib['id'] == 'Part1')
             wait = next(n for n in part1 if n.tag == 'State' and n.attrib['id'] == 'BigWait')
