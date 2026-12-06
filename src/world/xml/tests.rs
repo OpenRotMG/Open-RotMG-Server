@@ -317,6 +317,69 @@ fn npc_collision_ignores_the_crowd_but_tracks_solids_and_reservations() -> Resul
 }
 
 #[test]
+fn sea_mare_orders_separate_the_sea_horses_at_the_authored_orbit_radius() -> Result<()> {
+    let mut w = flat_nonrealm(Arc::new(crate::world::test_content()));
+    w.prepared_seed = Some(12351);
+    let mare = spawn(&mut w, 0x170a, 64.5, 64.5);
+    let player = crate::world::movement_tests::test_player(&mut w);
+    let p = w.players.get_mut(&player).unwrap();
+    p.newbie_until = 0;
+    p.pos = Pos { x: 67.5, y: 64.5 };
+
+    let mut stacked_at_birth = false;
+    let mut observed = false;
+    for at in (0..=11_300).step_by(50) {
+        w.now = at;
+        w.xml_step()?;
+        let center = w.entities[&mare].pos;
+        let horses: Vec<_> = w
+            .child_entities(mare)
+            .filter(|e| e.kind == 0x1709)
+            .map(|e| e.pos)
+            .collect();
+        if horses.len() != 8 {
+            continue;
+        }
+        stacked_at_birth |= horses.iter().all(|p| p.distance(center) < 0.01);
+        if at % 250 != 0 && at != 11_300 {
+            continue;
+        }
+        let mut pairs = Vec::new();
+        for (i, a) in horses.iter().enumerate() {
+            pairs.extend(horses[i + 1..].iter().map(|b| a.distance(*b)));
+        }
+        pairs.sort_by(f32::total_cmp);
+        let median = (pairs[13] + pairs[14]) / 2.;
+        let radii: Vec<_> = horses.iter().map(|p| p.distance(center)).collect();
+        let orbit = w.xml.orders.iter().find_map(|((issuer, _), order)| {
+            (*issuer == mare).then(|| {
+                let behavior = &order.definition.states[order.state as usize].behaviors[0];
+                assert_eq!(behavior.kind, K::Orbit);
+                n(behavior, F::Radius) as f32
+            })
+        });
+        let close = pairs.iter().filter(|&&d| d < 0.1).count();
+        println!(
+            "{at} ms: orbit={orbit:?} median={median:.2} close pairs={close}/28 radii={radii:.2?}"
+        );
+        if at >= 11_000
+            && let Some(radius) = orbit
+        {
+            observed |= median > radius / 10. && radii.iter().all(|d| (d - radius).abs() < 0.35);
+        }
+    }
+    assert!(
+        stacked_at_birth,
+        "MakeMinions should still spawn at the Mare"
+    );
+    assert!(
+        observed,
+        "eight horses never spread onto the published Orbit ring"
+    );
+    Ok(())
+}
+
+#[test]
 fn stheno_pets_keep_orbiting_past_snake_pit_cover() -> Result<()> {
     use std::f64::consts::{PI, TAU};
     const PET: u16 = 0x918;

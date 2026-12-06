@@ -768,10 +768,41 @@ impl Actor {
     ) -> Result<bool> {
         let mut success = false;
         let definition = Arc::clone(&self.definition);
+        let behaviors = || {
+            self.path.iter().rev().flat_map(|&id| {
+                definition.states[id as usize]
+                    .behaviors
+                    .iter()
+                    .map(move |b| (id, b))
+            })
+        };
+        let mut order_buckets = BTreeMap::<_, Vec<_>>::new();
+        for (_, b) in behaviors() {
+            if b.kind == K::FollowOrders
+                && let Some(bucket) = b.bucket
+            {
+                order_buckets.entry(bucket).or_default();
+            }
+        }
+        if !order_buckets.is_empty() {
+            // An order listener declared before its fallback state must get the first try.
+            for (id, b) in behaviors() {
+                if let Some(bucket) = b.bucket.and_then(|bucket| order_buckets.get_mut(&bucket)) {
+                    bucket.push((id, b));
+                }
+            }
+            for bucket in order_buckets.values_mut() {
+                bucket.sort_unstable_by_key(|(_, b)| std::cmp::Reverse(b.local));
+            }
+        }
         for i in (0..self.path.len()).rev() {
             let id = self.path[i];
             let state = &definition.states[id as usize];
             for b in &state.behaviors {
+                let (id, b) = match b.bucket.and_then(|bucket| order_buckets.get_mut(&bucket)) {
+                    Some(bucket) => bucket.pop().context("missing ordered bucket behavior")?,
+                    None => (id, b),
+                };
                 if b.kind != K::FollowOrders
                     && b.bucket.is_some_and(|bucket| buckets.contains(&bucket))
                 {
