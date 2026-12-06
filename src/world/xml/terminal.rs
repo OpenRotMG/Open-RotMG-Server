@@ -1084,7 +1084,7 @@ impl World {
         if let Some(deadline) = self.bag_expiry.get(&slot.object) {
             ensure!(
                 *deadline > self.now,
-                "native ground container lifetime expired"
+                controller("native ground container lifetime expired")
             );
         }
         if let Some((_, _, Owner::Character(owner), _)) =
@@ -1092,7 +1092,7 @@ impl World {
         {
             ensure!(
                 *owner == character,
-                "private entitlement belongs to original durable character"
+                controller("private entitlement belongs to original durable character")
             );
         }
         Ok(())

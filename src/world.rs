@@ -294,7 +294,33 @@ struct QueuedExperience {
     assists: [Vec<LevelAssist>; 2],
 }
 
-const MAX_QUEUED_ITEM_USES: usize = 8;
+const MAX_QUEUED_INVENTORY_COMMANDS: usize = 8;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum InventoryCommand {
+    Use { time: i32, slot: Slot, pos: Pos },
+    Swap { from: Slot, to: Slot },
+    Drop(Slot),
+}
+
+impl InventoryCommand {
+    fn audit_fields(self, replay: bool) -> (&'static str, serde_json::Value) {
+        match self {
+            Self::Use { time, slot, pos } => (
+                if replay { "queued_item" } else { "item" },
+                serde_json::json!({"time":time,"object":slot.object,"slot":slot.slot,"item":slot.kind,"x":pos.x,"y":pos.y}),
+            ),
+            Self::Swap { from, to } => (
+                if replay { "queued_swap" } else { "swap" },
+                serde_json::json!({"object":from.object,"slot":from.slot,"item":from.kind,"to_object":to.object,"to_slot":to.slot,"to_item":to.kind}),
+            ),
+            Self::Drop(slot) => (
+                if replay { "queued_drop" } else { "drop" },
+                serde_json::json!({"object":slot.object,"slot":slot.slot,"item":slot.kind}),
+            ),
+        }
+    }
+}
 
 pub struct Player {
     spectators: Option<tokio::sync::broadcast::Sender<Packet>>,
@@ -346,7 +372,7 @@ pub struct Player {
     hp_fraction: f32,
     mp_fraction: f32,
     pub pending: bool,
-    queued_item_uses: VecDeque<(Slot, Pos)>,
+    queued_inventory_commands: VecDeque<InventoryCommand>,
     pub experience_queued: i32,
     experience_queue: Option<QueuedExperience>,
     progress_snapshot: Option<Character>,
@@ -527,11 +553,16 @@ impl Player {
             at,
         };
     }
-    fn discard_queued_item_uses(&mut self, id: i32, reason: &'static str) {
-        let count = self.queued_item_uses.len();
+    fn discard_queued_inventory_commands(&mut self, id: i32, reason: &'static str) {
+        let count = self.queued_inventory_commands.len();
         if count != 0 {
-            self.queued_item_uses.clear();
-            tracing::info!(player = id, count, reason, "discarded queued item uses");
+            self.queued_inventory_commands.clear();
+            tracing::info!(
+                player = id,
+                count,
+                reason,
+                "discarded queued inventory commands"
+            );
         }
     }
     fn mark_dying(&mut self, id: i32, killer: String) {
@@ -539,11 +570,11 @@ impl Player {
         self.killer = killer;
         self.bot_goal = None;
         self.bot_aim = None;
-        self.discard_queued_item_uses(id, "death");
+        self.discard_queued_inventory_commands(id, "death");
     }
     fn mark_departing(&mut self, id: i32) {
         self.departing = true;
-        self.discard_queued_item_uses(id, "departure");
+        self.discard_queued_inventory_commands(id, "departure");
     }
     fn quarantine(&mut self, id: i32, error: String) {
         self.persistence_failure = Some(error);
@@ -555,7 +586,7 @@ impl Player {
         }
         // Quarantine remains authoritative even when its diagnostic sink fails.
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.discard_queued_item_uses(id, "quarantine");
+            self.discard_queued_inventory_commands(id, "quarantine");
             let error = self.persistence_failure.as_deref().expect("recorded persistence failure");
             tracing::error!(player=id,account=self.character.account,%error,"character quarantined; avatar and reservations retained");
         }))
@@ -4043,7 +4074,7 @@ impl World {
                 hp_fraction: 0.,
                 mp_fraction: 0.,
                 pending: false,
-                queued_item_uses: VecDeque::new(),
+                queued_inventory_commands: VecDeque::new(),
                 experience_queued: 0,
                 experience_queue: None,
                 progress_snapshot: None,
@@ -4123,7 +4154,7 @@ impl World {
         );
         self.clear_companions(id);
         let mut p = self.players.remove(&id).unwrap();
-        p.discard_queued_item_uses(id, "departure");
+        p.discard_queued_inventory_commands(id, "departure");
         self.xml_clear_player_effects(id, p.character.id);
         if p.controller == Controller::Human {
             crate::audit::flush_combat(true);
@@ -5369,25 +5400,76 @@ impl World {
         slot: Slot,
         pos: Pos,
     ) -> Result<Option<InventoryPlan>> {
-        let p = self.players.get_mut(&id).context("player missing")?;
-        if (p.pending || !p.queued_item_uses.is_empty())
-            && u16::try_from(slot.kind)
-                .ok()
-                .and_then(|kind| self.content.objects.get(&kind))
-                .is_some_and(|item| {
-                    item.abilities.is_empty()
-                        && (item.consumable || matches!(item.activate.as_str(), "Pet" | "PermaPet"))
-                })
-        {
-            Self::validate_item_user(p)?;
-            ensure!(
-                p.queued_item_uses.len() < MAX_QUEUED_ITEM_USES,
-                controller("Too many item uses are waiting for inventory saves.")
-            );
-            // The previous commit can change or unlock this slot; validate the source only on replay.
-            p.queued_item_uses.push_back((slot, pos));
-            return Ok(None);
-        }
+        self.native_inventory_command(id, InventoryCommand::Use { time, slot, pos })
+    }
+    pub(crate) fn native_inventory_command(
+        &mut self,
+        id: i32,
+        command: InventoryCommand,
+    ) -> Result<Option<InventoryPlan>> {
+        self.audit_inventory_command(id, command, false)
+    }
+    fn audit_inventory_command(
+        &mut self,
+        id: i32,
+        command: InventoryCommand,
+        replay: bool,
+    ) -> Result<Option<InventoryPlan>> {
+        let (operation, request) = command.audit_fields(replay);
+        self.audit_native(id, operation, request, |w| {
+            if !replay {
+                let p = w.players.get_mut(&id).context("player missing")?;
+                if (p.pending || !p.queued_inventory_commands.is_empty())
+                    && match command {
+                        InventoryCommand::Use { slot, .. } => u16::try_from(slot.kind)
+                            .ok()
+                            .and_then(|kind| w.content.objects.get(&kind))
+                            .is_some_and(|item| {
+                                item.abilities.is_empty()
+                                    && (item.consumable
+                                        || matches!(item.activate.as_str(), "Pet" | "PermaPet"))
+                            }),
+                        _ => true,
+                    }
+                {
+                    if matches!(command, InventoryCommand::Use { .. }) {
+                        Self::validate_item_user(p)?;
+                    } else {
+                        ensure!(
+                            p.persistence_failure.is_none(),
+                            "inventory owner is quarantined"
+                        );
+                        ensure!(
+                            p.active() && p.character.hp > 0,
+                            controller("dead or departing player cannot move items")
+                        );
+                    }
+                    ensure!(
+                        p.queued_inventory_commands.len() < MAX_QUEUED_INVENTORY_COMMANDS,
+                        controller("Too many inventory commands are waiting for inventory saves.")
+                    );
+                    // Earlier commits can change the slots, so validate and acknowledge only on replay.
+                    p.queued_inventory_commands.push_back(command);
+                    return Ok(None);
+                }
+            }
+            match command {
+                InventoryCommand::Use { slot, pos, .. } if replay => w.use_item(id, slot, pos),
+                InventoryCommand::Use { time, slot, pos } => {
+                    w.use_native_item_now(id, time, slot, pos)
+                }
+                InventoryCommand::Swap { from, to } => w.swap(id, from, to).map(Some),
+                InventoryCommand::Drop(slot) => w.drop_item(id, slot).map(Some),
+            }
+        })
+    }
+    fn use_native_item_now(
+        &mut self,
+        id: i32,
+        time: i32,
+        slot: Slot,
+        pos: Pos,
+    ) -> Result<Option<InventoryPlan>> {
         let ability = slot.kind >= 0
             && slot.slot == 1
             && slot.object == id
@@ -5409,34 +5491,39 @@ impl World {
         }
         plan
     }
-    pub(crate) fn ready_item_users(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+    pub(crate) fn ready_inventory_players(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         self.players.iter().filter_map(|(&id, p)| {
-            (!p.pending && p.active() && p.character.hp > 0 && !p.queued_item_uses.is_empty())
-                .then_some((id, p.character.account))
+            (!p.pending
+                && p.active()
+                && p.character.hp > 0
+                && !p.queued_inventory_commands.is_empty())
+            .then_some((id, p.character.account))
         })
     }
-    pub(crate) fn next_queued_item_use(&mut self, id: i32) -> Result<Option<InventoryPlan>> {
+    pub(crate) fn next_queued_inventory_command(
+        &mut self,
+        id: i32,
+    ) -> Result<Option<InventoryPlan>> {
         loop {
             let p = self.players.get_mut(&id).context("player missing")?;
             if p.pending || !p.active() || p.character.hp <= 0 {
                 return Ok(None);
             }
-            let Some((slot, pos)) = p.queued_item_uses.pop_front() else {
+            let Some(command) = p.queued_inventory_commands.pop_front() else {
                 return Ok(None);
             };
-            match self.audit_native(
-                id,
-                "queued_item",
-                serde_json::json!({"object":slot.object,"slot":slot.slot,"item":slot.kind,"x":pos.x,"y":pos.y}),
-                |w| w.use_item(id, slot, pos),
-            ) {
+            match self.audit_inventory_command(id, command, true) {
                 Ok(Some(plan)) => return Ok(Some(plan)),
-                Ok(None) => bail!("queued item use unexpectedly had no inventory plan"),
+                Ok(None) => bail!(
+                    "queued inventory command unexpectedly had no inventory plan: {command:?}"
+                ),
                 Err(error) => {
-                    tracing::warn!(player=id, item=slot.kind, slot=slot.slot, error=%error, "queued item use rejected");
+                    tracing::warn!(player=id, ?command, error=%error, "queued inventory command rejected");
                     let p = &self.players[&id];
-                    let chat = chat::chat_error(&error.to_string());
-                    send(p, chat.id, chat.body);
+                    if matches!(command, InventoryCommand::Use { .. }) {
+                        let chat = chat::chat_error(&error.to_string());
+                        send(p, chat.id, chat.body);
+                    }
                     send(p, 4, 1i32.to_be_bytes().to_vec());
                     if !rule_rejection(&error) {
                         return Err(error);

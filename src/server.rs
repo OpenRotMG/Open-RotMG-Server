@@ -17,7 +17,8 @@ use crate::{
     store::{InventoryWrite, Store, xml_escape},
     wire::{self, Codec, Packet, Reader, Writer},
     world::{
-        Action, DepartureOutcome, Handle, InventoryPlan, Pos, Slot, TradeAction, TradePlan, World,
+        Action, DepartureOutcome, Handle, InventoryCommand, InventoryPlan, Pos, Slot, TradeAction,
+        TradePlan, World,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -2242,7 +2243,7 @@ async fn handle_inner(
             lifecycle::stage(Stage::Reservation);
             match a
                 .world
-                .call(move |w| w.audit_native(id, "item", serde_json::json!({"time":time,"object":s.object,"slot":s.slot,"item":s.kind,"x":pos.x,"y":pos.y}), |w| w.native_use_item(id, time, s, pos)))
+                .call(move |w| w.native_use_item(id, time, s, pos))
                 .await
             {
                 Ok(Some(plan)) => persist(a, plan).await?,
@@ -2294,37 +2295,29 @@ async fn handle_inner(
                 persist_trade(a, plan).await?;
             }
         }
-        35 => {
-            let slot = slot(&mut r).context(CloseReason::Protocol)?;
+        35 | 65 => {
+            let command = if packet.id == 65 {
+                r.i32()?;
+                r.f32()?;
+                r.f32()?;
+                InventoryCommand::Swap {
+                    from: slot(&mut r).context(CloseReason::Protocol)?,
+                    to: slot(&mut r).context(CloseReason::Protocol)?,
+                }
+            } else {
+                InventoryCommand::Drop(slot(&mut r).context(CloseReason::Protocol)?)
+            };
             r.done()?;
             let id =
-                player.ok_or_else(|| lifecycle::protocol("inventory drop before character"))?;
+                player.ok_or_else(|| lifecycle::protocol("inventory move before character"))?;
             lifecycle::stage(Stage::Reservation);
-            let plan = a
+            if let Some(plan) = a
                 .world
-                .call(move |w| {
-                    w.audit_native(
-                        id,
-                        "drop",
-                        serde_json::json!({"object":slot.object,"slot":slot.slot,"item":slot.kind}),
-                        |w| w.drop_item(id, slot),
-                    )
-                })
-                .await?;
-            persist(a, plan).await?;
-        }
-        65 => {
-            r.i32()?;
-            r.f32()?;
-            r.f32()?;
-            let from = slot(&mut r).context(CloseReason::Protocol)?;
-            let to = slot(&mut r).context(CloseReason::Protocol)?;
-            r.done()?;
-            let id =
-                player.ok_or_else(|| lifecycle::protocol("inventory swap before character"))?;
-            lifecycle::stage(Stage::Reservation);
-            let plan = a.world.call(move |w| w.audit_native(id, "swap", serde_json::json!({"object":from.object,"slot":from.slot,"item":from.kind,"to_object":to.object,"to_slot":to.slot,"to_item":to.kind}), |w| w.swap(id, from, to))).await?;
-            persist(a, plan).await?;
+                .call(move |w| w.native_inventory_command(id, command))
+                .await?
+            {
+                persist(a, plan).await?;
+            }
         }
         33 => {
             let name = r.utf()?;
@@ -3374,15 +3367,15 @@ async fn prune_journal_history(
     Ok(pruned.max(compacted) >= crate::store::world_events::JOURNAL_PRUNE_BATCH)
 }
 enum PendingPlayerWork {
-    ItemUses,
+    InventoryCommand,
     Progress(Box<crate::store::Character>),
 }
 
-async fn persist_queued_item_use(a: &App, id: i32) -> Result<()> {
+async fn persist_queued_inventory_command(a: &App, id: i32) -> Result<()> {
     if let Some(plan) = a
         .world
         .for_player(id)
-        .call(move |w| w.next_queued_item_use(id))
+        .call(move |w| w.next_queued_inventory_command(id))
         .await?
     {
         persist(a, plan).await?;
@@ -3390,20 +3383,20 @@ async fn persist_queued_item_use(a: &App, id: i32) -> Result<()> {
     Ok(())
 }
 
-/// Returns whether queued uses or terminal events were serviced, so the caller can poll again promptly.
+/// Returns whether queued inventory commands or terminal events were serviced, so the caller can poll again promptly.
 pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
-    let mut serviced_items = false;
+    let mut serviced_inventory = false;
     // Commit progress across worlds before death settlement so causal recipients stay durable.
     for world in a.world.worlds() {
         let app = a.clone();
         let Some(work) = world
             .registered_world(move |world| {
                 let mut work = Vec::new();
-                for (id, account) in world.ready_item_users() {
+                for (id, account) in world.ready_inventory_players() {
                     if let Some(guard) =
-                        lifecycle::reserve_player(&app, account, id, "queued_item")?
+                        lifecycle::reserve_player(&app, account, id, "queued_inventory")?
                     {
-                        work.push((guard, id, PendingPlayerWork::ItemUses));
+                        work.push((guard, id, PendingPlayerWork::InventoryCommand));
                     }
                 }
                 let mut owned = BTreeMap::new();
@@ -3437,14 +3430,14 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
         else {
             continue;
         };
-        serviced_items |= work
+        serviced_inventory |= work
             .iter()
-            .any(|(_, _, work)| matches!(work, PendingPlayerWork::ItemUses));
+            .any(|(_, _, work)| matches!(work, PendingPlayerWork::InventoryCommand));
         // Every plan already holds its account; serial completion makes native input wait for unrelated saves.
         futures_util::future::join_all(work.into_iter().map(|(guard, id, work)| async move {
             if let Err(error) = lifecycle::complete(guard, move |a| async move {
                 match work {
-                    PendingPlayerWork::ItemUses => persist_queued_item_use(&a, id).await,
+                    PendingPlayerWork::InventoryCommand => persist_queued_inventory_command(&a, id).await,
                     PendingPlayerWork::Progress(snapshot) => persist_progress_inner(&a, id, *snapshot).await,
                 }
             })
@@ -3691,7 +3684,7 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
             }
         }
     }
-    Ok(drained || serviced_items)
+    Ok(drained || serviced_inventory)
 }
 fn client_assets(client: &std::path::Path) -> Router<App> {
     let mut router = Router::new();

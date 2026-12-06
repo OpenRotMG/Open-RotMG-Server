@@ -170,10 +170,12 @@ async fn realm_progress_starts_each_owned_save_before_waiting_for_other_accounts
 }
 
 #[tokio::test]
-async fn native_item_use_waits_for_prior_inventory_publication_and_commits_once() {
+async fn native_inventory_queue_commits_swap_then_potion_use_then_drop_once() {
     let (_dir, mut app) = fixture();
-    let (owner, id, mut saved) = avatar(&app, "deferred-native-use").await;
+    let (owner, id, mut saved) = avatar(&app, "deferred-native-inventory").await;
+    let ring = 0xa2b;
     saved.items[5] = 0xa23;
+    saved.items[7] = ring;
     assert_eq!(saved.items[4], 0xa22);
     saved.revision = app
         .store
@@ -227,14 +229,22 @@ async fn native_item_use_waits_for_prior_inventory_publication_and_commits_once(
         player: Some(id),
         ..Session::default()
     };
-    let mut body = Writer::new();
-    body.i32(2).i32(id).u8(5).i16(0xa23).f32(pos.x).f32(pos.y);
+    let mut swap = Writer::new();
+    swap.i32(2)
+        .f32(pos.x)
+        .f32(pos.y)
+        .i32(id)
+        .u8(5)
+        .i16(0xa23)
+        .i32(id)
+        .u8(6)
+        .i16(-1);
     handle(
         &mut app,
         vec![(
             Packet {
-                id: 30,
-                body: body.0,
+                id: 65,
+                body: swap.0,
             },
             std::time::Instant::now(),
         )],
@@ -256,18 +266,57 @@ async fn native_item_use_waits_for_prior_inventory_publication_and_commits_once(
     .await
     .unwrap();
     let applied = app.store.load(saved.account, saved.id).await.unwrap();
-    assert_eq!(applied.items[4..6], [-1, 0xa23]);
+    assert_eq!(applied.items[4..8], [-1, 0xa23, -1, ring]);
     assert_eq!(applied.revision, saved.revision + 1);
-    assert!(persistence_tick(&app).await.unwrap());
+    let mut potion = Writer::new();
+    potion.i32(3).i32(id).u8(6).i16(0xa23).f32(pos.x).f32(pos.y);
+    let mut drop = Writer::new();
+    drop.i32(id).u8(7).i16(ring as i16);
+    for (packet, body) in [(30, potion.0), (35, drop.0)] {
+        handle(
+            &mut app,
+            vec![(Packet { id: packet, body }, std::time::Instant::now())],
+            &mut session,
+            &tx,
+            &lost,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        app.store.load(saved.account, saved.id).await.unwrap(),
+        applied
+    );
+    for (offset, expected) in [[-1, 0xa23, ring], [-1, -1, ring], [-1, -1, -1]]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(persistence_tick(&app).await.unwrap());
+        let applied = app.store.load(saved.account, saved.id).await.unwrap();
+        assert_eq!(applied.items[5..8], expected);
+        assert_eq!(applied.revision, saved.revision + 2 + offset as i32);
+    }
     assert!(!persistence_tick(&app).await.unwrap());
-    let applied = app.store.load(saved.account, saved.id).await.unwrap();
-    assert_eq!(applied.items[4..6], [-1, -1]);
-    assert_eq!(applied.revision, saved.revision + 2);
+    app.world
+        .for_player(id)
+        .call(move |w| {
+            let dropped = w
+                .entities
+                .values()
+                .filter(|bag| bag.items.first() == Some(&ring))
+                .collect::<Vec<_>>();
+            assert_eq!(dropped.len(), 1);
+            assert!(!dropped[0].reserved);
+            assert!(w.players[&id].character.mp > 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
     let results: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
         .filter(|packet| packet.id == 4)
         .map(|packet| packet.body)
         .collect();
-    assert_eq!(results, [0i32.to_be_bytes(), 0i32.to_be_bytes()]);
+    assert_eq!(results, [0i32.to_be_bytes(); 4]);
     session
         .account
         .take()
