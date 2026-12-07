@@ -119,6 +119,12 @@ game.openrotmg.org {
         }
     }
     handle {
+        # API calls only accept the openrotmg.org origin, so pages opened here could not log in; CCTV is bound to this origin.
+        @stray_page {
+            header Sec-Fetch-Dest document
+            not path /cctv /cctv/*
+        }
+        redir @stray_page https://openrotmg.org{uri} 308
         root * /opt/openrotmg/site
         file_server
     }
