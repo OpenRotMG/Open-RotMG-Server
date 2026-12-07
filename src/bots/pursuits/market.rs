@@ -1724,17 +1724,22 @@ fn fair(q: &[Goods; 2], c: &Content) -> bool {
         Ok(true)
     )
 }
-/// A peer WINDOW pays for `want` with at least the asked goods, or with one money kind whose lowest
-/// value covers the highest value `want` could have. Mixed baskets stay unpriced.
+/// A peer WINDOW pays for `want` with at least the asked goods (any extras must be money), or with
+/// one money kind whose lowest value covers the highest value `want` could have. Other mixed
+/// baskets stay unpriced.
 pub(crate) fn pays(c: &Content, want: &Goods, items: &[i32], offer: &[bool; 12]) -> bool {
     let paid: Vec<i32> = (4..12).filter(|i| offer[*i]).map(|i| items[i]).collect();
-    if offer[..4].contains(&true) || paid.is_empty() || paid.iter().any(|k| *k != paid[0]) {
+    if offer[..4].contains(&true) || paid.is_empty() {
+        return false;
+    }
+    let asked = paid.iter().filter(|k| **k == want.kind).count() as u64;
+    if asked >= u64::from(want.quantity) {
+        return paid.iter().all(|k| *k == want.kind || money(c, *k));
+    }
+    if paid.iter().any(|k| *k != paid[0]) {
         return false;
     }
     let count = paid.len() as u64;
-    if paid[0] == want.kind {
-        return count >= u64::from(want.quantity);
-    }
     money(c, paid[0])
         && matches!(
             (c.item_values.quote_range(paid[0]), c.item_values.quote_range(want.kind)),

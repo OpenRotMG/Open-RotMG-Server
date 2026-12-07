@@ -556,6 +556,23 @@ fn windows_pay_with_asked_goods_or_one_money_kind_worth_at_least_as_much() {
 }
 
 #[test]
+fn windows_paying_the_asked_potion_plus_another_potion_are_accepted() {
+    // Report: Doc asked 1 Potion of Attack for 2 Golden Shields, then refused Defense + Attack.
+    let c = Content::load(Path::new("data")).unwrap();
+    let mut items = vec![-1; 12];
+    let mut offer = [false; 12];
+    for (i, kind) in [DEFENSE, 0xa1f].into_iter().enumerate() {
+        (items[4 + i], offer[4 + i]) = (kind, true);
+    }
+    assert!(pays(&c, &goods(0xa1f, 1), &items, &offer));
+    items[5] = 2563;
+    assert!(
+        !pays(&c, &goods(0xa1f, 1), &items, &offer),
+        "ordinary gear is not money"
+    );
+}
+
+#[test]
 fn bots_never_offer_ordinary_gear_as_payment_for_gear() {
     // Live: a bot offered 2 Rings of Superior Health for a Ring of Paramount Health; the footage only shows gear sold for potions or money items.
     let c = Content::load(Path::new("data")).unwrap();
