@@ -40,7 +40,9 @@ impl World {
         self.xml_geometry(kind, pos, GeometryUse::Birth, ignored, None)
     }
     pub(super) fn xml_npc_walkable(&self, scope: Scope, pos: Pos) -> Result<bool> {
-        let actor = self.xml_scope(scope)?;
+        self.xml_motion_walkable(self.xml_scope(scope)?, pos)
+    }
+    pub(super) fn xml_motion_walkable(&self, actor: &Entity, pos: Pos) -> Result<bool> {
         self.xml_geometry(
             actor.kind,
             pos,
@@ -129,17 +131,18 @@ impl World {
             return Ok(true);
         }
         let ground = ground.unwrap_or(cell.ground);
-        ensure!(
-            self.content.grounds.contains_key(&ground),
-            "native geometry references absent ground {ground}"
-        );
+        let ground_speed = self
+            .content
+            .grounds
+            .get(&ground)
+            .with_context(|| format!("native geometry references absent ground {ground}"))?;
         if self.content.void_grounds.contains(&ground) {
             return Ok(false);
         }
         let object = self.content.get(kind)?;
         let definition = self.xml_game().definitions.get(&kind);
         let is_npc = definition.is_some_and(|d| d.disposition == Disposition::Active);
-        if self.content.grounds[&ground] <= 0. && !object.flying {
+        if *ground_speed <= 0. && !object.flying {
             let initial_grant = || {
                 definition.is_some_and(|d| {
                     grants_ground(

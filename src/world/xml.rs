@@ -876,7 +876,7 @@ impl World {
             );
             near.extend(&roaming_gods);
         }
-        let ids: BTreeSet<_> = self
+        let mut ids: Vec<_> = self
             .xml
             .awake
             .union(&near)
@@ -891,9 +891,13 @@ impl World {
                             .is_some_and(|d| d.disposition == Disposition::Active)
                 })
             })
-            .chain(self.xml.retry_terminals.iter().copied())
-            .chain(self.xml.retry_admissions.iter().copied())
             .collect();
+        if !self.xml.retry_terminals.is_empty() || !self.xml.retry_admissions.is_empty() {
+            ids.extend(&self.xml.retry_terminals);
+            ids.extend(&self.xml.retry_admissions);
+            ids.sort_unstable();
+            ids.dedup();
+        }
         let mut quarantined = Vec::new();
         for id in ids {
             if self
@@ -904,27 +908,25 @@ impl World {
             {
                 continue;
             }
-            if !self.entities.contains_key(&id) && !self.xml.retry_terminals.contains(&id) {
-                continue;
-            }
-            if self.xml.retry_terminals.contains(&id) || self.xml.retry_admissions.contains(&id) {
+            let retry_terminal = self.xml.retry_terminals.contains(&id);
+            let e = self.entities.get(&id);
+            if retry_terminal || (e.is_some() && self.xml.retry_admissions.contains(&id)) {
                 self.xml_retry_held(id)?;
                 continue;
             }
-            let mut actor = self.xml_actor(id)?;
-            let e = &self.entities[&id];
+            let Some(e) = e else { continue };
+            let (pos, has_parent, activated) = (e.pos, e.parent.is_some(), e.activated.is_some());
             let flags = e.conditions(self.now);
+            let mut actor = self.xml_actor(id)?;
             let dormant = !roaming_gods.contains(&id)
                 && self
                     .players
                     .values()
-                    .all(|p| !eligible(p) || p.pos.distance(e.pos) > NPC_ACTIVE_RADIUS)
-                && !self.xml_owned_leash_is_outside(e);
-            if !dormant {
+                    .all(|p| !eligible(p) || p.pos.distance(pos) > NPC_ACTIVE_RADIUS)
+                && !(has_parent && self.xml_owned_leash_is_outside(&self.entities[&id]));
+            if !dormant && !activated {
                 // Population reinforcement clocks, Oryx family counts and diagnostics read first non-dormant tick as activation.
-                let now = self.now;
-                let e = self.entities.get_mut(&id).unwrap();
-                e.activated.get_or_insert(now);
+                self.entities.get_mut(&id).unwrap().activated = Some(self.now);
             }
             let result = actor.tick(
                 Frame {

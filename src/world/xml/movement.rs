@@ -569,7 +569,7 @@ impl World {
                 candidate.x.is_finite() && candidate.y.is_finite(),
                 "unrepresentable initial accelerating motion"
             );
-            return self.xml_npc_walkable(step.token.scope, candidate);
+            return self.xml_motion_walkable(e, candidate);
         }
         if limit.is_some_and(|r| r <= 0.00001) || speed == 0. {
             return Ok(false);
@@ -588,7 +588,7 @@ impl World {
                 next.x,
                 next.y
             );
-            return Ok(self.xml_npc_walkable(step.token.scope, next)?
+            return Ok(self.xml_motion_walkable(e, next)?
                 && (b.kind != K::Wander
                     || !flag(b, F::AvoidWater)
                     || !self
@@ -609,13 +609,16 @@ impl World {
             next.x,
             next.y
         );
-        if !matches!(b.kind, K::BackAndForth | K::Orbit)
-            && !self.xml_npc_walkable(step.token.scope, next)?
-        {
-            if b.kind == K::Wander {
-                self.xml.motions.remove(&step.token);
+        let tile = |p: Pos| (p.x.floor(), p.y.floor());
+        let mut walkable_tile = None;
+        if !matches!(b.kind, K::BackAndForth | K::Orbit) {
+            if !self.xml_motion_walkable(e, next)? {
+                if b.kind == K::Wander {
+                    self.xml.motions.remove(&step.token);
+                }
+                return Ok(false);
             }
-            return Ok(false);
+            walkable_tile = Some(tile(next));
         }
         let count = (distance / 0.1).ceil().max(1.);
         let max_count =
@@ -630,6 +633,7 @@ impl World {
                 .cell(p.x, p.y)
                 .is_some_and(|c| self.content.sinking_grounds.contains(&c.ground))
         };
+        let avoid_water = b.kind == K::Wander && flag(b, F::AvoidWater);
         let mut clear = true;
         for i in 1..=samples {
             let p = if i == samples {
@@ -640,12 +644,15 @@ impl World {
                     y: pos.y + (next.y - pos.y) * i as f32 / samples as f32,
                 }
             };
-            if !self.xml_npc_walkable(step.token.scope, p)?
-                || ((b.kind == K::Wander && flag(b, F::AvoidWater)) && water(p))
+            // Terrain, activation and obstructions are unchanged within this motion attempt.
+            let sample_tile = Some(tile(p));
+            if (walkable_tile != sample_tile && !self.xml_motion_walkable(e, p)?)
+                || (avoid_water && water(p))
             {
                 clear = false;
                 break;
             }
+            walkable_tile = sample_tile;
         }
         if !clear {
             // Recovered behavior.cc:1625 reverses at a blocked endpoint without resetting the center.

@@ -587,6 +587,27 @@ fn fixture(body: &str) -> (World, i32, i32) {
 }
 
 #[test]
+fn xml_move_rechecks_intermediate_tiles_after_a_reservation_changes() -> Result<()> {
+    let (mut world, _, mover) =
+        fixture(r#"<Behavior speed="8" distance="8" angle="0" cooldown="0">Move</Behavior>"#);
+    let blocker = spawn(&mut world, 0x601, 65.5, 64.5);
+    world.now += 50;
+    world.xml_step()?;
+    assert_eq!(world.entities[&mover].pos.x, 64.5);
+
+    world.set_entity_reserved(blocker, true).unwrap();
+    world.now += 50;
+    world.xml_step()?;
+    assert_eq!(world.entities[&mover].pos.x, 64.5);
+
+    world.set_entity_reserved(blocker, false).unwrap();
+    world.now += 50;
+    world.xml_step()?;
+    assert_eq!(world.entities[&mover].pos.x, 66.5);
+    Ok(())
+}
+
+#[test]
 fn exist_and_none_exist_use_other_live_entities_of_the_requested_kinds() -> Result<()> {
     let mut w = flat_nonrealm(Arc::new(crate::world::test_content()));
     let id = spawn(&mut w, 0x600, 10.5, 10.5);

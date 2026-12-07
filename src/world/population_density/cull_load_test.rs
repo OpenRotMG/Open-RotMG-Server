@@ -4,6 +4,16 @@ use sha2::{Digest, Sha256};
 #[test]
 #[ignore = "full FSoD Realm load and timing fixture"]
 fn fsod_godlands_cull() -> Result<()> {
+    fsod_load(true)
+}
+
+#[test]
+#[ignore = "full FSoD Realm NPC benchmark and replay"]
+fn fsod_npc_phase() -> Result<()> {
+    fsod_load(false)
+}
+
+fn fsod_load(cull: bool) -> Result<()> {
     let content = Arc::new(test_content());
     let sources = crate::terrain::realms::linked_sources(&content)?
         .into_iter()
@@ -13,6 +23,7 @@ fn fsod_godlands_cull() -> Result<()> {
     let world = directory.worlds.get_mut(&-3).unwrap();
     let target = world.population_regions[1].target;
     assert_eq!(target, 2117);
+    let desired = if cull { 3182 } else { target * 140 / 100 };
     let mut counted = world.oryx_counted(1).len();
     let breedable: Vec<_> = world.population_regions[1]
         .kinds
@@ -20,9 +31,9 @@ fn fsod_godlands_cull() -> Result<()> {
         .copied()
         .filter(|kind| world.realm_rules().unwrap().reproduction.contains_key(kind))
         .collect();
-    while counted < 3182 {
+    while counted < desired {
         let kind = *breedable.choose(&mut world.rng).unwrap();
-        if counted < 3170 {
+        if counted < desired - 12 {
             counted += world.spawn_population_group(1, kind)?;
         } else {
             let pos = *world.population_regions[1]
@@ -33,18 +44,37 @@ fn fsod_godlands_cull() -> Result<()> {
             counted += 1;
         }
     }
-    assert_eq!(world.oryx_counted(1).len(), 3182);
+    assert_eq!(world.oryx_counted(1).len(), desired);
 
     let player = movement_tests::test_player(world);
     let template = world.players[&player].character.clone();
     let mut receivers = Vec::new();
     let sites = world.godland_route.clone();
-    for i in 0..45 {
+    let human = if cull { 5 } else { 3 };
+    let participants = human + 40;
+    let godlands = if cull {
+        participants
+    } else {
+        participants - 10
+    };
+    for i in 0..participants {
+        let pos = if i < godlands {
+            sites[i * sites.len() / godlands]
+        } else {
+            let shore = &world.population_regions[12].sites;
+            shore[(i - godlands) * shore.len() / (participants - godlands)]
+        };
         let mut ch = template.clone();
-        ch.id = i + 2;
+        ch.id = i as i32 + 2;
         ch.account = ch.id;
         ch.name = format!("Culler{i}");
-        let controller = if i < 5 {
+        if !cull {
+            let caps = world.content.classes[&ch.class].caps;
+            ch.base[0] = caps[0];
+            ch.base[3] = caps[3];
+            ch.hp = caps[0];
+        }
+        let controller = if i < human {
             Controller::Human
         } else {
             Controller::Autonomous
@@ -57,10 +87,10 @@ fn fsod_godlands_cull() -> Result<()> {
         } else {
             None
         };
-        world.enter_admitted(
+        let id = world.enter_admitted(
             ch,
             output,
-            Some(sites[i as usize * sites.len() / 45]),
+            Some(pos),
             AccountPresentation {
                 guild: None,
                 credits: 100,
@@ -71,6 +101,10 @@ fn fsod_godlands_cull() -> Result<()> {
             None,
             controller,
         )?;
+        if !cull {
+            // Model inhabitants already farming rather than the post-entry targeting grace period.
+            world.players.get_mut(&id).unwrap().newbie_until = 0;
+        }
     }
     eprintln!(
         "FSoD fixture: {} actors, {} entities, {} players; {} Godlands roots",
@@ -84,7 +118,14 @@ fn fsod_godlands_cull() -> Result<()> {
     world.population_next = 1050;
     let mut packets = Sha256::new();
     let mut npc = Vec::new();
-    for tick in 1..=40 {
+    let mut steps = Vec::new();
+    for tick in 1..=if cull { 40 } else { 80 } {
+        if !cull {
+            // Keep the player footprint under test instead of benchmarking an emptying Realm.
+            for p in world.players.values_mut().filter(|p| xml::eligible(p)) {
+                p.character.hp = p.character.base[0];
+            }
+        }
         world.performance.borrow_mut().begin_capture();
         world.step();
         let phases = world.performance.borrow_mut().end_capture();
@@ -95,9 +136,10 @@ fn fsod_godlands_cull() -> Result<()> {
                 .as_secs_f64()
                 * 1000.
         };
-        if (6..21).contains(&tick) {
+        if (cull && (6..21).contains(&tick)) || (!cull && tick > 10) {
             npc.push(cpu_ms("npc"));
-        } else if tick == 21 {
+            steps.push(cpu_ms("step"));
+        } else if cull && tick == 21 {
             let survivors = world.oryx_counted(1).len();
             assert_eq!(
                 survivors, target,
@@ -120,12 +162,27 @@ fn fsod_godlands_cull() -> Result<()> {
             }
         }
     }
-    npc.sort_by(f64::total_cmp);
-    eprintln!(
-        "NPC CPU before cull (15 ticks): {:.3} ms median, {:.3} ms mean",
-        npc[npc.len() / 2],
-        npc.iter().sum::<f64>() / npc.len() as f64
-    );
+    if !cull {
+        let active = world.players.values().filter(|p| xml::eligible(p)).count();
+        eprintln!(
+            "End of 80 ticks: {active} active players; {} Godlands roots",
+            world.oryx_counted(1).len()
+        );
+    }
+    let npc_label = if cull {
+        "NPC CPU before cull"
+    } else {
+        "NPC CPU"
+    };
+    for (phase, mut samples) in [(npc_label, npc), ("Step CPU", steps)] {
+        samples.sort_by(f64::total_cmp);
+        eprintln!(
+            "{phase} ({} ticks): {:.3} ms median, {:.3} ms mean",
+            samples.len(),
+            (samples[samples.len() / 2] + samples[(samples.len() - 1) / 2]) / 2.,
+            samples.iter().sum::<f64>() / samples.len() as f64
+        );
+    }
     let mut state = Sha256::new();
     for e in world.entities.values() {
         state.update(serde_json::to_vec(&(
@@ -175,14 +232,20 @@ fn fsod_godlands_cull() -> Result<()> {
     let state = format!("{:x}", state.finalize());
     let packets = format!("{:x}", packets.finalize());
     eprintln!("world SHA256 {state}; packet SHA256 {packets}");
-    // Fixed-seed c1288952 oracle: tick 21 culls, then 19 normal ticks exercise the surviving state.
-    assert_eq!(
-        state,
-        "70960834fdbacb49204957a5ddd831a52ec767be7b260c5958ed9813bc7b09a7"
-    );
-    assert_eq!(
-        packets,
-        "d73eaf2007890679c9eaf9ea33752f298c523ebe51d8d24eac010d06f05f54f6"
-    );
+    let (expected_state, expected_packets) = if cull {
+        // Fixed-seed c1288952 oracle: one cull tick followed by 19 normal ticks.
+        (
+            "70960834fdbacb49204957a5ddd831a52ec767be7b260c5958ed9813bc7b09a7",
+            "d73eaf2007890679c9eaf9ea33752f298c523ebe51d8d24eac010d06f05f54f6",
+        )
+    } else {
+        // Fixed-seed f1248119 oracle: 80 ticks at about 140% Godlands density.
+        (
+            "2213f30072b0e069f270d00ea8a3e41d9c767620331b4e8999fc5dcada0151c6",
+            "e6e77af168ac1e4e14e8df9cba7d9ab58c53c3bc667d5202fa7efa9e83166d75",
+        )
+    };
+    assert_eq!(state, expected_state);
+    assert_eq!(packets, expected_packets);
     Ok(())
 }
