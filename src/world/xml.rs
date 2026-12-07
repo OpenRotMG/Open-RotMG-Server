@@ -735,26 +735,42 @@ impl World {
         .map(Box::new)
     }
 
-    pub(super) fn xml_forget(&mut self, id: i32) {
-        self.xml.portals.remove(&id);
-        let own: Vec<_> = (self.xml.active.range(self.xml_actor_scopes(id)))
-            .map(|(scope, _)| *scope)
-            .collect();
+    pub(super) fn xml_forget(&mut self, ids: &mut [i32]) {
+        if ids.is_empty() {
+            return;
+        }
+        ids.sort_unstable();
+        let removed = |id| ids.binary_search(&id).is_ok();
+        let mut own = Vec::new();
+        for &id in ids.iter() {
+            self.xml.portals.remove(&id);
+            own.extend(
+                self.xml
+                    .active
+                    .range(self.xml_actor_scopes(id))
+                    .map(|(scope, _)| *scope),
+            );
+        }
         for scope in own {
             self.xml.active.remove(&scope);
         }
-        let issued = self.xml_revoke_scopes(|s| s.identity.actor == id || s.issuer == id);
+        // Revocation only discards effects; aura and interest projections need the surviving scopes, not each intermediate set.
+        let issued = self.xml_revoke_scopes(|s| removed(s.identity.actor) || removed(s.issuer));
         self.xml_withdraw_orders(issued);
-        self.xml.actors.remove(&id);
-        self.xml.identities.remove(&id);
-        self.xml.retry_admissions.remove(&id);
-        self.xml.condition_base.retain(|(actor, _), _| *actor != id);
-        self.xml.sizes.remove(&id);
-        self.xml.visible.remove(&id);
-        self.xml.unstarted.remove(&id);
+        for &id in ids.iter() {
+            self.xml.actors.remove(&id);
+            self.xml.identities.remove(&id);
+            self.xml.retry_admissions.remove(&id);
+            self.xml.sizes.remove(&id);
+            self.xml.visible.remove(&id);
+            self.xml.unstarted.remove(&id);
+        }
+        self.xml
+            .condition_base
+            .retain(|(actor, _), _| !removed(*actor));
         self.xml
             .admissions
-            .retain(|k, _| k.owner.scope.identity.actor != id);
+            .retain(|k, _| !removed(k.owner.scope.identity.actor));
     }
     fn xml_scope(&self, scope: Scope) -> Result<&Entity> {
         self.xml_check_catalog()?;

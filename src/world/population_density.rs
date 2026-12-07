@@ -350,14 +350,11 @@ impl World {
                 let on = |pos: Pos| self.godland_tiles.contains(&(pos.x as i16, pos.y as i16));
                 let counted = self.oryx_counted(1);
                 let gods: Vec<_> = self
-                    .entities
-                    .values()
-                    .filter(|e| {
-                        self.content
-                            .objects
-                            .get(&e.kind)
-                            .is_some_and(|o| o.god && o.terrain == 1)
-                    })
+                    .content
+                    .objects
+                    .iter()
+                    .filter(|(_, o)| o.god && o.terrain == 1)
+                    .flat_map(|(&kind, _)| self.entities.of_kind(kind))
                     .map(|e| e.pos)
                     .collect();
                 for &pos in gods.iter().filter(|pos| on(**pos)) {
@@ -557,25 +554,30 @@ impl World {
             })
             .take(excess)
             .collect();
+        let mut detached = Vec::with_capacity(culled.len());
+        let mut detach = |world: &mut Self, id| {
+            world.detach_entity(id);
+            detached.push(id);
+        };
         for &id in &culled {
             let Some(e) = self.entities.get(&id) else {
                 continue;
             };
             // A never-active leader takes its uncounted, not-yet-summoned family with it.
-            let family: Vec<_> = match e.camp {
-                Some(camp)
-                    if e.activated.is_none()
-                        && self.camps[camp].start
-                            == e.population_slot.expect("population body lacks its slot") =>
-                {
-                    self.camp_members(camp).map(|e| e.id).collect()
+            if let Some(camp) = e.camp
+                && e.activated.is_none()
+                && self.camps[camp].start
+                    == e.population_slot.expect("population body lacks its slot")
+            {
+                let family: Vec<_> = self.camp_members(camp).map(|e| e.id).collect();
+                for member in family {
+                    detach(self, member);
                 }
-                _ => vec![id],
-            };
-            for member in family {
-                self.remove_entity(member);
+            } else {
+                detach(self, id);
             }
         }
+        self.xml_forget(&mut detached);
         tracing::info!(
             terrain,
             culled = culled.len(),
@@ -960,5 +962,45 @@ fn culling_an_overgrown_godlands_keeps_every_species() -> Result<()> {
     world.cull_population(1, &BTreeMap::new());
     assert!(count(world, &[0x652]) * 4 > sprite_gods);
     assert_eq!(count(world, &[0x6d8, 0x905]), unbred);
+    Ok(())
+}
+
+#[cfg(test)]
+mod cull_load_test;
+
+#[cfg(test)]
+#[test]
+fn cull_drops_visible_retirements_through_the_normal_update() -> Result<()> {
+    let (mut world, player) = movement_tests::fixture(0x18, false);
+    let (packets, mut received) = mpsc::channel(8);
+    let (lost, _) = watch::channel(None);
+    world.players.get_mut(&player).unwrap().tx = Some(Output { packets, lost });
+    let mut god = |x| world.place_population_solo(0x651, Pos { x, y: 8.5 });
+    let protected = god(10.5)?;
+    let reserved = god(24.5)?;
+    let culled = [god(23.5)?, god(24.)?];
+    world.set_entity_reserved(reserved, true).unwrap();
+    world.population_regions[1].target = 2;
+    world.updates(player, true)?;
+    assert!(
+        culled
+            .iter()
+            .all(|id| world.players[&player].known.contains(id))
+    );
+    while received.try_recv().is_ok() {}
+
+    world.cull_population(1, &BTreeMap::new());
+    assert_eq!(world.oryx_counted(1), [protected, reserved]);
+    assert!(received.try_recv().is_err());
+    world.updates(player, false)?;
+    let packet = received.try_recv()?;
+    let mut expected = Writer::new();
+    expected.i16(0).i16(0).i16(2).i32(culled[0]).i32(culled[1]);
+    assert_eq!((packet.id, packet.body), (wire::UPDATE, expected.0));
+    assert!(
+        culled
+            .iter()
+            .all(|id| !world.players[&player].known.contains(id))
+    );
     Ok(())
 }

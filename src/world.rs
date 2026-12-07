@@ -3793,6 +3793,11 @@ impl World {
         Ok(pos)
     }
     pub(crate) fn remove_entity(&mut self, id: i32) -> Entity {
+        let entity = self.detach_entity(id);
+        self.xml_forget(&mut [id]);
+        entity
+    }
+    fn detach_entity(&mut self, id: i32) -> Entity {
         assert!(
             !self.entities[&id].reserved,
             "cannot remove a reserved container"
@@ -3847,7 +3852,6 @@ impl World {
                 .expect("population count underflow");
         }
         self.population_children.remove(&id);
-        self.xml_forget(id);
         self.bag_expiry.remove(&id);
         if let Some(camp) = entity.camp {
             tracing::debug!(

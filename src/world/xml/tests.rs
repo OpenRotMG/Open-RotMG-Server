@@ -1231,3 +1231,82 @@ fn child_counts_follow_adoption_reparenting_and_removal() {
     w.remove_entity(child);
     assert_eq!(w.xml_owned_count(second), 0);
 }
+
+#[test]
+fn batched_xml_forget_withdraws_nested_orders_and_keeps_surviving_effects() -> Result<()> {
+    use crate::condition::{SLOWED, WEAK, bit};
+
+    let (mut w, player, issuer) = fixture(r#"<Behavior speed="1">Wander</Behavior>"#);
+    let second = spawn(&mut w, 0x600, 60.5, 60.5);
+    let relay = spawn(&mut w, 0x600, 61.5, 60.5);
+    let listener = spawn(&mut w, 0x600, 62.5, 60.5);
+    let own = |id| -> Result<Scope> {
+        Ok(Scope {
+            identity: w.xml_identity(id)?,
+            issuer: id,
+            order: None,
+            listener: None,
+            generation: 0,
+        })
+    };
+    let listen = |id, issuer| -> Result<Scope> {
+        Ok(Scope {
+            issuer,
+            order: Some(1),
+            listener: Some(2),
+            generation: 3,
+            ..own(id)?
+        })
+    };
+    let top = own(issuer)?;
+    let inherited = listen(relay, issuer)?;
+    let downstream = listen(listener, relay)?;
+    let live = Token {
+        scope: own(listener)?,
+        local: 0,
+    };
+    let forgotten = Token {
+        scope: own(second)?,
+        local: 0,
+    };
+    let nested = Token {
+        scope: downstream,
+        local: 0,
+    };
+    let definition = w.xml_game().definitions[&0x601].clone();
+    let state = definition.root;
+    for scope in [top, inherited] {
+        w.xml.orders.insert(
+            (scope.identity.actor, 1),
+            Published {
+                scope,
+                definition: Arc::new(definition.clone()),
+                state,
+                generation: 3,
+                targets: None,
+            },
+        );
+    }
+    for scope in [inherited, downstream] {
+        w.xml.listening.insert(scope, BTreeSet::from([state]));
+    }
+    w.xml_refresh_interest(listener)?;
+    assert!(w.xml.visible.contains(&listener));
+    w.xml_condition(nested, &Condition::Selected(WEAK), true)?;
+    w.xml_condition(live, &Condition::Selected(SLOWED), true)?;
+    for (token, condition) in [(nested, WEAK), (forgotten, WEAK), (live, SLOWED)] {
+        w.xml.auras.insert((token, player, condition), 50);
+    }
+    w.xml_refresh_auras();
+    assert_eq!(w.players[&player].xml_conditions, bit(WEAK) | bit(SLOWED));
+
+    w.detach_entity(second);
+    w.detach_entity(issuer);
+    w.xml_forget(&mut [second, issuer]);
+
+    assert!(w.xml.orders.is_empty() && w.xml.listening.is_empty());
+    assert!(!w.xml.visible.contains(&listener));
+    assert_eq!(w.entities[&listener].condition, bit(SLOWED));
+    assert_eq!(w.players[&player].xml_conditions, bit(SLOWED));
+    Ok(())
+}
