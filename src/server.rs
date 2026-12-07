@@ -17,8 +17,8 @@ use crate::{
     store::{InventoryWrite, Store, xml_escape},
     wire::{self, Codec, Packet, Reader, Writer},
     world::{
-        Action, DepartureOutcome, Handle, InventoryCommand, InventoryPlan, Pos, Slot, TradeAction,
-        TradePlan, World,
+        Action, DepartureOutcome, Handle, InventoryCommand, InventoryPlan, PendingDeath, Pos, Slot,
+        TradeAction, TradePlan, World,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -609,6 +609,17 @@ async fn discord_realm_liches(
     )
 }
 
+async fn discord_deaths(
+    State(a): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = hiscores::private_denial(&a, peer, &headers) {
+        return response;
+    }
+    hiscores::json_result(a.store.discord_deaths())
+}
+
 async fn critical_incident(
     State(a): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1161,12 +1172,13 @@ async fn persist_progress_inner(a: &App, id: i32, snapshot: crate::store::Charac
     Ok(())
 }
 
-async fn persist_death_inner(
-    a: &App,
-    id: i32,
-    ch: crate::store::Character,
-    killer: String,
-) -> Result<()> {
+async fn persist_death_inner(a: &App, death: PendingDeath) -> Result<()> {
+    let PendingDeath {
+        player: id,
+        character: ch,
+        killer,
+        feed_damage,
+    } = death;
     lifecycle::stage(Stage::Store);
     // Only worn amulets bypass death/grave/Fame, not backpack copies: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/entities/player/Player.cs#L439-L466
     let slot = ch
@@ -1187,7 +1199,7 @@ async fn persist_death_inner(
     } else {
         let result = a
             .store
-            .death(ch, killer)
+            .settle_death(ch, killer, feed_damage)
             .await
             .context("death persistence failed");
         lifecycle::stage(Stage::Publication);
@@ -2930,7 +2942,7 @@ pub(crate) async fn depart(a: &App, id: i32) -> Result<()> {
 enum DepartureStep {
     Save(crate::store::Character, Option<Vec<u8>>),
     Progress(crate::store::Character),
-    Death(crate::store::Character, String),
+    Death(PendingDeath),
     Waiting,
 }
 async fn depart_inner(a: &App, id: i32) -> Result<()> {
@@ -2977,10 +2989,8 @@ async fn depart_inner_with_transfer(
                 {
                     return Ok(DepartureStep::Progress(snapshot));
                 }
-                if let Some((_, ch, killer)) =
-                    w.pending_deaths_where(|player, _| player == id).pop()
-                {
-                    return Ok(DepartureStep::Death(ch, killer));
+                if let Some(death) = w.pending_deaths_where(|player, _| player == id).pop() {
+                    return Ok(DepartureStep::Death(death));
                 }
                 Ok(DepartureStep::Waiting)
             })
@@ -2990,8 +3000,8 @@ async fn depart_inner_with_transfer(
                 persist_progress_inner(a, id, snapshot).await?;
                 continue;
             }
-            DepartureStep::Death(ch, killer) => {
-                persist_death_inner(a, id, ch, killer).await?;
+            DepartureStep::Death(death) => {
+                persist_death_inner(a, death).await?;
                 continue;
             }
             DepartureStep::Waiting => {
@@ -3679,12 +3689,10 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
                 }
                 Ok(plans
                     .into_iter()
-                    .map(|(id, ch, killer)| {
+                    .map(|death| {
                         (
-                            owned.remove(&id).expect("reserved death owner"),
-                            id,
-                            ch,
-                            killer,
+                            owned.remove(&death.player).expect("reserved death owner"),
+                            death,
                         )
                     })
                     .collect::<Vec<_>>())
@@ -3693,9 +3701,10 @@ pub(crate) async fn persistence_tick(a: &App) -> Result<bool> {
         else {
             continue;
         };
-        for (guard, id, ch, killer) in pending {
+        for (guard, death) in pending {
+            let id = death.player;
             if let Err(error) = lifecycle::complete(guard, move |a| async move {
-                persist_death_inner(&a, id, ch, killer).await
+                persist_death_inner(&a, death).await
             })
             .await
             {
@@ -3828,6 +3837,7 @@ fn routes(a: &App, client: PathBuf) -> Router {
         )
         .route("/internal/discord/close-realm", post(discord_close_realm))
         .route("/internal/discord/realm-liches", post(discord_realm_liches))
+        .route("/internal/discord/deaths", post(discord_deaths))
         .route("/internal/discord/kick", post(discord_kick))
         .route(
             "/internal/moderation/cheat-kick",

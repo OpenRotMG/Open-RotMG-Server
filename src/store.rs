@@ -11,6 +11,7 @@ mod accounts;
 pub(crate) use accounts::email as validate_email;
 pub(crate) mod browser_link;
 mod character_slots;
+mod discord_deaths;
 mod discord_gold;
 mod email;
 mod vaults;
@@ -590,6 +591,7 @@ enum Creation {
 }
 #[derive(Clone)]
 pub struct Store {
+    discord_deaths: std::sync::Arc<discord_deaths::Feed>,
     world_operation: Option<world_events::Event>,
     #[cfg(test)]
     lifecycle_lost_reply: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -989,6 +991,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                 }
             })?;
         Ok(Self {
+            discord_deaths: Default::default(),
             world_operation: None,
             #[cfg(test)]
             lifecycle_lost_reply: Default::default(),
@@ -1916,13 +1919,22 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
         })
         .await
     }
-    pub async fn death(&self, mut ch: Character, killed_by: String) -> Result<()> {
+    pub async fn death(&self, ch: Character, killed_by: String) -> Result<()> {
+        self.settle_death(ch, killed_by, None).await
+    }
+    pub(crate) async fn settle_death(
+        &self,
+        mut ch: Character,
+        killed_by: String,
+        feed_damage: Option<i64>,
+    ) -> Result<()> {
         ch.xp_boost.active = false;
         ensure!(
             !ch.alive && ch.hp == 0 && ch.fame >= 0 && ch.revision >= 0 && ch.revision < i32::MAX,
             "death snapshot must be dead with nonnegative fame and a valid revision"
         );
         let content = self.content.clone();
+        let feed = self.discord_deaths.clone();
         self.call(move |db| {
             let tx = db.transaction()?;
             let (raw, items): (String, String) = tx.query_row(
@@ -1954,6 +1966,12 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                 "account fame wallet missing");
             guilds::credit_death(&tx,ch.account,total)?;
             tx.commit()?;
+            if let Some(hp_lost) = feed_damage
+                && let Err(error) = feed.record(db, &content, &ch, hp_lost)
+            {
+                tracing::error!(account=ch.account, character=ch.id, class=ch.class, %killed_by, %error,
+                    "committed death omitted from Discord feed");
+            }
             tracing::info!(account=ch.account, character=ch.id, policy=?receipt.policy, completeness=?ch.lifetime.completeness, base_fame=ch.fame, awards=%awards, equipment_fame=bonus, total_fame=total, "permanent death award committed");
             Ok(())
         }).await

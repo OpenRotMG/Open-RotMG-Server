@@ -68,10 +68,9 @@ impl World {
             let damage = condition::damage(amount, defense, flags, false);
             let p = self.players.get_mut(&id).unwrap();
             let hp_before = p.character.hp;
-            p.character.hp = (p.character.hp - damage).max(0);
-            p.record_bot_damage(self.now, hp_before);
+            p.take_damage(self.now, damage, 0);
             if p.character.hp == 0 {
-                p.mark_dying(id, self.content.objects[&kind].name.clone());
+                p.mark_dying(id, self.now, self.content.objects[&kind].name.clone());
             }
             p.audit_fact(id, &self.name, self.now, "area_damage", || serde_json::json!({"source_kind":kind,
                 "position":[position.x,position.y],"radius":radius,"raw_damage":amount,"damage":damage,

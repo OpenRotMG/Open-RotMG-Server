@@ -40,6 +40,14 @@ pub struct Class {
     pub growth: [(i32, i32); 8],
     pub requires: Vec<(u16, i32)>,
 }
+impl Class {
+    pub(crate) fn maxed_stats(&self, base: &[i32; 8]) -> usize {
+        base.iter()
+            .zip(self.caps)
+            .filter(|(value, cap)| **value >= *cap)
+            .count()
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Projectile {
     pub speed: f32,

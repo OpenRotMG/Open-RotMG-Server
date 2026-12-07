@@ -322,6 +322,13 @@ impl InventoryCommand {
     }
 }
 
+pub(crate) struct PendingDeath {
+    pub player: i32,
+    pub character: Character,
+    pub killer: String,
+    pub feed_damage: Option<i64>,
+}
+
 pub struct Player {
     spectators: Option<tokio::sync::broadcast::Sender<Packet>>,
     dungeon_entries: VecDeque<view::ObservedDungeonEntry>,
@@ -356,7 +363,8 @@ pub struct Player {
     ground_hits: BTreeMap<usize, i32>,
     // Kithio hides a player from enemies for 3000 ms after entry or teleport.
     newbie_until: u64,
-    bot_damage: VecDeque<(u64, i32)>,
+    recent_damage: VecDeque<(u64, i64)>,
+    death_feed_damage: Option<i64>,
     volley_margin_ms: Arc<AtomicU64>,
     oxygen: i32,
     tiles: BTreeSet<(i16, i16)>,
@@ -413,17 +421,40 @@ impl Player {
     pub(crate) fn save_in_flight(&self) -> bool {
         self.pending || self.progress_started
     }
-    fn record_bot_damage(&mut self, now: u64, hp_before: i32) {
-        let damage = hp_before - self.character.hp;
-        if self.controller != Controller::Autonomous || damage <= 0 {
-            return;
-        }
-        self.bot_damage.retain(|(at, _)| now - *at < 3000);
-        if let Some((_, total)) = self.bot_damage.back_mut().filter(|(at, _)| *at == now) {
-            *total += damage;
+    fn take_damage(&mut self, now: u64, damage: i32, hp_floor: i32) -> i32 {
+        let before = self.character.hp;
+        self.character.hp = before.saturating_sub(damage).max(hp_floor);
+        let removed = before - self.character.hp;
+        let window = if self.controller == Controller::Autonomous {
+            3000
         } else {
-            self.bot_damage.push_back((now, damage));
+            1000
+        };
+        while self
+            .recent_damage
+            .front()
+            .is_some_and(|(at, _)| now - *at >= window)
+        {
+            self.recent_damage.pop_front();
         }
+        if removed > 0 {
+            // One bucket per world millisecond bounds storage even during a burst of hits.
+            if let Some((_, total)) = self.recent_damage.back_mut().filter(|(at, _)| *at == now) {
+                *total += i64::from(removed);
+            } else {
+                self.recent_damage.push_back((now, i64::from(removed)));
+            }
+        }
+        removed
+    }
+
+    fn damage_in_window(&self, now: u64, window: u64) -> i64 {
+        self.recent_damage
+            .iter()
+            .rev()
+            .take_while(|(at, _)| now - *at < window)
+            .map(|(_, damage)| damage)
+            .sum()
     }
 
     #[cfg(test)]
@@ -572,7 +603,10 @@ impl Player {
             );
         }
     }
-    fn mark_dying(&mut self, id: i32, killer: String) {
+    fn mark_dying(&mut self, id: i32, now: u64, killer: String) {
+        // The final second ends at the lethal hit, even if saving earned progress delays settlement.
+        self.death_feed_damage =
+            (self.controller == Controller::Human).then(|| self.damage_in_window(now, 1000));
         self.death_pending = true;
         self.killer = killer;
         self.bot_goal = None;
@@ -4069,7 +4103,8 @@ impl World {
                 predicted_deaths: BTreeMap::new(),
                 ground_hits: BTreeMap::new(),
                 newbie_until: self.now + 3000,
-                bot_damage: VecDeque::new(),
+                recent_damage: VecDeque::new(),
+                death_feed_damage: None,
                 volley_margin_ms: Arc::default(),
                 oxygen: if self.uses_breath.is_some() { 100 } else { -1 },
                 tiles: BTreeSet::new(),
@@ -6531,11 +6566,14 @@ impl World {
     #[cfg(test)]
     pub fn pending_deaths(&mut self) -> Vec<(i32, Character, String)> {
         self.pending_deaths_where(|_, _| true)
+            .into_iter()
+            .map(|death| (death.player, death.character, death.killer))
+            .collect()
     }
     pub(crate) fn pending_deaths_where(
         &mut self,
         mut accept: impl FnMut(i32, i32) -> bool,
-    ) -> Vec<(i32, Character, String)> {
+    ) -> Vec<PendingDeath> {
         let dying: Vec<_> = self
             .players
             .iter()
@@ -6558,7 +6596,12 @@ impl World {
                 p.death_lifetime = Some(p.character.lifetime.clone());
                 let mut c = p.character.clone();
                 c.alive = false;
-                Some((id, c, p.killer.clone()))
+                Some(PendingDeath {
+                    player: id,
+                    character: c,
+                    killer: p.killer.clone(),
+                    feed_damage: p.death_feed_damage,
+                })
             })
             .collect()
     }
@@ -6571,13 +6614,7 @@ impl World {
                 && p.death_lifetime.as_ref() == Some(&p.character.lifetime),
             "death not pending or persistence failed"
         );
-        let maxed = p
-            .character
-            .base
-            .iter()
-            .zip(self.content.classes[&p.character.class].caps)
-            .filter(|(value, cap)| **value >= *cap)
-            .count();
+        let maxed = self.content.classes[&p.character.class].maxed_stats(&p.character.base);
         // Maxed graves last until reset, unlike later ten-minute rules: https://web.archive.org/web/20120606073802/http://forums.wildshadow.com/wiki/realm-mad-god/gravestones
         let (kind, lifetime) = match maxed {
             0 if p.character.level == 1 => (0x723, Some(30_000)),
@@ -7024,9 +7061,7 @@ impl World {
                 p.hp_fraction = 0.;
             }
             if flags & crate::condition::bit(crate::condition::BLEEDING) != 0 {
-                let before_bleed = p.character.hp;
-                p.character.hp = (p.character.hp - 1).max(1);
-                p.record_bot_damage(self.now, before_bleed);
+                p.take_damage(self.now, 1, 1);
             }
             p.audit_hp(
                 *id,

@@ -73,10 +73,9 @@ impl World {
             p.ground_hits
                 .retain(|_, previous| time.saturating_sub(*previous) < 1000);
             p.ground_hits.insert(i, time);
-            p.character.hp = (p.character.hp - damage).max(0);
-            p.record_bot_damage(self.now, hp_before);
+            p.take_damage(self.now, damage, 0);
             if p.character.hp == 0 {
-                p.mark_dying(id, hazard.name);
+                p.mark_dying(id, self.now, hazard.name);
             }
         }
         p.audit_fact(id, &self.name, self.now, "ground", || serde_json::json!({"client_ms":time,"last_move_ms":p.last_move,
@@ -141,11 +140,10 @@ impl World {
                 p.oxygen = (p.oxygen - drain).clamp(0, 100);
             } else if suffocate {
                 let hp_before = p.character.hp;
-                p.character.hp = (p.character.hp - 10).max(0);
-                p.record_bot_damage(self.now, hp_before);
+                p.take_damage(self.now, 10, 0);
                 p.audit_hp(*id, &self.name, self.now, "suffocation", hp_before);
                 if p.character.hp == 0 {
-                    p.mark_dying(*id, "suffocation".into());
+                    p.mark_dying(*id, self.now, "suffocation".into());
                 }
                 tracing::debug!(
                     player = id,

@@ -306,9 +306,7 @@ impl World {
         }
         let p = self.players.get_mut(&id).unwrap();
         let hp_before = p.character.hp;
-        let drained = damage.min(p.character.hp).max(0);
-        p.character.hp = (p.character.hp - damage).max(0);
-        p.record_bot_damage(self.now, hp_before);
+        let drained = p.take_damage(self.now, damage, 0);
         if let Some(forecast_ms) = p.volley_margin_ms.load(Ordering::Relaxed).checked_sub(1)
             && self.now - forecast_ms < 3000
         {
@@ -325,7 +323,11 @@ impl World {
             );
         }
         if p.character.hp == 0 {
-            p.mark_dying(id, self.content.objects[&b.source_kind].name.clone());
+            p.mark_dying(
+                id,
+                self.now,
+                self.content.objects[&b.source_kind].name.clone(),
+            );
         }
         if echo {
             let mut out = Writer::new();

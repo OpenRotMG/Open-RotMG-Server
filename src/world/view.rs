@@ -95,7 +95,7 @@ pub struct PlayerView {
     #[serde(skip)]
     pub(crate) clock_at: Instant,
     #[serde(skip)]
-    pub(crate) bot_damage_3s: i32,
+    pub(crate) bot_damage_3s: i64,
     #[serde(skip)]
     pub(crate) volley_margin_ms: Arc<AtomicU64>,
     #[serde(skip)]
@@ -398,13 +398,11 @@ impl World {
             tick: w.tick,
             time_ms: w.now,
             clock_at: w.clock.now(),
-            bot_damage_3s: p
-                .bot_damage
-                .iter()
-                .rev()
-                .take_while(|(at, _)| w.now - *at < 3000)
-                .map(|(_, damage)| damage)
-                .sum(),
+            bot_damage_3s: if p.controller == Controller::Autonomous {
+                p.damage_in_window(w.now, 3000)
+            } else {
+                0
+            },
             volley_margin_ms: p.volley_margin_ms.clone(),
             recent_market_peers: w
                 .recent_market_pairs
