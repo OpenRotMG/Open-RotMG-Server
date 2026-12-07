@@ -7,6 +7,9 @@ use tokio::sync::mpsc;
 #[cfg(test)]
 mod tests;
 
+// Dec 7 2026: 22 humans + 50 bots filled max_players=72 and humans were refused "development world full".
+const HUMAN_HEADROOM: usize = 4;
+
 pub(super) struct Departure {
     pub profile: Profile,
     pub account: i32,
@@ -174,6 +177,23 @@ async fn fill(
                 "persona rank changed before admission; remaining offline"
             );
             continue;
+        }
+        // Bots only use admission capacity beyond a few slots kept free for human logins.
+        let claimed = app
+            .owners
+            .lock()
+            .expect("ownership registry poisoned")
+            .len();
+        if claimed + HUMAN_HEADROOM >= app.max_players {
+            tracing::warn!(
+                online = online.len(),
+                target = app.bot_population,
+                claimed,
+                capacity = app.max_players,
+                headroom = HUMAN_HEADROOM,
+                "population below target: keeping slots free for human logins"
+            );
+            break;
         }
         let Some(owner) = app.try_claim(account)? else {
             tracing::warn!(

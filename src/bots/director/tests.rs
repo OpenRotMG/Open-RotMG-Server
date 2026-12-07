@@ -543,3 +543,30 @@ async fn missing_level_20s_do_not_starve_the_rank_bands() {
     assert_eq!(online.len(), targets(1).iter().sum::<usize>());
     app.shutdown.send_replace(true);
 }
+
+#[tokio::test]
+async fn bots_leave_admission_headroom_for_humans() {
+    let (_dir, mut app) = crate::server::test_app();
+    (app.bot_population, app.bot_veterans, app.max_players) = (3, 0, HUMAN_HEADROOM + 2);
+    let (done, _departed) = mpsc::channel(3);
+    let mut online = BTreeMap::new();
+    fill(
+        &app,
+        &done,
+        &mut online,
+        &mut BTreeSet::new(),
+        &BTreeMap::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        online.len(),
+        2,
+        "bots stop where only the human headroom remains"
+    );
+    assert!(
+        app.try_claim(-7).unwrap().is_some(),
+        "a human still finds a slot"
+    );
+    app.shutdown.send_replace(true);
+}
