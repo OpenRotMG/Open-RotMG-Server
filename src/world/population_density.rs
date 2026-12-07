@@ -384,7 +384,13 @@ impl World {
                 let target = self.population_regions[terrain as usize].target;
                 // Kithio culls above 150% and refills below 75%: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/Oryx.cs#L298-L357
                 let counted = counts[terrain as usize];
-                if counted * 2 > target * 3 {
+                // Owner chose 125% for the Godlands (Dec 7 2026): 125–150% density drove tick misses on the 2-vCPU host.
+                let overgrown = if terrain == 1 {
+                    counted * 4 > target * 5
+                } else {
+                    counted * 2 > target * 3
+                };
+                if overgrown {
                     self.cull_population(terrain, &areas);
                 // Owner chose to top up heavily farmed Godlands on every check instead of Kithio's 75%.
                 } else if counted * 4 < target * 3 || terrain == 1 && counted < target {
@@ -962,6 +968,29 @@ fn culling_an_overgrown_godlands_keeps_every_species() -> Result<()> {
     world.cull_population(1, &BTreeMap::new());
     assert!(count(world, &[0x652]) * 4 > sprite_gods);
     assert_eq!(count(world, &[0x6d8, 0x905]), unbred);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn godlands_cull_at_125_percent_while_other_terrains_keep_150() -> Result<()> {
+    let path = std::path::Path::new("data");
+    let content = Arc::new(crate::world::test_content());
+    let source = crate::terrain::realms::sources(path)?.remove(0);
+    let mut directory = Directory::configured(content, 16, 756, Some(756), vec![source], 2)?;
+    let world = &mut directory.worlds[&-3];
+    world.compact_population()?;
+    let other = (2..=12u8)
+        .find(|&t| world.oryx_counted(t).len() >= 13)
+        .context("no populated non-Godlands terrain")?;
+    let (gods, others) = (world.oryx_counted(1).len(), world.oryx_counted(other).len());
+    // 130% of target: above the Godlands 125% trigger, below Kithio's 150%.
+    world.population_regions[1].target = gods * 10 / 13;
+    world.population_regions[other as usize].target = others * 10 / 13;
+    world.population_next = 0;
+    world.repopulate()?;
+    assert!(world.oryx_counted(1).len() <= world.population_regions[1].target);
+    assert_eq!(world.oryx_counted(other).len(), others);
     Ok(())
 }
 
