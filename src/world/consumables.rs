@@ -273,11 +273,13 @@ impl World {
             None => (1, 0.),
         };
         let visual = cooperative::effect(kind, target, Pos { x: radius, y: 0. });
-        for p in self
-            .players
-            .values()
-            .filter(|p| cooperative::ready(p) && p.known.contains(&target))
-        {
+        let origin = self.players[&target].pos;
+        // Known includes distant minimap peers; item effects went only to nearby players: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/entities/player/Player.UseItem.cs#L341-L471
+        for p in self.players.values().filter(|p| {
+            cooperative::ready(p)
+                && p.known.contains(&target)
+                && p.pos.distance(origin) <= PLAYER_VIEW_RADIUS
+        }) {
             if let Some(body) = &notification {
                 send(p, wire::NOTIFICATION, body.clone());
             }

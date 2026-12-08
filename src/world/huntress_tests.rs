@@ -225,3 +225,39 @@ async fn huntress_requires_both_twenty_records_and_preserves_death() {
         }
     }
 }
+
+#[test]
+fn ability_and_potion_feedback_reach_only_observers_in_view() {
+    let (mut w, owner, pos) = fixture(0xab1);
+    let mut inboxes = Vec::new();
+    for (account, x) in [(2, 9.5), (3, 31.5)] {
+        let mut ch = Character::fresh(w.content.get(0x322).unwrap()).unwrap();
+        ch.account = account;
+        ch.id = 1;
+        let peer = w.enter(ch, None).unwrap();
+        let (packets, rx) = tokio::sync::mpsc::channel(16);
+        let (lost, _) = tokio::sync::watch::channel(None);
+        let p = w.players.get_mut(&peer).unwrap();
+        p.tx = Some(Output { packets, lost });
+        p.pos.x = x;
+        p.known.insert(owner);
+        inboxes.push(rx);
+    }
+    cast(&mut w, owner, pos).unwrap();
+    w.consumable_restored(owner, 50, 0xff00ff00);
+    let received: Vec<Vec<u8>> = inboxes
+        .iter_mut()
+        .map(|rx| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .map(|p| p.id)
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        received,
+        [
+            vec![wire::SHOW_EFFECT, wire::NOTIFICATION, wire::SHOW_EFFECT],
+            vec![]
+        ]
+    );
+}
