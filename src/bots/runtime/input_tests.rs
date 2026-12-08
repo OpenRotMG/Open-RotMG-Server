@@ -103,6 +103,14 @@ fn snake_pit_breaks_reachable_cover_before_chasing_distant_cover() {
     let kept = brain.decide(&view, &content).unwrap();
     assert_eq!(kept.goal, Goal::Break(first));
     assert_eq!(kept.aim.map(tile), Some(tile(near)));
+    // A kept wall that needs a walk loses to one that can be shot right now.
+    brain.goal = Goal::Break(distant);
+    view.tick += 5;
+    view.time_ms += 250;
+    let shootable = brain.decide(&view, &content).unwrap();
+    assert_ne!(shootable.goal, Goal::Break(distant));
+    assert!(shootable.movement.is_none() && shootable.aim.is_some());
+    brain.goal = kept.goal;
     execute_inputs(
         &mut world,
         (player, 1, 1),

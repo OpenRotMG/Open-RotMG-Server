@@ -34,6 +34,8 @@ pub(crate) mod pursuits;
 #[cfg(test)]
 mod quest_tests;
 mod quests;
+#[cfg(test)]
+mod trial_tests;
 
 mod realms;
 
@@ -299,6 +301,7 @@ struct Brain {
     edge: Option<(TilePoint, TilePoint)>,
     next_snapshot: u64,
     cover: BTreeMap<TilePoint, bool>,
+    breakable: BTreeSet<TilePoint>,
     visits: BTreeMap<(i16, i16), u64>,
     companion: Option<i32>,
     calls: calls::Calls,
@@ -392,6 +395,7 @@ impl Brain {
             edge: None,
             next_snapshot: 0,
             cover: BTreeMap::new(),
+            breakable: BTreeSet::new(),
             visits: BTreeMap::new(),
             companion: None,
             calls: calls::Calls::default(),
@@ -481,6 +485,20 @@ impl Brain {
             center(*point).distance(v.position) >= 19. || observed.contains_key(point)
         });
         self.cover.extend(observed);
+        if !matches!(v.map.name.as_str(), "Realm" | "Nexus" | "Vault") {
+            // Walls the bot may need to dig through; unlike `cover` this keeps enemy-flagged ones, until seen gone.
+            let seen: BTreeSet<_> = v
+                .objects
+                .iter()
+                .filter(|o| {
+                    o.blocks && content.objects[&o.kind].destructible && progression::vulnerable(o)
+                })
+                .map(|o| tile(o.position))
+                .collect();
+            self.breakable
+                .retain(|point| center(*point).distance(v.position) >= 19. || seen.contains(point));
+            self.breakable.extend(seen);
+        }
         let full_occupy: BTreeSet<_> = self
             .cover
             .iter()
@@ -659,12 +677,54 @@ impl Brain {
         self.hazard_movement = Some(Arc::new(self.hazardous_grid(grid)));
         Ok(true)
     }
+    /// The boss is the point of a dungeon, so a blocked route never sets it aside; Break and Explore are the fallback.
+    fn dungeon_quest(v: &PlayerView, id: i32) -> bool {
+        !matches!(v.map.name.as_str(), "Realm" | "Nexus" | "Vault") && v.quest == Some(id)
+    }
+    /// Dungeon boss hunt: the cheapest route through remembered breakable cover. Err digs the next wall.
+    fn cover_route(
+        &self,
+        v: &PlayerView,
+        content: &Content,
+        grid: &Grid,
+        destination: Pos,
+        range: f32,
+        passes_cover: bool,
+    ) -> Option<Result<Pos, Decision>> {
+        let (path, _) = grid.cover_path(tile(v.position), tile(destination), &self.breakable)?;
+        let walk = path
+            .iter()
+            .take_while(|p| grid.walkable.contains(p))
+            .count();
+        if walk > 0 {
+            return Some(Ok(grid.next(v.position, center(path[walk.min(5) - 1]))?));
+        }
+        let wall = path[0];
+        self.breakable.contains(&wall).then_some(())?;
+        progression::clear_cover(
+            v,
+            content,
+            grid,
+            destination,
+            range,
+            passes_cover,
+            &self.goal,
+            &self.unreachable,
+            Some(wall),
+        )
+        .map(Err)
+    }
     /// Keeping a Break target past walls that come into view can otherwise circle one wall forever.
     fn expire_cover_attempt(&mut self, v: &PlayerView) {
         const ATTEMPT_MS: u64 = 20_000;
         let Goal::Break(id) = self.goal else {
             // Hunt steps and brief upkeep pauses can interrupt attempts at the same wall.
-            if !matches!(self.goal, Goal::Hunt(_) | Goal::Wait) {
+            // A pause longer than another attempt window starts the next attempt afresh.
+            if !matches!(self.goal, Goal::Hunt(_) | Goal::Wait)
+                || self
+                    .breaking
+                    .is_some_and(|(_, _, until)| v.time_ms >= until + ATTEMPT_MS)
+            {
                 self.breaking = None;
             }
             return;
@@ -1139,6 +1199,19 @@ impl Brain {
             return Ok((Activity::Survive, decision));
         }
         self.tactics(v, content, &s, &mut decision)?;
+        // In a dungeon the reflex drinks only while retreating, so a hunt can sit at half health with potions unused.
+        if decision.item.is_none()
+            && s.health < 0.5
+            && v.quest.is_some_and(|id| Self::dungeon_quest(v, id))
+            && let Some((slot, heal)) = combat::health_potion(v, content)
+            && v.character.stats[0] - v.character.hp >= heal
+        {
+            decision.item = Some(Action::Use {
+                slot,
+                x: v.position.x,
+                y: v.position.y,
+            });
+        }
         Ok((activity, decision))
     }
     /// Live: dodging replaced the plan for 35-40% of level-20 decisions, so trips stalled; tactics now run under it.
@@ -1153,7 +1226,10 @@ impl Brain {
             return Ok(());
         }
         // Standing still can be threatened even when the hunter's held route already dodges the shot.
-        if v.map.template.as_deref() == Some("realm")
+        // A healthy dungeon boss hunt keeps its route step too: with a dozen snakes near, dodging alone never leaves the room.
+        if (v.map.template.as_deref() == Some("realm")
+            || s.health >= 0.5
+                && matches!(decision.goal, Goal::Hunt(id) if Self::dungeon_quest(v, id)))
             && matches!(decision.goal, Goal::Hunt(_))
             && self
                 .travel
@@ -1930,11 +2006,21 @@ impl Brain {
             && v.character.level == 20
             && v.character.stats[3] >= 20
             && self.mind.cognition.directions >= 8;
+        let mut greaters = Vec::new();
         for enemy in enemies {
             if !progression::can_fight(v, content, enemy)
                 || (events::shared(v.map.template.as_deref())
                     || content.objects[&enemy.kind].encounter)
                     && !progression::vulnerable(enemy)
+            {
+                continue;
+            }
+            // Stheno remakes her pets and swarm every few seconds, so chasing them only pulls the bot off the queen.
+            if v.map.template.as_deref() == Some("snake-pit")
+                && matches!(
+                    content.objects[&enemy.kind].name.as_str(),
+                    "Stheno Pet" | "Stheno Swarm"
+                )
             {
                 continue;
             }
@@ -1967,6 +2053,15 @@ impl Brain {
                     0.
                 };
             choices.push((score, Goal::Fight(enemy.id), enemy.position));
+            // Live: Greater snakes stand just past a sword's reach and deal most of a grate room's damage; they die before the push goes on.
+            if dungeon
+                && v.map.template.as_deref() == Some("snake-pit")
+                && content.objects[&enemy.kind].name.starts_with("Greater Pit")
+                && d < range * 2.
+            {
+                greaters.push(enemy.id);
+                choices.push((130. - d * 2., Goal::Fight(enemy.id), enemy.position));
+            }
             if v.map.template.as_deref() == Some("realm")
                 && content.objects[&enemy.kind].god
                 && content.objects[&enemy.kind].terrain == 1
@@ -2315,7 +2410,11 @@ impl Brain {
                     && offered.is_some_and(can_shoot))
             {
                 self.travel = None;
-                if let Goal::Hunt(id) | Goal::Fight(id) | Goal::Loot(id) = kept {
+                let boss =
+                    matches!(kept, Goal::Hunt(id) | Goal::Fight(id) if Self::dungeon_quest(v, id));
+                if let Goal::Hunt(id) | Goal::Fight(id) | Goal::Loot(id) = kept
+                    && !boss
+                {
                     self.unreachable.insert(id, v.time_ms + 300_000);
                 }
                 if matches!(kept, Goal::Hunt(_) | Goal::Fight(_)) {
@@ -2344,6 +2443,7 @@ impl Brain {
                         || !(detour(g, *p) || approaching && matches!(g, Goal::Fight(_)))
                         || matches!(g, Goal::Loot(_)) && !matches!(kept, Goal::Loot(_))
                         || Some(g) == realm_quest.as_ref()
+                        || matches!(g, Goal::Fight(id) if greaters.contains(id))
                 });
             }
         }
@@ -2471,6 +2571,19 @@ impl Brain {
             } else {
                 detour(&goal, destination)
             };
+            let routed = match goal {
+                Goal::Hunt(quest)
+                    if shortcut.is_none() && !can_engage && Self::dungeon_quest(v, quest) =>
+                {
+                    self.cover_route(v, content, grid, destination, range, s.passes_cover)
+                }
+                _ => None,
+            };
+            if let Some(Err(mut clearing)) = routed {
+                clearing.item = decision.item;
+                return Ok(clearing);
+            }
+            let routed = routed.and_then(Result::ok);
             let movement = match goal {
                 Goal::Hunt(quest) if shortcut.is_some() => {
                     let target = shortcut.expect("selected dungeon shortcut missing");
@@ -2558,6 +2671,7 @@ impl Brain {
                     }
                     None
                 }
+                Goal::Hunt(_) if routed.is_some() => routed,
                 _ => match if matches!(goal, Goal::Hunt(_) | Goal::Venture | Goal::Survey(..)) {
                     grid.towards_kept(v.position, destination, &mut self.edge)
                 } else {
@@ -2581,18 +2695,33 @@ impl Brain {
                                 s.passes_cover,
                                 &self.goal,
                                 &self.unreachable,
+                                None,
                             )
                         {
                             clearing.item = decision.item;
                             return Ok(clearing);
                         }
                         // An unreachable trip stays set aside long enough for the bot to do something else.
-                        let aside = if travelling && !matches!(goal, Goal::Loot(_)) {
+                        let boss = matches!(goal, Goal::Hunt(id) | Goal::Fight(id) if Self::dungeon_quest(v, id));
+                        let aside = if boss {
+                            100
+                        } else if travelling && !matches!(goal, Goal::Loot(_)) {
                             6000
                         } else {
                             100
                         };
-                        self.blocked.insert(tile(destination), v.tick + aside);
+                        // Cover on the route to the boss is dug through, not set aside, whatever a Fight on it found;
+                        // a blocked tile would also keep the hole closed once the wall is gone.
+                        let cover = self.breakable.contains(&tile(destination))
+                            || v.objects.iter().any(|o| {
+                                Goal::Fight(o.id) == goal
+                                    && o.blocks
+                                    && content.objects[&o.kind].destructible
+                                    && content.objects[&o.kind].class == "Wall"
+                            });
+                        if !cover {
+                            self.blocked.insert(tile(destination), v.tick + aside);
+                        }
                         if let Goal::Loot(id) = &goal {
                             self.unreachable.insert(*id, v.time_ms + 300_000);
                             tracing::info!(
@@ -2603,7 +2732,10 @@ impl Brain {
                         }
                         if travelling {
                             self.travel = None;
-                            if let Goal::Hunt(id) | Goal::Fight(id) = &goal {
+                            if let Goal::Hunt(id) | Goal::Fight(id) = &goal
+                                && !boss
+                                && !cover
+                            {
                                 self.unreachable.insert(*id, v.time_ms + 300_000);
                                 tracing::info!(
                                     player = v.session.player,

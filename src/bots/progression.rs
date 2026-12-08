@@ -464,6 +464,7 @@ pub(super) fn clear_cover(
     passes_cover: bool,
     previous: &Goal,
     abandoned: &BTreeMap<i32, u64>,
+    only: Option<TilePoint>,
 ) -> Option<Decision> {
     if v.character.conditions & crate::content::STUNNED != 0 {
         return None;
@@ -477,6 +478,7 @@ pub(super) fn clear_cover(
                 && content.objects[&o.kind].destructible
                 && vulnerable(o)
                 && !abandoned.contains_key(&o.id)
+                && only.is_none_or(|p| tile(o.position) == p)
         })
         .filter_map(|wall| {
             let kept = *previous == Goal::Break(wall.id);
@@ -495,9 +497,9 @@ pub(super) fn clear_cover(
             Some((wall, movement, kept))
         })
         .min_by(|(a, a_step, a_kept), (b, b_step, b_kept)| {
-            // Switching to every wall that comes into view can prevent reaching any firing position.
-            (!a_kept, a_step.is_some())
-                .cmp(&(!b_kept, b_step.is_some()))
+            // A wall that can be shot now beats a kept one that needs a walk; otherwise stay on the kept wall.
+            (a_step.is_some(), !a_kept)
+                .cmp(&(b_step.is_some(), !b_kept))
                 .then_with(|| {
                     a.position
                         .distance(destination)

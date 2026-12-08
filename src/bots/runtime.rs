@@ -170,7 +170,7 @@ pub(super) fn held_movement(grid: &Grid, from: Pos, goal: Pos, distance: f32) ->
         .min_by(|a, b| a.distance(goal).total_cmp(&b.distance(goal)))
 }
 
-fn execute_inputs(
+pub(super) fn execute_inputs(
     w: &mut crate::world::World,
     session: (i32, i32, i32),
     movement: Option<Pos>,

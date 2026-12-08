@@ -346,7 +346,7 @@ pub struct Player {
     tick_stats: tick_stats::Cache,
     quest: Option<i32>,
     qualified_quest: Option<i32>,
-    committed_lifetime: crate::store::FameLifetime,
+    pub(crate) committed_lifetime: crate::store::FameLifetime,
     statuses: BTreeMap<u8, (u64, u64)>,
     lab_conditions: i32,
     xml_conditions: i32,
@@ -953,7 +953,7 @@ pub struct World {
     companions: companions::State,
     cells: cell_index::CellIndex,
     merchants: BTreeMap<i32, shop::Offer>,
-    rng: rand::rngs::StdRng,
+    pub(crate) rng: rand::rngs::StdRng,
     pub now: u64,
     last_npc_step: u64,
     attack_epoch: Instant,
@@ -970,7 +970,7 @@ pub struct World {
     return_route: Option<DungeonReturn>,
     pub max_players: usize,
     admissions: BTreeMap<Vec<u8>, Admission>,
-    encounter: bool,
+    pub(crate) encounter: bool,
     population: Vec<Spawn>,
     camps: Vec<population::Camp>,
     population_regions: [population_density::Region; 13],
@@ -991,8 +991,10 @@ pub struct World {
     event_reserves: Vec<realm_events::ReservedEvent>,
     event_waiting: Option<i32>,
     event_choice: Option<u16>,
-    event_rng: rand::rngs::StdRng,
+    pub(crate) event_rng: rand::rngs::StdRng,
     admission_open: bool,
+    #[cfg(test)]
+    pub(crate) hits_by_source: std::collections::BTreeMap<u16, (u32, i32)>,
     bag_expiry: BTreeMap<i32, u64>,
     cleared: bool,
     clear_exit: Option<i32>,
@@ -3393,6 +3395,8 @@ impl World {
             event_choice: None,
             event_rng: world_rng(),
             admission_open: true,
+            #[cfg(test)]
+            hits_by_source: Default::default(),
             bag_expiry: BTreeMap::new(),
             cleared: false,
             clear_exit: None,
@@ -5038,6 +5042,14 @@ impl World {
         p.tick = p.tick.max(1);
         p.pos
     }
+    #[cfg(test)]
+    pub(crate) fn terminal_store_path(&self) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "world-terminal-{}-{}.db",
+            std::process::id(),
+            self.xml.instance
+        ))
+    }
     pub fn walkable(&self, pos: Pos) -> bool {
         let Some(c) = self.map.cell(pos.x, pos.y) else {
             return false;
@@ -5049,7 +5061,7 @@ impl World {
             .all(|e| !self.content.objects[&e.kind].blocks)
     }
     // Immutable map scenery participates in collision/visibility, not per-tick AI scans.
-    fn actors(&self) -> impl Iterator<Item = &Entity> {
+    pub(crate) fn actors(&self) -> impl Iterator<Item = &Entity> {
         self.actor_ids.iter().map(|id| {
             self.entities
                 .get(id)

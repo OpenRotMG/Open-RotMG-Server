@@ -2,7 +2,8 @@ use super::{PlayerView, Pos, TilePoint, center, tile};
 use crate::navigation::{Scratch, Tiles, Walkable};
 use anyhow::{Context, Result};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -346,6 +347,56 @@ impl Grid {
         path.reverse();
         Some(path)
     }
+    /// Cheapest 4-connected route from the start (excluded) to the finish, and its first breakable tile:
+    /// walkable 1, unknown 2, remembered breakable cover 4, anything else impassable, the finish included.
+    pub(super) fn cover_path(
+        &self,
+        start: TilePoint,
+        finish: TilePoint,
+        cover: &BTreeSet<TilePoint>,
+    ) -> Option<(Vec<TilePoint>, Option<TilePoint>)> {
+        let mut best = HashMap::from([(start, 0)]);
+        let mut parent = HashMap::new();
+        let mut queue = BinaryHeap::from([Reverse((0, start))]);
+        while let Some(Reverse((cost, at))) = queue.pop() {
+            if at == finish {
+                break;
+            }
+            if best.get(&at).is_some_and(|b| *b < cost) {
+                continue;
+            }
+            let (x, y) = at;
+            for next in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                let inside = next.0 >= 0
+                    && next.1 >= 0
+                    && i32::from(next.0) < self.dimensions.0
+                    && i32::from(next.1) < self.dimensions.1;
+                let step = if cover.contains(&next) {
+                    4
+                } else if self.walkable.contains(&next) {
+                    1
+                } else if inside && !self.known.contains(&next) {
+                    2
+                } else {
+                    continue;
+                };
+                if best.get(&next).is_none_or(|b| cost + step < *b) {
+                    best.insert(next, cost + step);
+                    parent.insert(next, at);
+                    queue.push(Reverse((cost + step, next)));
+                }
+            }
+        }
+        let mut path = vec![];
+        let mut next = finish;
+        while next != start {
+            path.push(next);
+            next = *parent.get(&next)?;
+        }
+        path.reverse();
+        let wall = path.iter().find(|p| cover.contains(p)).copied();
+        Some((path, wall))
+    }
     pub(super) fn next(&self, from: Pos, to: Pos) -> Option<Pos> {
         let start = tile(from);
         let finish = tile(to);
@@ -389,5 +440,75 @@ impl Grid {
         [across, middle]
             .into_iter()
             .find(|p| p.distance(from) > 0.01 && self.segment(from, *p))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A direct corridor along y=5 with a detour of about 39 tiles around the south side; every other tile is wall.
+    // The walls of `blocked` are removed from the corridor, and `unknown` is left out of the known tiles.
+    fn corridor(unknown: Option<TilePoint>, blocked: &BTreeSet<TilePoint>) -> Grid {
+        let geometry = crate::navigation::Geometry::new(
+            (12, 24),
+            vec![1; 12 * 24],
+            &BTreeMap::from([(1, 1.)]),
+        );
+        let open: BTreeSet<TilePoint> = (1..=10)
+            .map(|x| (x, 5))
+            .chain((5..=20).map(|y| (3, y)))
+            .chain((3..=7).map(|x| (x, 20)))
+            .chain((5..=20).map(|y| (7, y)))
+            .collect();
+        let everything: Vec<TilePoint> =
+            (0..12).flat_map(|x| (0..24).map(move |y| (x, y))).collect();
+        let tiles = Arc::new(Tiles::new(
+            geometry,
+            everything.iter().copied().filter(|p| Some(*p) != unknown),
+        ));
+        let mut walkable = Walkable::new(tiles.clone());
+        for point in &everything {
+            if !open.contains(point) || blocked.contains(point) {
+                walkable.remove(point);
+            }
+        }
+        Grid {
+            walkable,
+            known: tiles,
+            dimensions: (12, 24),
+            ..Grid::default()
+        }
+    }
+
+    #[test]
+    fn cover_path_goes_through_cheap_cover_and_reports_the_first_wall() {
+        let cover = BTreeSet::from([(4, 5), (5, 5), (6, 5)]);
+        let (path, wall) = corridor(None, &cover)
+            .cover_path((1, 5), (10, 5), &cover)
+            .unwrap();
+        assert_eq!(path.len(), 9);
+        assert_eq!(wall, Some((4, 5)));
+    }
+
+    #[test]
+    fn cover_path_takes_the_detour_when_the_cover_is_indestructible() {
+        let cover = BTreeSet::from([(4, 5), (5, 5), (6, 5)]);
+        let (path, wall) = corridor(None, &cover)
+            .cover_path((1, 5), (10, 5), &BTreeSet::new())
+            .unwrap();
+        assert!(path.len() > 30, "{path:?}");
+        assert_eq!(wall, None);
+        assert!(!path.iter().any(|p| cover.contains(p)));
+    }
+
+    #[test]
+    fn cover_path_crosses_unknown_tiles() {
+        let (path, wall) = corridor(Some((5, 5)), &BTreeSet::new())
+            .cover_path((1, 5), (10, 5), &BTreeSet::new())
+            .unwrap();
+        assert_eq!(path.len(), 9);
+        assert!(path.contains(&(5, 5)));
+        assert_eq!(wall, None);
     }
 }

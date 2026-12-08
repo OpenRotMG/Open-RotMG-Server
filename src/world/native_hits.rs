@@ -299,6 +299,12 @@ impl World {
             == 0;
         let defense = self.defense(id)?;
         let damage = crate::condition::damage(b.damage, defense, flags, b.spec.armor_piercing);
+        #[cfg(test)]
+        {
+            let hit = self.hits_by_source.entry(b.source_kind).or_default();
+            hit.0 += 1;
+            hit.1 += damage;
+        }
         if affects {
             for (index, duration) in &b.spec.effects {
                 self.apply_condition(id, *index, *duration)?;

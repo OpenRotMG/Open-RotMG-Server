@@ -16,6 +16,13 @@ impl Clock {
         let state = self.0.lock().expect("game clock poisoned");
         state.paused.unwrap_or_else(Instant::now) - state.excluded
     }
+    /// Moves a paused clock forward, so a test can drive game time without the wall clock.
+    #[cfg(test)]
+    pub(crate) fn advance(&self, by: Duration) {
+        let mut state = self.0.lock().expect("game clock poisoned");
+        let at = state.paused.expect("only a paused clock is advanced");
+        state.paused = Some(at + by);
+    }
     pub fn paused(&self) -> bool {
         self.0.lock().expect("game clock poisoned").paused.is_some()
     }
