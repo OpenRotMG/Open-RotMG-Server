@@ -580,6 +580,21 @@ impl World {
                     detach(self, member);
                 }
             } else {
+                // Kithio Spawn gives minions their host's terrain, so the same sweep culls them (Spawn.cs:46,60; Oryx.cs:323-338).
+                // Uncounted Godlands minions therefore leave with their god instead of idling as orphans.
+                let minions: Vec<_> = self
+                    .child_entities(id)
+                    .filter(|c| {
+                        terrain == 1
+                            && !c.reserved
+                            && !self.xml_terminal_custody(c.id)
+                            && self.players.values().all(|p| p.pos.distance(c.pos) >= 10.)
+                    })
+                    .map(|c| c.id)
+                    .collect();
+                for minion in minions {
+                    detach(self, minion);
+                }
                 detach(self, id);
             }
         }
@@ -587,6 +602,7 @@ impl World {
         tracing::info!(
             terrain,
             culled = culled.len(),
+            detached = detached.len(),
             counted = self.oryx_counted(terrain).len(),
             bodies = self.population_count(terrain),
             "Realm ordinary population culled"
@@ -1031,5 +1047,46 @@ fn cull_drops_visible_retirements_through_the_normal_update() -> Result<()> {
             .iter()
             .all(|id| !world.players[&player].known.contains(id))
     );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn culled_sprite_god_takes_its_unseen_children_without_rewards() -> Result<()> {
+    let (mut world, player) = movement_tests::fixture(0x18, false);
+    for cell in &mut Arc::make_mut(&mut world.map).cells {
+        cell.terrain = 1;
+    }
+    let near = world.players[&player].pos;
+    let far = Pos {
+        x: if near.x < 16. { 30.5 } else { 1.5 },
+        y: if near.y < 16. { 30.5 } else { 1.5 },
+    };
+    let sprite = world.place_population_solo(0x652, near)?;
+    world.now = 50;
+    world.xml_step()?;
+    let children: Vec<_> = world.child_entities(sprite).map(|e| e.id).collect();
+    assert_eq!(children.len(), 5);
+    assert!(world.entities[&sprite].activated.is_some());
+    for &id in children[1..].iter().chain([&sprite]) {
+        world.position_entity(id, far)?;
+    }
+    let (entities, exp) = (world.entities.len(), world.players[&player].character.exp);
+    world.population_regions[1].target = 0;
+
+    world.cull_population(1, &BTreeMap::new());
+    assert!(
+        children[1..]
+            .iter()
+            .chain([&sprite])
+            .all(|id| !world.entities.contains_key(id))
+    );
+    assert!(
+        world.entities.contains_key(&children[0]),
+        "Kithio keeps minions within 10 tiles of a player"
+    );
+    assert_eq!(world.entities.len(), entities - 5, "a cull drops no loot");
+    assert_eq!(world.players[&player].character.exp, exp);
+    assert!(world.pending_terminal_events().is_empty() && world.delivery_events().is_empty());
     Ok(())
 }
