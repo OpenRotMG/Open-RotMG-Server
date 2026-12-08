@@ -696,7 +696,7 @@ fn oryx_culls_excess_away_from_players() {
             .place_population_solo(0x602, Pos { x, y: 24.5 })
             .unwrap();
     }
-    world.cull_population(11, &BTreeMap::new());
+    world.cull_population(11, &BTreeMap::new(), None);
     assert_eq!(world.population_count(11), 2);
     assert!(world.entities.contains_key(&kept));
 }

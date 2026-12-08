@@ -113,7 +113,7 @@ impl World {
     pub(super) fn populate_realm_population(&mut self) -> Result<()> {
         self.configure_population()?;
         for terrain in 1..=12 {
-            self.fill_population(terrain)?;
+            self.fill_population(terrain, 0)?;
         }
         Ok(())
     }
@@ -234,10 +234,12 @@ impl World {
         }
         Ok(roots)
     }
-    fn fill_population(&mut self, terrain: u8) -> Result<()> {
+    fn fill_population(&mut self, terrain: u8, moved: usize) -> Result<()> {
         let target = self.population_regions[terrain as usize].target;
         let kinds = self.population_regions[terrain as usize].kinds.clone();
-        let needed = target.saturating_sub(self.oryx_counted(terrain).len());
+        let needed = target
+            .saturating_sub(self.oryx_counted(terrain).len())
+            .max(moved);
         let (mut roots, mut refused, mut stalled, mut groups) = (0, 0, 0, 0);
         let game = self
             .content
@@ -377,6 +379,11 @@ impl World {
                     offspring,
                     retired_offspring,
                     ?areas,
+                    player_areas = ?self
+                        .players
+                        .values()
+                        .map(|p| godlands_area(p.pos))
+                        .collect::<BTreeSet<_>>(),
                     "Godlands population census"
                 );
             }
@@ -391,10 +398,34 @@ impl World {
                     counted * 2 > target * 3
                 };
                 if overgrown {
-                    self.cull_population(terrain, &areas);
+                    self.cull_population(terrain, &areas, None);
+                    continue;
+                }
+                let mut moved = 0;
+                if terrain == 1 && !areas.is_empty() {
+                    // Kithio has no redistribution; local breeding + offscreen births pile the quota beside lingering groups (live Dec 8: 285 of 400 gods in one area).
+                    let sites = &self.population_regions[1].sites;
+                    let site_areas: BTreeSet<_> = sites.iter().map(|&p| godlands_area(p)).collect();
+                    ensure!(
+                        !site_areas.is_empty(),
+                        "Godlands gods stand in {} areas without Godlands sites",
+                        areas.len()
+                    );
+                    let share = areas.values().sum::<usize>().div_ceil(site_areas.len());
+                    let crowded: BTreeSet<_> = areas
+                        .iter()
+                        .filter(|&(_, &n)| n > 4 * share)
+                        .map(|(&area, _)| area)
+                        .collect();
+                    let excess = crowded.iter().map(|a| areas[a] - 4 * share).sum();
+                    if excess > 0 {
+                        moved = self.cull_population(1, &areas, Some((&crowded, excess)));
+                        tracing::info!(crowded_areas = ?crowded, moved, share, "Godlands redistributed");
+                    }
+                }
                 // Owner chose to top up heavily farmed Godlands on every check instead of Kithio's 75%.
-                } else if counted * 4 < target * 3 || terrain == 1 && counted < target {
-                    self.fill_population(terrain)?;
+                if moved > 0 || counted * 4 < target * 3 || terrain == 1 && counted < target {
+                    self.fill_population(terrain, moved)?;
                 }
             }
         }
@@ -512,7 +543,13 @@ impl World {
         }
         (offspring - retired.len(), retired.len())
     }
-    pub(super) fn cull_population(&mut self, terrain: u8, areas: &BTreeMap<(i32, i32), usize>) {
+    /// `crowded` restricts the cull to offscreen gods in those areas and retires the given count instead of the overgrowth.
+    pub(super) fn cull_population(
+        &mut self,
+        terrain: u8,
+        areas: &BTreeMap<(i32, i32), usize>,
+        crowded: Option<(&BTreeSet<(i32, i32)>, usize)>,
+    ) -> usize {
         let mut counted = self.oryx_counted(terrain);
         // Allocation order erases old, untouched groups first.
         counted.shuffle(&mut self.rng);
@@ -543,7 +580,10 @@ impl World {
             });
             counted = ranks.into_iter().map(|(id, _, _, _)| id).collect();
         }
-        let excess = counted.len() - self.population_regions[terrain as usize].target;
+        let excess = crowded.map_or_else(
+            || counted.len() - self.population_regions[terrain as usize].target,
+            |(_, excess)| excess,
+        );
         // Only bodies without a player within 10 tiles leave, so active areas keep their regrowth.
         // Breeding causes the overgrowth; culling species that cannot breed back would let them die out.
         let rules = &self
@@ -557,6 +597,9 @@ impl World {
                 !e.reserved
                     && rules.contains_key(&e.kind)
                     && self.players.values().all(|p| p.pos.distance(e.pos) >= 10.)
+                    && crowded.is_none_or(|(areas, _)| {
+                        areas.contains(&godlands_area(e.pos)) && self.outside_player_view(e.pos)
+                    })
             })
             .take(excess)
             .collect();
@@ -607,6 +650,7 @@ impl World {
             bodies = self.population_count(terrain),
             "Realm ordinary population culled"
         );
+        culled.len()
     }
 }
 
@@ -681,7 +725,7 @@ fn slime_death_births_count_against_ordinary_replenishment() -> Result<()> {
     assert_eq!(children.len(), 4, "source split survives the original root");
     assert!(children.iter().all(|id| world.entities[id].kind == 0x20f));
     for _ in 0..10 {
-        world.fill_population(terrain)?;
+        world.fill_population(terrain, 0)?;
         assert_eq!(world.oryx_counted(terrain), children);
         assert_eq!(world.oryx_counts()[terrain as usize], children.len());
     }
@@ -981,7 +1025,7 @@ fn culling_an_overgrown_godlands_keeps_every_species() -> Result<()> {
     world.compact_population()?;
     // Live, the Godlands bred to 150% and one cull removed every Sprite God.
     world.population_regions[1].target = world.oryx_counted(1).len() / 2;
-    world.cull_population(1, &BTreeMap::new());
+    world.cull_population(1, &BTreeMap::new(), None);
     assert!(count(world, &[0x652]) * 4 > sprite_gods);
     assert_eq!(count(world, &[0x6d8, 0x905]), unbred);
     Ok(())
@@ -1011,6 +1055,77 @@ fn godlands_cull_at_125_percent_while_other_terrains_keep_150() -> Result<()> {
 }
 
 #[cfg(test)]
+#[test]
+fn godlands_redistributes_offscreen_gods_from_a_crowded_area() -> Result<()> {
+    let path = std::path::Path::new("data");
+    let content = Arc::new(crate::world::test_content());
+    let source = crate::terrain::realms::sources(path)?.remove(0);
+    let mut directory = Directory::configured(content, 16, 756, Some(756), vec![source], 2)?;
+    let world = &mut directory.worlds[&-3];
+    world.compact_population()?;
+    let sites = world.population_regions[1].sites.clone();
+    let mut by_area = BTreeMap::<_, Vec<Pos>>::new();
+    for &pos in &sites {
+        by_area.entry(godlands_area(pos)).or_default().push(pos);
+    }
+    assert!(by_area.len() > 4);
+    let pile = by_area.values().max_by_key(|s| s.len()).unwrap().clone();
+    let center = pile[0];
+    let player = movement_tests::test_player(world);
+    world.players.get_mut(&player).unwrap().pos = center;
+    let kind = *world.population_regions[1]
+        .kinds
+        .iter()
+        .find(|k| world.realm_rules().unwrap().reproduction.contains_key(k))
+        .unwrap();
+    let (mut visible, mut piled) = (Vec::new(), 0);
+    for &pos in &pile {
+        let distance = pos.distance(center);
+        if (12. ..19.).contains(&distance) && visible.len() < 3 {
+            visible.push(world.place_population_solo(kind, pos)?);
+        } else if distance >= 25. && piled < 150 {
+            world.place_population_solo(kind, pos)?;
+            piled += 1;
+        }
+    }
+    assert_eq!((visible.len(), piled), (3, 150));
+    let gods: Vec<_> = world
+        .entities
+        .values()
+        .filter(|e| {
+            world.content.objects[&e.kind].god
+                && world
+                    .godland_tiles
+                    .contains(&(e.pos.x as i16, e.pos.y as i16))
+        })
+        .collect();
+    let area = godlands_area(center);
+    let before: Vec<_> = gods
+        .iter()
+        .filter(|e| godlands_area(e.pos) == area)
+        .map(|e| e.id)
+        .collect();
+    let share = gods.len().div_ceil(by_area.len());
+    assert!(before.len() > 4 * share, "{} <= 4 x {share}", before.len());
+    let counted = world.oryx_counted(1).len();
+    world.population_regions[1].target = counted;
+    world.population_next = 0;
+    world.repopulate()?;
+    assert_eq!(
+        world.oryx_counted(1).len(),
+        counted,
+        "redistribution, not a cap"
+    );
+    let moved = before
+        .iter()
+        .filter(|id| !world.entities.contains_key(id))
+        .count();
+    assert!(moved >= before.len() - 4 * share, "moved {moved}");
+    assert!(visible.iter().all(|id| world.entities.contains_key(id)));
+    Ok(())
+}
+
+#[cfg(test)]
 mod cull_load_test;
 
 #[cfg(test)]
@@ -1034,7 +1149,7 @@ fn cull_drops_visible_retirements_through_the_normal_update() -> Result<()> {
     );
     while received.try_recv().is_ok() {}
 
-    world.cull_population(1, &BTreeMap::new());
+    world.cull_population(1, &BTreeMap::new(), None);
     assert_eq!(world.oryx_counted(1), [protected, reserved]);
     assert!(received.try_recv().is_err());
     world.updates(player, false)?;
@@ -1074,7 +1189,7 @@ fn culled_sprite_god_takes_its_unseen_children_without_rewards() -> Result<()> {
     let (entities, exp) = (world.entities.len(), world.players[&player].character.exp);
     world.population_regions[1].target = 0;
 
-    world.cull_population(1, &BTreeMap::new());
+    world.cull_population(1, &BTreeMap::new(), None);
     assert!(
         children[1..]
             .iter()
