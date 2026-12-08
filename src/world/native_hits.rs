@@ -70,8 +70,12 @@ impl World {
             })
             .collect();
         let mut recipients = Vec::new();
+        let reach = bullets.iter().map(|b| b.spec.reach()).fold(0., f32::max);
+        let start = bullets[0].start;
         for (id, p) in self.players.iter_mut().filter(|(_, p)| {
             p.known.contains(&owner)
+                // behavior.cc BroadcastIfVisible also sent to far quest viewers; this reach-conservative bound drops only volleys that never enter their view.
+                && p.pos.distance(start) < PLAYER_VIEW_RADIUS + reach
                 && self
                     .entities
                     .get(&owner)
