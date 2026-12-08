@@ -1085,3 +1085,66 @@ fn selected_boss_projectiles_preserve_return_reach_and_parametric_motion() {
         near(fireball.offset(id, 0., 2000.), (0., 0.));
     }
 }
+
+#[test]
+fn quest_boss_volleys_reach_only_players_within_their_reach() {
+    let size = 128;
+    let map = Map {
+        elevation: Some(vec![200; size * size].into()),
+        width: size as i32,
+        height: size as i32,
+        cells: vec![
+            crate::content::Cell {
+                ground: 0x18,
+                object: None,
+                config: String::new(),
+                terrain: 0,
+                region: 0,
+            };
+            size * size
+        ],
+        spawns: vec![(8.5, 8.5)],
+    };
+    let mut w =
+        World::in_domain(Arc::new(test_content()), Arc::new(map), WorldDomain::Realm).unwrap();
+    w.clock.set_paused(true);
+    let shrine = w
+        .spawn_entity(0xd56, Pos { x: 20.5, y: 64.5 }, vec![])
+        .unwrap();
+    let reach = w.content.get(0xd56).unwrap().projectiles[&0].reach();
+    let mut inboxes = Vec::new();
+    for (account, distance) in [(11, 10.), (12, PLAYER_VIEW_RADIUS + reach - 0.5), (13, 60.)] {
+        let id = movement_tests::test_player(&mut w);
+        let (packets, rx) = tokio::sync::mpsc::channel(4096);
+        let (lost, _) = tokio::sync::watch::channel(None);
+        let p = w.players.get_mut(&id).unwrap();
+        p.character.account = account;
+        p.tx = Some(Output { packets, lost });
+        p.pos = Pos {
+            x: 20.5 + distance,
+            y: 64.5,
+        };
+        p.lab_conditions = bit(condition::INVULNERABLE);
+        inboxes.push((id, rx));
+    }
+    for _ in 0..20 {
+        w.step();
+        for &(id, _) in &inboxes {
+            assert!(w.players[&id].known.contains(&shrine));
+            while !w.players[&id].shoot_acks.is_empty() {
+                w.acknowledge_shoot(id, w.now as i32).unwrap();
+            }
+        }
+    }
+    let volleys: Vec<usize> = inboxes
+        .iter_mut()
+        .map(|(_, rx)| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter(|p| p.id == 19 && p.body[1..5] == shrine.to_be_bytes())
+                .count()
+        })
+        .collect();
+    assert!(volleys[0] > 0);
+    assert_eq!(volleys[1], volleys[0]);
+    assert_eq!(volleys[2], 0);
+}

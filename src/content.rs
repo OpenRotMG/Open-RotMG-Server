@@ -66,6 +66,14 @@ pub struct Projectile {
     pub effects: Vec<(u8, u64)>,
 }
 impl Projectile {
+    /// Upper bound, in tiles, on how far this projectile strays from its start.
+    pub fn reach(&self) -> f32 {
+        if self.parametric {
+            self.magnitude * std::f32::consts::SQRT_2
+        } else {
+            self.speed * self.lifetime / 10000. + self.amplitude.abs()
+        }
+    }
     pub fn offset(&self, id: u8, angle: f32, elapsed: f32) -> (f32, f32) {
         let parity = if id.is_multiple_of(2) {
             0.
