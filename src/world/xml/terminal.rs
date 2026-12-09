@@ -670,7 +670,7 @@ impl World {
         let clear_portal = if let Some(crate::content::game::ClearRoute::RealmExit(kind)) =
             clear_rule.map(|rule| rule.route)
         {
-            let placement = self.clear_portal_position(e.pos, false).and_then(|pos| {
+            let placement = self.clear_portal_position(e.pos).and_then(|pos| {
                 self.xml_preflight_portal(kind, pos, "journaled native dungeon clear entitlement")?;
                 Ok((kind, pos))
             });

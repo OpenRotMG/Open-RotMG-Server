@@ -133,11 +133,17 @@ fn travel_denials_bindings_expiry_and_once_only_admission() {
     assert!(d.grants.is_empty());
     assert!(d.worlds[&-3].admissions.is_empty());
     let (stale_time, stale, _) = d.issue(1, 1, -3).unwrap();
+    let authority = &d.grants[&stale].authority.0;
+    authority.store(TRANSFER_RESERVED | TRANSFER_WRITE, Ordering::SeqCst);
+    // An in-flight source save keeps its reserved slot.
+    rejects(d.issue(1, 1, -3), "");
+    assert!(d.grants.contains_key(&stale));
     // A departed-but-unconsumed grant (client reconnected elsewhere) is just as dead while the character is live.
-    d.grants[&stale]
-        .authority
-        .0
-        .store(TRANSFER_DEPARTED, Ordering::SeqCst);
+    let authority = &d.grants[&stale].authority.0;
+    authority.store(
+        TRANSFER_RESERVED | TRANSFER_WRITE | TRANSFER_DEPARTED,
+        Ordering::SeqCst,
+    );
     let (time, key, _) = d.issue(1, 1, -3).unwrap();
     assert_eq!((d.grants.len(), d.worlds[&-3].admissions.len()), (1, 1));
     d.worlds
