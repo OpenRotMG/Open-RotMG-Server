@@ -244,6 +244,7 @@ async fn discord_deaths_route_requires_private_link_auth_and_returns_committed_h
         serde_json::json!({"deaths": [{
             "character": ch.id, "account": ch.account, "name": ch.name, "class": "Wizard", "level": 20,
             "maxed": 3, "fame": fame, "killed_by": "Lava", "hp_lost_last_second": 35, "died_at": died_at,
+            "cheater": false,
         }]})
     );
     println!("discord_deaths_contract_example={body}");
