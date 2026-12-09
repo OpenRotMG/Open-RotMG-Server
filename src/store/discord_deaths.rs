@@ -40,6 +40,7 @@ impl Feed {
             "character": i64::from(ch.id), "account": i64::from(ch.account), "name": ch.name,
             "class": name, "level": ch.level, "maxed": class.maxed_stats(&ch.base),
             "fame": receipt.total, "killed_by": killed_by, "hp_lost_last_second": hp_lost, "died_at": died_at,
+            "cheater": content.reviewed(ch.account),
         });
         let mut entries = self.entries()?;
         if entries.len() == FEED_LIMIT {
@@ -54,6 +55,43 @@ impl Store {
     pub(crate) fn discord_deaths(&self) -> Result<Value> {
         Ok(json!({"deaths": *self.discord_deaths.entries()?}))
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn discord_deaths_flag_marked_cheaters() {
+    let mut content = crate::world::test_content();
+    content.reviewed_accounts =
+        crate::content::Reviews::new(vec![crate::content::reviews::Review {
+            account: 1,
+            reviewed_on: "2026-12-08".into(),
+        }]);
+    let store = Store::open(Path::new(":memory:"), &content).unwrap();
+    for name in ["death-feed-cheater", "death-feed-honest"] {
+        let account = store.list(name.into()).await.unwrap().id;
+        let mut ch = store
+            .create(account, content.get(WIZARD).unwrap())
+            .await
+            .unwrap();
+        (ch.alive, ch.hp) = (false, 0);
+        store
+            .settle_death(ch, "Lava".into(), Some(30))
+            .await
+            .unwrap();
+    }
+    let feed = store.discord_deaths().unwrap();
+    let flags: Vec<_> = feed["deaths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|death| {
+            (
+                death["account"].as_i64().unwrap(),
+                death["cheater"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(flags, [(1, true), (2, false)]);
 }
 
 #[cfg(test)]
