@@ -2160,10 +2160,11 @@ impl Directory {
                 .grants
                 .iter()
                 .filter(|(_, g)| {
+                    let state = g.authority.state();
+                    // WRITE without DEPARTED is an in-flight source save; every real departure also carries WRITE.
                     g.account == account
-                        && g.authority.state()
-                            & (TRANSFER_WRITE | TRANSFER_CONSUMED | TRANSFER_ADMITTED)
-                            == 0
+                        && state & (TRANSFER_CONSUMED | TRANSFER_ADMITTED) == 0
+                        && (state & TRANSFER_WRITE == 0 || state & TRANSFER_DEPARTED != 0)
                 })
                 .map(|(key, _)| key.clone())
                 .collect();
@@ -3781,11 +3782,7 @@ impl World {
     }
     #[cfg(test)]
     pub(crate) fn spawn_exit(&mut self, kind: u16, loot: Pos) -> Result<i32> {
-        self.spawn_clear_portal(kind, loot, false)
-    }
-    #[cfg(test)]
-    fn spawn_clear_portal(&mut self, kind: u16, loot: Pos, keep_origin: bool) -> Result<i32> {
-        let pos = self.clear_portal_position(loot, keep_origin)?;
+        let pos = self.clear_portal_position(loot)?;
         self.insert_portal_entity(kind, pos, "validated clear/unlock portal factory")
     }
     /// Quest ownership changes an entity's quest-arrow level (Phoenix Egg), so the level index must follow it.
@@ -3804,31 +3801,25 @@ impl World {
             self.quests_by_level.entry(level).or_default().insert(id);
         }
     }
-    fn clear_portal_position(&self, loot: Pos, keep_origin: bool) -> Result<Pos> {
-        // Keep the reference death point unless loot/portal clearance requires separation: https://github.com/moistosaurus/realm-src/blob/1855c017eab870d13f0b61b1cf0b9e66a01922ff/wServer/logic/behaviors/DropPortalOnDeath.cs#L42
-        let pos = std::iter::once(loot)
-            .filter(|_| keep_origin)
-            .chain((0..8).map(|i| {
+    fn clear_portal_position(&self, loot: Pos) -> Result<Pos> {
+        // Reference portals share the death point with loot (https://github.com/moistosaurus/realm-src/blob/1855c017eab870d13f0b61b1cf0b9e66a01922ff/wServer/logic/behaviors/DropPortalOnDeath.cs#L42);
+        // bags may share the ring (live Dec 9 a full party's bags filled it and held Septavius's death for 56 s); only portals stay apart.
+        (0..8)
+            .map(|i| {
                 let angle = i as f32 * std::f32::consts::TAU / 8.;
                 Pos {
                     x: loot.x + 2. * angle.cos(),
                     y: loot.y + 2. * angle.sin(),
                 }
-            }))
+            })
             .find(|pos| {
                 self.walkable(*pos)
                     && self
                         .entities_near(*pos, 2.)
-                        .filter(|e| {
-                            matches!(
-                                self.content.objects[&e.kind].class.as_str(),
-                                "Portal" | "Container"
-                            )
-                        })
+                        .filter(|e| self.content.objects[&e.kind].class == "Portal")
                         .all(|e| e.pos.distance(*pos) > 1.5)
             })
-            .context("portal has no walkable position clear of loot and interactions")?;
-        Ok(pos)
+            .context("portal has no walkable position clear of other portals")
     }
     pub(crate) fn remove_entity(&mut self, id: i32) -> Entity {
         let entity = self.detach_entity(id);

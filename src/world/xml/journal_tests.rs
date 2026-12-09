@@ -185,6 +185,43 @@ fn realm_clear_exits_stay_visible_and_usable_until_instance_retirement() {
     }
 }
 
+#[test]
+fn clear_portal_publishes_immediately_when_party_bags_fill_its_ring() -> Result<()> {
+    let w = &mut flat_nonrealm(Arc::new(crate::world::test_content()));
+    w.xml.template = Some("snake-pit".into());
+    let boss = spawn(w, 0x917, 64.5, 64.5);
+    let mut ch = Character::fresh(w.content.get(crate::content::WIZARD)?)?;
+    ch.id = 1;
+    ch.account = 1;
+    ch.name = "Bag Tester".into();
+    let p = w.enter(ch, None)?;
+    let pos = w.entities[&boss].pos;
+    w.players.get_mut(&p).unwrap().pos = pos;
+    for now in (0..=3500).step_by(50) {
+        w.now = now;
+        w.xml_step()?;
+    }
+    for i in 0..8 {
+        let angle = i as f32 * std::f32::consts::TAU / 8.;
+        let bag = Pos {
+            x: pos.x + 2. * angle.cos(),
+            y: pos.y + 2. * angle.sin(),
+        };
+        w.loot_bag(bag, Some(1), vec![0xa23])?;
+    }
+    let hp = w.entities[&boss].hp;
+    assert_eq!(w.damage_enemy(p, boss, hp, true, &[], None)?, hp);
+    w.now += 50;
+    w.xml_step()?;
+    let event = w
+        .pending_terminal_events()
+        .pop()
+        .context("terminal still pending")?;
+    let portal = &event.terminal_payload()?.actions["publication"]["clear_portal"];
+    assert!(!portal.is_null(), "{portal}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn xml_hard_scripted_birth_preflight_replays_without_reroll() {
     use crate::store::Store;
