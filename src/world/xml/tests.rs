@@ -1316,7 +1316,7 @@ fn batched_xml_forget_withdraws_nested_orders_and_keeps_surviving_effects() -> R
     w.xml_condition(nested, &Condition::Selected(WEAK), true)?;
     w.xml_condition(live, &Condition::Selected(SLOWED), true)?;
     for (token, condition) in [(nested, WEAK), (forgotten, WEAK), (live, SLOWED)] {
-        w.xml.auras.insert((token, player, condition), 50);
+        w.xml.auras.insert((token, player, condition));
     }
     w.xml_refresh_auras();
     assert_eq!(w.players[&player].xml_conditions, bit(WEAK) | bit(SLOWED));
