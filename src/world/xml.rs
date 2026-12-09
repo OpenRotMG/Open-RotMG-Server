@@ -115,7 +115,8 @@ pub(super) struct Runtime {
     retry_admissions: BTreeSet<i32>,
     retry_terminals: BTreeSet<i32>,
     chat: Vec<(u64, i32, Pos, String)>,
-    auras: BTreeMap<(Token, i32, u8), u64>,
+    // DECA conditioneffectaura.md: without a duration the effect lasts while the aura's state is active, until cleared.
+    auras: BTreeSet<(Token, i32, u8)>,
     protectors: BTreeMap<Token, spawn::Protectors>,
     pub(super) blasts: Vec<combat::Blast>,
     poisons: Vec<combat::Poison>,
@@ -175,7 +176,7 @@ impl Runtime {
             retry_admissions: BTreeSet::new(),
             retry_terminals: BTreeSet::new(),
             chat: vec![],
-            auras: BTreeMap::new(),
+            auras: BTreeSet::new(),
             protectors: BTreeMap::new(),
             blasts: vec![],
             poisons: vec![],
@@ -848,8 +849,6 @@ impl World {
             .checked_sub(self.last_npc_step)
             .context("XML world clock regressed")?;
         self.last_npc_step = self.now;
-        self.xml.auras.retain(|_, until| *until > self.now);
-        self.xml_refresh_auras();
         let mut near = self.xml_near_runnable();
         let mut roaming_gods = BTreeSet::new();
         if self.xml.domain == Some(WorldDomain::Realm) && self.population_count(1) > 0 {
@@ -1610,7 +1609,7 @@ impl behavior::World for World {
                 self.xml.protectors.remove(&token);
                 self.xml.motions.remove(&token);
                 self.xml.deadlines.remove(&token);
-                self.xml.auras.retain(|(t, _, _), _| *t != token);
+                self.xml.auras.retain(|(t, _, _)| *t != token);
                 self.xml_refresh_auras();
             }
             Effect::ScheduleLifecycle {
@@ -1803,7 +1802,7 @@ impl World {
         Ok(())
     }
     pub(super) fn xml_clear_player_effects(&mut self, player: i32, character: i32) {
-        self.xml.auras.retain(|(_, target, _), _| *target != player);
+        self.xml.auras.retain(|(_, target, _)| *target != player);
         self.xml.breath.remove(&character);
         self.xml
             .chat
@@ -1816,10 +1815,8 @@ impl World {
         for p in self.players.values_mut() {
             p.xml_conditions = 0;
         }
-        for ((_, id, index), until) in &self.xml.auras {
-            if *until > self.now
-                && let Some(p) = self.players.get_mut(id)
-            {
+        for (_, id, index) in &self.xml.auras {
+            if let Some(p) = self.players.get_mut(id) {
                 p.xml_conditions |= crate::condition::bit(*index);
             }
         }
@@ -1829,11 +1826,6 @@ impl World {
             Some(Value::Conditions(cs)) => cs,
             other => bail!("invalid linked aura effects {other:?}"),
         };
-        let until = self
-            .now
-            .checked_add(ms(b, F::Cooldown))
-            .and_then(|n| n.checked_add(50))
-            .context("aura expiry overflow")?;
         let ids = self.xml_targets(
             step.token.scope,
             n(b, F::Range),
@@ -1854,9 +1846,9 @@ impl World {
                         .remove(&index);
                     self.xml
                         .auras
-                        .retain(|(_, target, effect), _| *target != id || *effect != index);
+                        .retain(|(_, target, effect)| *target != id || *effect != index);
                 } else {
-                    self.xml.auras.insert((step.token, id, index), until);
+                    self.xml.auras.insert((step.token, id, index));
                 }
             }
         }

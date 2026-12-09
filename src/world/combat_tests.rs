@@ -104,6 +104,35 @@ fn native_hits_keep_effects_separate_from_hp_protection_and_consume_once() {
 }
 
 #[test]
+fn mad_lab_green_vat_hex_lasts_until_blue_vat() {
+    use crate::dungeon::lab::{DEHEXXER, HEXXER};
+
+    let (mut w, id) = fixture(0x18, false);
+    let hexed = bit(condition::HEXED);
+    let pos = w.players[&id].pos;
+    w.spawn_entity(HEXXER, pos, vec![]).unwrap();
+    for _ in 0..4 {
+        w.step();
+    }
+    assert_eq!(w.players[&id].conditions(w.now) & hexed, hexed);
+    let away = Pos { x: 24.5, y: 24.5 };
+    w.players.get_mut(&id).unwrap().pos = away;
+    for _ in 0..40 {
+        w.step();
+    }
+    assert_eq!(
+        w.players[&id].conditions(w.now) & hexed,
+        hexed,
+        "hex wore off outside the blue vat"
+    );
+    w.spawn_entity(DEHEXXER, away, vec![]).unwrap();
+    for _ in 0..4 {
+        w.step();
+    }
+    assert_eq!(w.players[&id].conditions(w.now) & hexed, 0);
+}
+
+#[test]
 fn mad_lab_blue_vat_clears_client_predicted_enforcer_stun() {
     use crate::dungeon::lab::{DEHEXXER, GOOD_VAT};
 

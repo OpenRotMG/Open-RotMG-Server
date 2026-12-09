@@ -60,7 +60,7 @@ impl World {
         self.xml.motions.retain(|t, _| !dead(&t.scope));
         self.xml.protectors.retain(|t, _| !dead(&t.scope));
         self.xml.deadlines.retain(|t, _| !dead(&t.scope));
-        self.xml.auras.retain(|(t, _, _), _| !dead(&t.scope));
+        self.xml.auras.retain(|(t, _, _)| !dead(&t.scope));
         // Own states (order None) only die with their actor, which xml_forget removes by range.
         self.xml.listening.retain(|scope, _| !dead(scope));
         self.xml_refresh_auras();
