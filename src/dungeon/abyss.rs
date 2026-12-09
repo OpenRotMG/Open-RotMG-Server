@@ -1,6 +1,6 @@
 use crate::content::game::{BehaviorKind, Field, Value, geometry::Geometry};
 use crate::content::{Cell, Content, Map};
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::collections::BTreeSet;
 type StampBounds = ([i32; 2], [i32; 2]);
 type Layout = (Vec<Room>, Vec<Edge>, i32, [i32; 2]);
@@ -271,29 +271,26 @@ fn room_candidates(rooms: &[Room], size: (i32, i32, u8)) -> Vec<(Room, Edge)> {
 fn choose_room(
     rooms: &[Room],
     size: (i32, i32, u8),
-    seed: u64,
-    number: i32,
     rng: &mut impl Rng,
-) -> Result<(Room, Edge)> {
+) -> Result<Option<(Room, Edge)>> {
     let tag = size.2;
     let mut candidates = room_candidates(rooms, size);
+    if candidates.is_empty() {
+        return Ok(None);
+    }
     if tag == 1
         && let Some(depth) = candidates.iter().map(|(r, _)| r.depth).max()
     {
         candidates.retain(|(r, _)| r.depth == depth);
     }
-    let chosen = *candidates
-        .choose_weighted(rng, |(_, e)| {
-            if tag == 0 && e.parent + 1 == rooms.len() {
-                32
-            } else {
-                1
-            }
-        })
-        .map_err(|error| {
-            anyhow::anyhow!("Abyss seed {seed}: room {number} has no valid frontier: {error}")
-        })?;
-    Ok(chosen)
+    let chosen = *candidates.choose_weighted(rng, |(_, e)| {
+        if tag == 0 && e.parent + 1 == rooms.len() {
+            32
+        } else {
+            1
+        }
+    })?;
+    Ok(Some(chosen))
 }
 
 fn place_scenery(
@@ -345,6 +342,16 @@ fn place_scenery(
 }
 
 fn layout(seed: u64, rng: &mut impl Rng, content: &Content) -> Result<Layout> {
+    // A dead end restarts from the continuing stream, as the reference does: https://github.com/moistosaurus/realm-src/blob/1855c017eab870d13f0b61b1cf0b9e66a01922ff/DungeonGen/Generator.cs#L80-L83
+    for _ in 0..64 {
+        if let Some(layout) = try_layout(rng, content)? {
+            return Ok(layout);
+        }
+    }
+    bail!("Abyss seed {seed}: 64 consecutive layouts reached a room with no valid frontier")
+}
+
+fn try_layout(rng: &mut impl Rng, content: &Content) -> Result<Option<Layout>> {
     let mut rooms = vec![Room {
         x: 0,
         y: 0,
@@ -369,7 +376,9 @@ fn layout(seed: u64, rng: &mut impl Rng, content: &Content) -> Result<Layout> {
         } else {
             (8, 8, 0)
         };
-        let (r, edge) = choose_room(&rooms, (w, h, tag), seed, number, rng)?;
+        let Some((r, edge)) = choose_room(&rooms, (w, h, tag), rng)? else {
+            return Ok(None);
+        };
         rooms.push(r);
         edges.push(edge);
     }
@@ -400,7 +409,12 @@ fn layout(seed: u64, rng: &mut impl Rng, content: &Content) -> Result<Layout> {
         e.a.1 -= min_y;
         e.b.1 -= min_y;
     }
-    Ok((rooms, edges, treasures, [max_x - min_x, max_y - min_y]))
+    Ok(Some((
+        rooms,
+        edges,
+        treasures,
+        [max_x - min_x, max_y - min_y],
+    )))
 }
 
 pub(super) fn generate_for(
@@ -647,4 +661,40 @@ fn idol_stamps(content: &Content) -> Result<Vec<StampBounds>> {
         .collect::<Result<Vec<_>>>()?;
     ensure!(!stamps.is_empty(), "Abyss Idol has no PlaceMap overlays");
     Ok(stamps)
+}
+
+#[cfg(test)]
+mod tests {
+    // Layout hash of seeds 0..2000 recorded on 7708c66d; seeds that generated then must keep identical maps.
+    const PRIOR_HASH: u64 = 15297956063224074521;
+
+    #[test]
+    fn abyss_dead_ends_restart_and_prior_seeds_are_unchanged() {
+        let content = crate::world::test_content();
+        let generator = crate::dungeon::test_generator(&content, "abyss-of-demons");
+        let mut hash = 0xcbf29ce484222325u64;
+        let mut failed = vec![];
+        for seed in 0..2000 {
+            let Ok(map) = super::generate_for(&content, generator, seed) else {
+                failed.push(seed);
+                continue;
+            };
+            if [1322, 1330].contains(&seed) {
+                continue;
+            }
+            for cell in &map.cells {
+                for n in [
+                    cell.ground as u64,
+                    cell.object.map_or(1 << 16, u64::from),
+                    cell.region as u64,
+                ] {
+                    hash = (hash ^ n).wrapping_mul(0x100000001b3);
+                }
+            }
+        }
+        eprintln!("HASH {hash} FAILED {failed:?}");
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(hash, PRIOR_HASH);
+        super::generate_for(&content, generator, 14076441351110733220).unwrap();
+    }
 }
