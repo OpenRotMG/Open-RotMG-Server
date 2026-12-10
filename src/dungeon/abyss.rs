@@ -3,7 +3,7 @@ use crate::content::{Cell, Content, Map};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::collections::BTreeSet;
 type StampBounds = ([i32; 2], [i32; 2]);
-type Layout = (Vec<Room>, Vec<Edge>, i32, [i32; 2]);
+type Layout = (Vec<Room>, Vec<Edge>, i32, [i32; 2], usize);
 type PillarOffsets = &'static [(i32, i32)];
 use rand::{Rng, SeedableRng, seq::SliceRandom};
 
@@ -32,6 +32,18 @@ impl Room {
             && b.x <= self.x + self.w
             && self.y <= b.y + b.h
             && b.y <= self.y + self.h
+    }
+    fn stamped(self, reach: Self) -> Self {
+        if self.tag < 16 {
+            return self;
+        }
+        Self {
+            x: self.x + reach.x,
+            y: self.y + reach.y,
+            w: reach.w,
+            h: reach.h,
+            ..self
+        }
     }
 }
 #[derive(Clone, Copy)]
@@ -84,6 +96,16 @@ fn attach(
             b,
         },
     )
+}
+fn corridor(edge: &Edge) -> Room {
+    Room {
+        x: edge.a.0.min(edge.b.0) - 1,
+        y: edge.a.1.min(edge.b.1) - 1,
+        w: (edge.a.0 - edge.b.0).abs() + 3,
+        h: (edge.a.1 - edge.b.1).abs() + 3,
+        depth: 0,
+        tag: 0,
+    }
 }
 fn index(map: &Map, x: i32, y: i32) -> usize {
     (y * map.width + x) as usize
@@ -245,14 +267,7 @@ fn room_candidates(rooms: &[Room], size: (i32, i32, u8)) -> Vec<(Room, Edge)> {
                     if rooms.iter().any(|other| r.overlaps(*other)) {
                         continue;
                     }
-                    let corridor = Room {
-                        x: edge.a.0.min(edge.b.0) - 1,
-                        y: edge.a.1.min(edge.b.1) - 1,
-                        w: (edge.a.0 - edge.b.0).abs() + 3,
-                        h: (edge.a.1 - edge.b.1).abs() + 3,
-                        depth: 0,
-                        tag: 0,
-                    };
+                    let corridor = corridor(&edge);
                     if rooms
                         .iter()
                         .enumerate()
@@ -269,8 +284,9 @@ fn room_candidates(rooms: &[Room], size: (i32, i32, u8)) -> Vec<(Room, Edge)> {
 }
 
 fn choose_room(
-    rooms: &[Room],
+    (rooms, edges): (&[Room], &[Edge]),
     size: (i32, i32, u8),
+    (reach, rejections): (Room, &mut usize),
     rng: &mut impl Rng,
 ) -> Result<Option<(Room, Edge)>> {
     let tag = size.2;
@@ -283,14 +299,31 @@ fn choose_room(
     {
         candidates.retain(|(r, _)| r.depth == depth);
     }
-    let chosen = *candidates.choose_weighted(rng, |(_, e)| {
+    let weight = |(_, e): &(Room, Edge)| {
         if tag == 0 && e.parent + 1 == rooms.len() {
             32
         } else {
             1
         }
-    })?;
-    Ok(Some(chosen))
+    };
+    let collides = |(r, e): &(Room, Edge)| {
+        let (r, path) = (r.stamped(reach), corridor(e));
+        rooms.iter().enumerate().any(|(i, o)| {
+            let o = o.stamped(reach);
+            r.overlaps(o) || i != e.parent && path.overlaps(o)
+        }) || r.tag >= 16 && edges.iter().any(|e| corridor(e).overlaps(r))
+    };
+    // Redraw only after a stamped-reach collision so layouts that never collided keep their RNG stream.
+    let chosen = *candidates.choose_weighted(&mut *rng, weight)?;
+    if !collides(&chosen) {
+        return Ok(Some(chosen));
+    }
+    *rejections += 1;
+    candidates.retain(|c| !collides(c));
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(*candidates.choose_weighted(rng, weight)?))
 }
 
 fn place_scenery(
@@ -343,15 +376,35 @@ fn place_scenery(
 
 fn layout(seed: u64, rng: &mut impl Rng, content: &Content) -> Result<Layout> {
     // A dead end restarts from the continuing stream, as the reference does: https://github.com/moistosaurus/realm-src/blob/1855c017eab870d13f0b61b1cf0b9e66a01922ff/DungeonGen/Generator.cs#L80-L83
+    let stamps = idol_stamps(content)?;
+    // Idol overlays and the exit guarders clearing 3x3 around their edges must stay inside the shrine's own reach.
+    let (mut x0, mut y0, mut x1, mut y1) = (0, 0, 15, 21);
+    for (anchor, [w, h]) in &stamps {
+        let (x, y) = (IDOL_OFFSET - anchor[0], IDOL_OFFSET - anchor[1]);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + w), y1.max(y + h));
+    }
+    let reach = Room {
+        x: x0 - 1,
+        y: y0 - 1,
+        w: x1 - x0 + 2,
+        h: y1 - y0 + 2,
+        depth: 0,
+        tag: 0,
+    };
+    let mut rejections = 0;
     for _ in 0..64 {
-        if let Some(layout) = try_layout(rng, content)? {
+        if let Some(layout) = try_layout(rng, &stamps, (reach, &mut rejections))? {
             return Ok(layout);
         }
     }
     bail!("Abyss seed {seed}: 64 consecutive layouts reached a room with no valid frontier")
 }
 
-fn try_layout(rng: &mut impl Rng, content: &Content) -> Result<Option<Layout>> {
+fn try_layout(
+    rng: &mut impl Rng,
+    stamps: &[StampBounds],
+    (reach, rejections): (Room, &mut usize),
+) -> Result<Option<Layout>> {
     let mut rooms = vec![Room {
         x: 0,
         y: 0,
@@ -376,7 +429,13 @@ fn try_layout(rng: &mut impl Rng, content: &Content) -> Result<Option<Layout>> {
         } else {
             (8, 8, 0)
         };
-        let Some((r, edge)) = choose_room(&rooms, (w, h, tag), rng)? else {
+        let Some((r, edge)) = choose_room(
+            (&rooms, &edges),
+            (w, h, tag),
+            (reach, &mut *rejections),
+            rng,
+        )?
+        else {
             return Ok(None);
         };
         rooms.push(r);
@@ -390,7 +449,7 @@ fn try_layout(rng: &mut impl Rng, content: &Content) -> Result<Option<Layout>> {
         max_y = max_y.max(r.y + r.h + 3);
     }
     // The legacy shrine footprint does not include the entire anchored PlaceMap overlay.
-    for (anchor, [w, h]) in idol_stamps(content)? {
+    for &(anchor, [w, h]) in stamps {
         for r in rooms.iter().filter(|r| r.tag >= 16) {
             let (x, y) = (r.x + IDOL_OFFSET - anchor[0], r.y + IDOL_OFFSET - anchor[1]);
             min_x = min_x.min(x);
@@ -414,6 +473,7 @@ fn try_layout(rng: &mut impl Rng, content: &Content) -> Result<Option<Layout>> {
         edges,
         treasures,
         [max_x - min_x, max_y - min_y],
+        *rejections,
     )))
 }
 
@@ -425,7 +485,8 @@ pub(super) fn generate_for(
     let [boss, guard, idol, retreat] = generator.placements("landmarks")?;
     let demons = generator.placements::<6>("demons")?;
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-    let (rooms, edges, treasures, [width, height]) = layout(seed, &mut rng, content)?;
+    let (rooms, edges, treasures, [width, height], stamp_rejections) =
+        layout(seed, &mut rng, content)?;
     ensure!(
         width <= 1024 && height <= 1024,
         "Abyss seed {seed} exceeds bounded map dimensions"
@@ -614,6 +675,7 @@ pub(super) fn generate_for(
         seed,
         rooms = rooms.len(),
         treasures,
+        stamp_rejections,
         depth = rooms.last().unwrap().depth,
         width,
         height,
@@ -665,21 +727,39 @@ fn idol_stamps(content: &Content) -> Result<Vec<StampBounds>> {
 
 #[cfg(test)]
 mod tests {
-    // Layout hash of seeds 0..2000 recorded on 7708c66d; seeds that generated then must keep identical maps.
-    const PRIOR_HASH: u64 = 15297956063224074521;
+    // Hash of seeds 0..2000 on 2e222a0b, excluding the 187 seeds whose shrine reach collided there.
+    const PRIOR_HASH: u64 = 8941147780027305714;
+
+    // Foreign ground/objects inside a shrine's stamped reach: idol overlay plus exit-guard clearing.
+    fn trespass(map: &crate::content::Map) -> usize {
+        let mut n = 0;
+        for i in (0..map.cells.len()).filter(|&i| map.cells[i].object == Some(super::IDOL)) {
+            let (rx, ry) = (i as i32 % map.width - 7, i as i32 / map.width - 7);
+            for y in (ry - 6).max(0)..(ry + 22).min(map.height) {
+                for x in (rx - 6).max(0)..(rx + 21).min(map.width) {
+                    let c = &map.cells[(y * map.width + x) as usize];
+                    let own = (rx - 1..rx + 16).contains(&x) && (ry - 1..ry + 22).contains(&y);
+                    n += usize::from(!own && (c.ground != 0xfe || c.object.is_some()));
+                }
+            }
+        }
+        n
+    }
 
     #[test]
-    fn abyss_dead_ends_restart_and_prior_seeds_are_unchanged() {
+    fn abyss_shrine_stamps_stay_clear_and_unaffected_seeds_are_unchanged() {
+        use rand::SeedableRng;
         let content = crate::world::test_content();
         let generator = crate::dungeon::test_generator(&content, "abyss-of-demons");
         let mut hash = 0xcbf29ce484222325u64;
-        let mut failed = vec![];
-        for seed in 0..2000 {
-            let Ok(map) = super::generate_for(&content, generator, seed) else {
-                failed.push(seed);
-                continue;
-            };
-            if [1322, 1330].contains(&seed) {
+        let mut rejected = 0;
+        // Issue #1706 live seeds; 3944945853173661431 let exit guarders open two adjacent shrines into each other.
+        for seed in (0..2000).chain([6867827039274213574, 3944945853173661431]) {
+            let map = super::generate_for(&content, generator, seed).unwrap();
+            assert_eq!(trespass(&map), 0, "seed {seed}");
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+            if seed >= 2000 || super::layout(seed, &mut rng, &content).unwrap().4 > 0 {
+                rejected += usize::from(seed < 2000);
                 continue;
             }
             for cell in &map.cells {
@@ -692,9 +772,7 @@ mod tests {
                 }
             }
         }
-        eprintln!("HASH {hash} FAILED {failed:?}");
-        assert!(failed.is_empty(), "{failed:?}");
-        assert_eq!(hash, PRIOR_HASH);
+        assert_eq!((rejected, hash), (187, PRIOR_HASH));
         super::generate_for(&content, generator, 14076441351110733220).unwrap();
     }
 }
