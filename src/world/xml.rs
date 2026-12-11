@@ -1766,7 +1766,7 @@ impl World {
                     for p in self
                         .players
                         .values()
-                        .filter(|p| p.known.contains(&healer) && p.known.contains(&id))
+                        .filter(|p| p.known.contains(&healer) && p.sees_effect(id, pos))
                     {
                         send(p, wire::NOTIFICATION, out.0.clone());
                         send(p, wire::SHOW_EFFECT, cooperative::effect(1, id, pos));

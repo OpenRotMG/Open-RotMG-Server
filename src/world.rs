@@ -414,6 +414,10 @@ pub struct Player {
     ability_shot: Option<(u16, i32, bool, i32)>,
 }
 impl Player {
+    // Known includes distant minimap peers; item effects went only to nearby players: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/entities/player/Player.UseItem.cs#L341-L471
+    pub(super) fn sees_effect(&self, owner: i32, at: Pos) -> bool {
+        self.known.contains(&owner) && self.pos.distance(at) <= PLAYER_VIEW_RADIUS
+    }
     // Progress publishes earned fields without replacing live inventory or ordinary HP/MP changes.
     fn live_actions_unlocked(&self) -> bool {
         self.persistence_failure.is_none() && (!self.pending || self.progress_started)
@@ -7361,18 +7365,26 @@ impl World {
                         })
                         .copied()
                         .collect();
-                    let mut o = Writer::new();
-                    o.i32(p.tick).i32(tick_ms).i16(dynamic.len() as i16);
+                    let tick = p.tick;
+                    let mut statuses = Vec::new();
+                    let mut count = 0i16;
                     for entity in dynamic {
                         let status = self.stats(entity, id).expect("visible entity must exist");
-                        o.0.extend(
-                            self.players
-                                .get_mut(&id)
-                                .unwrap()
-                                .tick_stats
-                                .encode(entity, id, status),
-                        );
+                        // FSoD/Kithio SendNewTick sends only entities whose UpdateCount changed.
+                        if let Some(status) = self
+                            .players
+                            .get_mut(&id)
+                            .unwrap()
+                            .tick_stats
+                            .encode(entity, id, status)
+                        {
+                            statuses.extend(status);
+                            count += 1;
+                        }
                     }
+                    let mut o = Writer::new();
+                    o.i32(tick).i32(tick_ms).i16(count);
+                    o.0.extend(statuses);
                     send(&self.players[&id], wire::NEW_TICK, o.0);
                 } else {
                     // Bot runtimes ignore NEW_TICK; after skipping, the first spectator tick must carry every stat.

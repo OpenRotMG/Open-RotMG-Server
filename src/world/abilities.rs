@@ -213,13 +213,10 @@ impl World {
             .f32(b.x)
             .f32(b.y)
             .u32(color);
-        // Known includes distant minimap peers; item effects went only to nearby players: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/entities/player/Player.UseItem.cs#L341-L471
         // Measured from the effect itself: chain segments and landed throws can outlive or lack a player owner.
-        for p in self
-            .players
-            .values()
-            .filter(|p| p.known.contains(&owner) && p.pos.distance(a) <= PLAYER_VIEW_RADIUS)
-        {
+        // Nova (5) and ring (10) carry their radius in the first point and the centre in the second.
+        let at = if matches!(kind, 5 | 10) { b } else { a };
+        for p in self.players.values().filter(|p| p.sees_effect(owner, at)) {
             send(p, wire::SHOW_EFFECT, out.0.clone());
         }
     }

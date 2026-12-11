@@ -245,6 +245,7 @@ fn ability_and_potion_feedback_reach_only_observers_in_view() {
     }
     cast(&mut w, owner, pos).unwrap();
     w.consumable_restored(owner, 50, 0xff00ff00);
+    w.consumable_heal_nova(owner, 50, 2.).unwrap();
     let received: Vec<Vec<u8>> = inboxes
         .iter_mut()
         .map(|rx| {
@@ -256,7 +257,12 @@ fn ability_and_potion_feedback_reach_only_observers_in_view() {
     assert_eq!(
         received,
         [
-            vec![wire::SHOW_EFFECT, wire::NOTIFICATION, wire::SHOW_EFFECT],
+            vec![
+                wire::SHOW_EFFECT,
+                wire::NOTIFICATION,
+                wire::SHOW_EFFECT,
+                wire::SHOW_EFFECT
+            ],
             vec![]
         ]
     );
