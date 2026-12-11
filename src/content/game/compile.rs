@@ -245,7 +245,7 @@ executor_fields! {
         Type = "targeted", Duration = "0", Range = "8", MinRange = "0", Radius = "3", Damage = "0",
         DefaultAngle = "0"
     };
-    Heal: [Range, HideVisual] {Cooldown = "10", Range = "8", HideVisual = "false"};
+    Heal: [Range, HideVisual] {Cooldown = "10", Range = "10", HideVisual = "false"};
     HealZap: [Range, Healing] {Cooldown = "1", Range = "5", Healing = "25"};
     KeepDistance: [AcquireRange, Distance, Speed] {AcquireRange = "15", Distance = "10", Speed = "1"};
     MaintainProtectors: [NumChildren, Distance, Cooldown] {Cooldown = "30", Distance = "0"};
