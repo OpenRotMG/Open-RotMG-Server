@@ -80,3 +80,21 @@ fn xml_generator_rejects_wrong_placement_roster_cardinality() {
         "{err}"
     );
 }
+
+#[test]
+fn fingerprint_covers_compiled_rules_not_only_input_bytes() {
+    let content = crate::world::test_content();
+    let game = content.game.as_ref().unwrap();
+    let mut unset = (**game).clone();
+    unset.fingerprint.clear();
+    assert_eq!(
+        compile::compiled_fingerprint(&unset).unwrap(),
+        game.fingerprint
+    );
+    // Same input bytes, different compiled rule: a changed compiler default must not keep the fingerprint.
+    unset.definitions.values_mut().next().unwrap().xp_multiplier += 1.;
+    assert_ne!(
+        compile::compiled_fingerprint(&unset).unwrap(),
+        game.fingerprint
+    );
+}
