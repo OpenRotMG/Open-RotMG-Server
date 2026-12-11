@@ -215,11 +215,8 @@ impl World {
     ) -> Result<InventoryPlan> {
         let p = self.players.get(&id).context("companion owner absent")?;
         ensure!(
-            p.active()
-                && slot.object == id
-                && p.character.items.get(slot.slot) == Some(&slot.kind)
-                && slot.kind == i32::from(item.kind),
-            "companion item is not current owned inventory"
+            p.active() && slot.kind == i32::from(item.kind),
+            "companion item is not the current source item"
         );
         let game = self
             .content
@@ -281,22 +278,26 @@ impl World {
             } else {
                 Some(kind)
             };
+        ensure!(
+            slot.object == id || !metadata.permanent,
+            "companion generator must be owned inventory"
+        );
         let pos = p.pos;
-        let mut items = p.character.items.clone();
-        if item.consumable {
-            items[slot.slot] = if kind == 0x140a {
-                castle_successor(&self.content, item)?
-            } else {
-                -1
-            };
-        }
-        let mut plan = self.plan(id, items, None)?;
+        let next = match (item.consumable, kind) {
+            (false, _) => slot.kind,
+            (true, 0x140a) => castle_successor(&self.content, item)?,
+            (true, _) => -1,
+        };
+        let mut plan = self.source_plan(id, slot, next)?;
         let entity = if selected.is_some() {
             Some(self.reserve_companion(id, kind, metadata.permanent, pos)?)
         } else {
             None
         };
         self.cancel_trade(id, "Trade cancelled by owned companion activation.");
+        for (bag, _) in &plan.bags {
+            self.set_entity_reserved(*bag, true).unwrap();
+        }
         plan.companion = Some(Plan {
             source: slot,
             permanent: metadata.permanent,
@@ -647,4 +648,32 @@ fn sand_castle_heals_during_progress_save_and_keeps_live_hp_on_publication() {
     w.finish_progress(owner, snapshot).unwrap();
     assert_eq!(w.players[&owner].character.hp, healed);
     assert_eq!(w.players[&owner].character.exp, 10);
+}
+
+#[cfg(test)]
+#[test]
+fn purple_drake_egg_hatches_from_accessible_bag_only() {
+    let (mut w, id) = super::movement_tests::fixture(0x18, false);
+    let pos = w.players[&id].pos;
+    let foreign = w.loot_bag(pos, Some(2), vec![0xaa9]).unwrap();
+    let egg = |object| Slot {
+        object,
+        slot: 0,
+        kind: 0xaa9,
+    };
+    let error = w.use_item(id, egg(foreign), pos).err().unwrap();
+    assert!(format!("{error:#}").contains("item container inaccessible"));
+    let bag = w.loot_bag(pos, Some(1), vec![0xaa9]).unwrap();
+    let plan = w.use_item(id, egg(bag), pos).unwrap().unwrap();
+    assert!(w.entities[&bag].reserved);
+    let revision = plan.revision;
+    w.finish_inventory(plan, Ok(revision + 1)).unwrap();
+    assert_eq!(w.entities[&bag].items[0], -1);
+    assert!(!w.entities[&bag].reserved);
+    assert!(
+        w.companions
+            .active
+            .values()
+            .any(|pet| pet.owner == id && pet.kind == 0x1400)
+    );
 }
