@@ -88,7 +88,9 @@ impl Directory {
             .filter(|(_, p)| ready(p) && p.known.contains(&id))
         {
             reconciliation::goto(p, *receiver == id, out.0.clone());
-            send(p, wire::SHOW_EFFECT, effect(2, id, position));
+            if p.sees_effect(id, position) {
+                send(p, wire::SHOW_EFFECT, effect(2, id, position));
+            }
         }
         tracing::info!(player=id, account, target, x=position.x, y=position.y, world=%world.name, "player teleported");
         world
@@ -193,7 +195,7 @@ impl World {
         for q in self
             .players
             .values()
-            .filter(|q| ready(q) && q.known.contains(&owner))
+            .filter(|q| ready(q) && q.sees_effect(owner, position))
         {
             send(
                 q,
@@ -249,12 +251,11 @@ impl World {
             if *amount > 0 {
                 let mut out = Writer::new();
                 out.i32(*target).utf(&format!("+{amount}")).u32(0xff00ff00);
-                // Known includes distant minimap peers, not just observers of local healing.
-                for p in self.players.values().filter(|p| {
-                    ready(p)
-                        && p.known.contains(target)
-                        && p.pos.distance(self.players[target].pos) <= 20.
-                }) {
+                for p in self
+                    .players
+                    .values()
+                    .filter(|p| ready(p) && p.sees_effect(*target, self.players[target].pos))
+                {
                     send(p, wire::NOTIFICATION, out.0.clone());
                     send(p, wire::SHOW_EFFECT, effect(1, *target, position));
                 }
@@ -263,7 +264,7 @@ impl World {
         for p in self
             .players
             .values()
-            .filter(|p| ready(p) && p.known.contains(&id) && p.pos.distance(position) <= 20.)
+            .filter(|p| ready(p) && p.sees_effect(id, position))
         {
             send(p, wire::SHOW_EFFECT, effect(5, id, Pos { x: range, y: 0. }));
         }
