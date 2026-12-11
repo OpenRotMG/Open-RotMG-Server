@@ -5666,9 +5666,11 @@ impl World {
             self.activate_ability(id, slot, &item, pos)?;
             return Ok(None);
         }
+        // Kithio uses eggs from any container: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/entities/player/Player.UseItem.cs#L88-L103
+        // Generator and portal commits still persist only a character slot.
         if matches!(
             item.activate.as_str(),
-            "Pet" | "PermaPet" | "Create" | "UnlockPortal"
+            "PermaPet" | "Create" | "UnlockPortal"
         ) {
             ensure!(
                 slot.object == id,
@@ -5736,18 +5738,21 @@ impl World {
             _ => self.begin_consumable(id, slot, &item).map(Some),
         }
     }
-    fn consumable_plan(&mut self, id: i32, slot: Slot, next: i32) -> Result<InventoryPlan> {
+    fn source_plan(&self, id: i32, slot: Slot, next: i32) -> Result<InventoryPlan> {
         let mut plan = self.plan(id, self.players[&id].character.items.clone(), None)?;
         if slot.object == id {
             plan.items[slot.slot] = next;
         } else {
-            let bag = self.entities.get_mut(&slot.object).unwrap();
-            let mut items = bag.items.clone();
+            let mut items = self.entities[&slot.object].items.clone();
             items[slot.slot] = next;
             plan.bags.push((slot.object, items));
             plan.loot_slot = Some((slot.object, slot.slot));
         }
         self.bind_vaults(&mut plan)?;
+        Ok(plan)
+    }
+    fn consumable_plan(&mut self, id: i32, slot: Slot, next: i32) -> Result<InventoryPlan> {
+        let plan = self.source_plan(id, slot, next)?;
         self.cancel_trade(id, "Trade cancelled by inventory mutation.");
         for (bag, _) in &plan.bags {
             self.set_entity_reserved(*bag, true).unwrap();
