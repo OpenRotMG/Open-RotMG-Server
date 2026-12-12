@@ -183,6 +183,14 @@ fn include_path(file: &str) -> Result<String> {
     ensure!(file.ends_with(".xml"), "Include must select XML");
     Ok(format!("game/123.5.1/{file}"))
 }
+// Journals bind to compiled rules, so compiler defaults must change the fingerprint, not just input bytes.
+pub(super) fn compiled_fingerprint(game: &GameData) -> Result<String> {
+    ensure!(
+        game.fingerprint.is_empty(),
+        "fingerprint must not hash itself"
+    );
+    Ok(hash(&serde_json::to_vec(&(2_u32, game))?))
+}
 pub(super) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -2668,14 +2676,13 @@ pub(super) fn compile_at(
             );
         }
     }
-    let fingerprint = hash(&serde_json::to_vec(&(1_u32, &inputs))?);
     let mut symbols = vec![String::new(); link.symbols.borrow().len()];
     for (text, index) in link.symbols.into_inner() {
         symbols[index as usize] = text;
     }
-    let game = GameData {
+    let mut game = GameData {
         realm: realm_rules,
-        fingerprint,
+        fingerprint: String::new(),
         inputs,
         symbols,
         string_lists,
@@ -2690,6 +2697,7 @@ pub(super) fn compile_at(
         landmark_chests,
         properties: content.objects.clone(),
     };
+    game.fingerprint = compiled_fingerprint(&game)?;
     validate_entity_edges(&game, &property_births)?;
     validate_world_routes(&game)?;
     validate_portal_contexts(&game)?;
