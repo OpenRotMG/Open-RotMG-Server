@@ -2536,10 +2536,13 @@ fn outgoing_burst(
     )
 }
 
+// Live Dec 12: a 64-packet queue peaked at 47 in ordinary play and overflowed during Oryx 2, disconnecting a healthy client.
+const OUTPUT_QUEUE_PACKETS: usize = 256;
+
 #[cfg(test)]
 #[test]
 fn cloud_volleys_drain_before_more_actor_work_without_buffering_or_starving_input() {
-    let (tx, mut rx) = mpsc::channel::<Packet>(64);
+    let (tx, mut rx) = mpsc::channel::<Packet>(OUTPUT_QUEUE_PACKETS);
     let packet = |id, body| Packet { id, body };
     let mut written = Vec::new();
     let mut expected = Vec::new();
@@ -2547,7 +2550,7 @@ fn cloud_volleys_drain_before_more_actor_work_without_buffering_or_starving_inpu
         for cloud in 0..10 {
             let body = vec![phase, cloud];
             tx.try_send(packet(19, body.clone()))
-                .expect("cloud volleys filled the unchanged 64-packet output queue");
+                .expect("cloud volleys filled the output queue");
             expected.push((19, body));
         }
         tx.try_send(packet(wire::NEW_TICK, vec![phase])).unwrap();
@@ -2563,15 +2566,15 @@ fn cloud_volleys_drain_before_more_actor_work_without_buffering_or_starving_inpu
     }
     let first = rx.try_recv().unwrap();
     let mut burst = outgoing_burst(first, &mut rx);
-    assert_eq!(tx.capacity(), 63);
+    assert_eq!(tx.capacity(), OUTPUT_QUEUE_PACKETS - 1);
     tx.try_send(packet(19, vec![99])).unwrap();
     assert_eq!(burst.next().unwrap().0.body, [1]);
-    assert_eq!(tx.capacity(), 62);
+    assert_eq!(tx.capacity(), OUTPUT_QUEUE_PACKETS - 2);
     assert_eq!(burst.next().unwrap().0.body, [2]);
     assert!(burst.next().is_none());
     drop(burst);
     assert_eq!(rx.try_recv().unwrap().body, [99]);
-    for _ in 0..64 {
+    for _ in 0..OUTPUT_QUEUE_PACKETS {
         tx.try_send(packet(19, vec![])).unwrap();
     }
     assert!(matches!(
@@ -2597,7 +2600,7 @@ async fn connection_io<S, I>(
     let Ok(_connection) = lifecycle::drain::entry(&a) else {
         return;
     };
-    let (tx, mut rx) = mpsc::channel::<Packet>(64);
+    let (tx, mut rx) = mpsc::channel::<Packet>(OUTPUT_QUEUE_PACKETS);
     let (lost, mut lost_rx) = tokio::sync::watch::channel(None);
     // Actor work and output backpressure must not manufacture late, clustered input receipts.
     let mut shutdown = a.shutdown.subscribe();
