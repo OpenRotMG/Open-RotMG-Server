@@ -854,6 +854,7 @@ pub struct InventoryPlan {
     pub purchase: Option<(i32, crate::store::Purchase)>,
     loot_slot: Option<(i32, usize)>,
     entitlement_move: bool,
+    same_bag_swap: Option<(i32, usize, usize)>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -5800,6 +5801,7 @@ impl World {
             purchase: None,
             loot_slot: None,
             entitlement_move: false,
+            same_bag_swap: None,
         })
     }
     pub fn drop_item(&mut self, id: i32, slot: Slot) -> Result<InventoryPlan> {
@@ -5904,12 +5906,14 @@ impl World {
         ensure!(
             from.object == id
                 || to.object == id
+                || from.object == to.object
                 || (self.vaults.contains_key(&from.object) && self.vaults.contains_key(&to.object)),
-            controller("swap must involve own inventory or owned vault chests")
+            controller("swap must involve own inventory, one container or owned vault chests")
         );
+        let same_bag = from.object == to.object && from.object != id;
         let mut items = p.character.items.clone();
         let mut bags = BTreeMap::new();
-        for object in [from.object, to.object]
+        for object in BTreeSet::from([from.object, to.object])
             .into_iter()
             .filter(|object| *object != id)
         {
@@ -5964,7 +5968,7 @@ impl World {
                 };
                 if !accepts {
                     ensure!(
-                        a >= 0 && b >= 0 && self.bag_expiry.contains_key(&s.object),
+                        a >= 0 && b >= 0 && !same_bag && self.bag_expiry.contains_key(&s.object),
                         controller("container rejects this normal or Soulbound item")
                     );
                     replacement = Some(k);
@@ -6009,7 +6013,7 @@ impl World {
             } else {
                 &to
             };
-            if plan.bags.len() == 1 {
+            if plan.bags.len() == 1 && !same_bag {
                 plan.loot_slot = Some((*container, source.slot));
                 if source.kind >= 0
                     && self.entities[container].drop_slots.contains(&source.slot)
@@ -6025,6 +6029,9 @@ impl World {
                     });
                 }
             }
+        }
+        if same_bag {
+            plan.same_bag_swap = Some((from.object, from.slot, to.slot));
         }
         if let Some((pos, account, kind)) = drop_request {
             plan.dropped = Some(self.reserve_drop(pos, account, kind, false)?);
@@ -6221,6 +6228,32 @@ impl World {
         self.finish_companion(plan.player, plan.companion)?;
         for (id, items) in plan.bags {
             self.set_entity_reserved(id, false).unwrap().items = items;
+        }
+        // Drop provenance and private entitlements are keyed by slot, so they follow the moved items.
+        if let Some((bag, x, y)) = plan.same_bag_swap {
+            let slots = &mut self
+                .entities
+                .get_mut(&bag)
+                .context("swapped bag missing")?
+                .drop_slots;
+            let (had_x, had_y) = (slots.remove(&x), slots.remove(&y));
+            if had_x {
+                slots.insert(y);
+            }
+            if had_y {
+                slots.insert(x);
+            }
+            let entitlements = &mut self.xml.bag_entitlements;
+            let (at_x, at_y) = (
+                entitlements.remove(&(bag, x)),
+                entitlements.remove(&(bag, y)),
+            );
+            if let Some(entitlement) = at_x {
+                entitlements.insert((bag, y), entitlement);
+            }
+            if let Some(entitlement) = at_y {
+                entitlements.insert((bag, x), entitlement);
+            }
         }
         if let Some(dropped) = plan.dropped {
             self.set_entity_reserved(dropped, false).unwrap().published = true;
