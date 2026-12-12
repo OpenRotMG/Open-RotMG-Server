@@ -164,25 +164,61 @@ impl World {
         }
         // Client-seen hits land with the server's shared damage roll, as Kithio's ForceHit does; lag must not turn visible hits into misses: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/networking/handlers/EnemyHitPacketHandler.cs
         let Some(e) = self.predicted_death_target(id, target) else {
+            tracing::debug!(
+                player = id,
+                target,
+                bullet,
+                "native enemy hit ignored: target not a known living enemy"
+            );
             return Ok(());
         };
         let projectiles = self.reported_projectiles(bullet);
-        let Some(index) = projectiles.iter().position(|b| {
-            b.friendly
-                && b.owner == id
-                && b.id == bullet
-                && b.client_shot_ms.is_none_or(|fired| {
-                    client_ms
-                        .checked_sub(fired)
-                        .is_some_and(|age| age >= 0 && age as f32 <= b.spec.lifetime)
-                })
-                && !b.hit.contains(&-1)
-                && (b.spec.multi_hit || b.hit.is_empty())
-                && self.hittable(b, e)
-        }) else {
+        let Some(index) = projectiles
+            .iter()
+            .position(|b| b.friendly && b.owner == id && b.id == bullet)
+        else {
+            tracing::info!(
+                player = id,
+                target,
+                bullet,
+                client_ms,
+                "native enemy hit ignored: no such projectile"
+            );
             return Ok(());
         };
         let b = &projectiles[index];
+        let rejected = if !b.client_shot_ms.is_none_or(|fired| {
+            client_ms
+                .checked_sub(fired)
+                .is_some_and(|age| age >= 0 && age as f32 <= b.spec.lifetime)
+        }) {
+            Some("report outside projectile lifetime")
+        } else if b.hit.contains(&-1) {
+            Some("projectile already struck cover")
+        } else if !b.spec.multi_hit && !b.hit.is_empty() {
+            Some("non-piercing projectile already hit")
+        } else if !self.hittable(b, e) {
+            Some("target not hittable")
+        } else {
+            None
+        };
+        if let Some(reason) = rejected {
+            tracing::info!(
+                player = id,
+                target,
+                enemy_kind = e.kind,
+                bullet,
+                client_ms,
+                client_shot_ms = ?b.client_shot_ms,
+                lifetime_ms = b.spec.lifetime,
+                prior_hits = ?b.hit,
+                hp = e.hp,
+                conditions = e.conditions(self.now),
+                reason,
+                "native enemy hit ignored"
+            );
+            return Ok(());
+        }
         let reach = b.spec.speed * b.spec.lifetime / 10000.
             + b.spec.amplitude.abs()
             + b.spec.magnitude
