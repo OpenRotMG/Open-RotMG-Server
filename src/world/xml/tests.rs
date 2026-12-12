@@ -181,6 +181,51 @@ fn mad_lab_enforcer_wander_resamples_on_state_reentry() -> Result<()> {
 }
 
 #[test]
+fn mad_lab_gas_controller_fires_red_gas_during_dr_terrible_phase1() -> Result<()> {
+    use crate::condition::INVULNERABLE;
+    let content = Arc::new(crate::world::test_content());
+    let map = crate::dungeon::generate_selected(&content, "mad-lab", 12351)?;
+    let mut w = World::in_domain(content, Arc::new(map), WorldDomain::NonRealm)?;
+    w.set_test_template("mad-lab");
+    let boss = |kind| w.entities.values().find(|e| e.kind == kind).map(|e| e.pos);
+    let terrible = boss(crate::dungeon::lab::BOSS).context("Dr Terrible")?;
+    let controller = boss(0x997).context("Mad Gas Controller")?;
+    for kind in 0x993..=0x996 {
+        assert!(boss(kind).context("Red Gas Spawner")?.distance(controller) <= 20.);
+    }
+    let player = crate::world::movement_tests::test_player(&mut w);
+    let p = w.players.get_mut(&player).unwrap();
+    p.newbie_until = 0;
+    p.controller = Controller::Qa;
+    w.apply_condition(player, INVULNERABLE, 60_000)?;
+    let start = w.now;
+    let mut gas = BTreeMap::<i32, u64>::new();
+    let mut last = 0;
+    // Phase1 sets SpawnGasNow; Phase2 sets StopGasSpawnNow 20 s later.
+    for _ in 0..30 * 20 {
+        w.players.get_mut(&player).unwrap().pos = Pos {
+            x: terrible.x - 6.,
+            y: terrible.y,
+        };
+        w.step();
+        for b in w
+            .bullets
+            .iter()
+            .filter(|b| b.born == w.now && (0x993..=0x996).contains(&b.source_kind))
+        {
+            gas.entry(b.owner).or_insert(w.now - start);
+            last = w.now - start;
+        }
+    }
+    println!("first Red Gas per spawner: {gas:?}; last at {last} ms");
+    // The chosen corner's spawner stays safe; the other three flash 5 s, then fire.
+    assert_eq!(gas.len(), 3);
+    assert!(gas.values().all(|&t| (5_000..=10_000).contains(&t)));
+    assert!((15_000..21_000).contains(&last), "gas must stop at Phase2");
+    Ok(())
+}
+
+#[test]
 fn shoot_retries_close_miss_but_cools_down_after_far_miss() -> Result<()> {
     use crate::condition::{INVISIBLE, PARALYZED};
     let content = Arc::new(crate::world::test_content());
