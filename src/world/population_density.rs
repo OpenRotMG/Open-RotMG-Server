@@ -362,6 +362,12 @@ impl World {
                 for &pos in gods.iter().filter(|pos| on(**pos)) {
                     *areas.entry(godlands_area(pos)).or_insert(0) += 1;
                 }
+                let mut kinds = BTreeMap::<&str, usize>::new();
+                for e in counted.iter().filter_map(|id| self.entities.get(id)) {
+                    *kinds
+                        .entry(&self.content.objects[&e.kind].name)
+                        .or_insert(0) += 1;
+                }
                 tracing::info!(
                     target = self.population_regions[1].target,
                     counted = counted.len(),
@@ -379,6 +385,7 @@ impl World {
                     offspring,
                     retired_offspring,
                     ?areas,
+                    ?kinds,
                     player_areas = ?self
                         .players
                         .values()
