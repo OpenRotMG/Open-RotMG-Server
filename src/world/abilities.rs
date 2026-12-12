@@ -780,13 +780,21 @@ impl World {
             .shots
             .checked_add(20)
             .context("lifetime ability shots overflow")?;
+        // Native clients report their own volley hits via ENEMYHIT, as with SHOOT; server collision would miss lagged targets.
+        let projectiles = if p.controller == Controller::Human {
+            &mut self.client_bullets
+        } else {
+            &mut self.bullets
+        };
         let mut messages = Vec::new();
         for i in 0..20 {
             let bullet = p.server_bullet;
             p.server_bullet = 128 + (bullet.wrapping_add(1) % 128);
             let angle = i as f32 * std::f32::consts::TAU / 20.;
             let damage = self.rng.gen_range(spec.min..=spec.max);
-            self.bullets.push(Bullet {
+            // The client replaces an object's projectile with the same ID, so the older generation cannot take reports.
+            projectiles.retain(|b| !(b.owner == id && b.id == bullet));
+            projectiles.push(Bullet {
                 damage_origin: enemy_damage::DamageOrigin {
                     context: crate::behavior::TerminalContext::PlayerKill {
                         world,

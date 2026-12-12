@@ -6849,7 +6849,7 @@ impl World {
             .map(|(i, q)| serde_json::json!({"id":i,"pos":q.pos,"name":q.character.name}))
             .collect();
         Ok(
-            serde_json::json!({"tick":self.tick,"time_ms":self.now,"player":id,"pos":p.pos,"character":p.character,"entities":entities,"xml":entities.iter().filter_map(|e|self.xml_diagnostics(e.id).map(|d|(e.id.to_string(),d))).collect::<BTreeMap<_,_>>(),"players":others,"bullets":self.bullets.len(),"own_projectiles":self.bullets.iter().chain(&self.client_bullets).filter(|b| b.friendly && b.owner == id && b.in_flight(self.now)).map(|b| serde_json::json!({"id":b.id,"start":b.start,"pos":if b.client_shot_ms.is_some() { b.position(self.now) } else { b.pos },"angle":b.angle,"born":b.born})).collect::<Vec<_>>(),"pending":p.pending,"oxygen":p.oxygen}),
+            serde_json::json!({"tick":self.tick,"time_ms":self.now,"player":id,"pos":p.pos,"character":p.character,"entities":entities,"xml":entities.iter().filter_map(|e|self.xml_diagnostics(e.id).map(|d|(e.id.to_string(),d))).collect::<BTreeMap<_,_>>(),"players":others,"bullets":self.bullets.len(),"own_projectiles":self.bullets.iter().chain(&self.client_bullets).filter(|b| b.friendly && b.owner == id && b.in_flight(self.now)).map(|b| serde_json::json!({"id":b.id,"start":b.start,"pos":b.position(self.now),"angle":b.angle,"born":b.born})).collect::<Vec<_>>(),"pending":p.pending,"oxygen":p.oxygen}),
         )
     }
     fn loot_bag(&mut self, pos: Pos, owner: Option<i32>, mut items: Vec<i32>) -> Result<i32> {

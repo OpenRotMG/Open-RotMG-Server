@@ -132,15 +132,6 @@ impl Player {
 }
 
 impl World {
-    fn reported_projectiles(&self, bullet: u8) -> &[Bullet] {
-        // Native SHOOT and server-emitted player volleys use disjoint halves of the byte ID space.
-        if bullet < 128 {
-            &self.client_bullets
-        } else {
-            &self.bullets
-        }
-    }
-
     fn predicted_death_target(&self, id: i32, target: i32) -> Option<&Entity> {
         let p = self.players.get(&id)?;
         if p.controller != Controller::Human || !p.active() || !p.known.contains(&target) {
@@ -172,7 +163,8 @@ impl World {
             );
             return Ok(());
         };
-        let projectiles = self.reported_projectiles(bullet);
+        // Native SHOOT (<128) and server-emitted volleys (>=128) share this list in disjoint ID halves.
+        let projectiles = &self.client_bullets;
         let rejection = |b: &Bullet| {
             if !b.client_shot_ms.is_none_or(|fired| {
                 client_ms
@@ -236,24 +228,13 @@ impl World {
             );
             return Ok(());
         }
-        let mut bullets = if bullet < 128 {
-            std::mem::take(&mut self.client_bullets)
-        } else {
-            self.detached_bullets = self.bullets.len();
-            std::mem::take(&mut self.bullets)
-        };
+        let mut bullets = std::mem::take(&mut self.client_bullets);
         if self.bullet_hit(&mut bullets[index], target) && !bullets[index].hit.contains(&target) {
             // Retain the reported hit itself, so it still lands if the projectile expires first.
             self.owed_shots.push((bullets[index].clone(), target));
             bullets[index].hit.insert(target);
         }
-        if bullet < 128 {
-            self.client_bullets = bullets;
-        } else {
-            bullets.append(&mut self.bullets);
-            self.bullets = bullets;
-            self.detached_bullets = 0;
-        }
+        self.client_bullets = bullets;
         Ok(())
     }
 
@@ -276,7 +257,7 @@ impl World {
             .context("enemy death report player missing")?;
         if self.predicted_death_target(id, target).is_some() {
             let born = self
-                .reported_projectiles(bullet)
+                .client_bullets
                 .iter()
                 .find(|b| b.friendly && b.owner == id && b.id == bullet)
                 .map(|b| b.born);
@@ -303,15 +284,9 @@ impl World {
         for (id, target, bullet, born) in pending {
             let alive = self.predicted_death_target(id, target).is_some();
             if alive
-                && (self.bullets.iter().any(|b| {
-                    b.friendly
-                        && b.owner == id
-                        && b.id == bullet
-                        && Some(b.born) == born
-                        && !b.hit.contains(&target)
-                }) || self.owed_shots.iter().any(|(b, actor)| {
-                    b.is_client_shot(id, bullet) && *actor == target && Some(b.born) == born
-                }))
+                && self.owed_shots.iter().any(|(b, actor)| {
+                    b.owner == id && b.id == bullet && *actor == target && Some(b.born) == born
+                })
             {
                 continue;
             }
