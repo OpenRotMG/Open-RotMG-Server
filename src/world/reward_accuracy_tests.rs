@@ -691,3 +691,102 @@ async fn level_one_players_receive_uncapped_xml_god_experience() {
     defeat(&mut w, 0x67d, &[], 0);
     assert!(w.players.values().all(|p| p.character.exp == 450));
 }
+
+#[tokio::test]
+async fn same_bag_swaps_move_items_and_slot_metadata_without_widening_access() {
+    let (mut w, _, owners) = reward_world().await;
+    let mut players = w.players.keys().copied();
+    let (a, b) = (players.next().unwrap(), players.next().unwrap());
+    w.players.get_mut(&a).unwrap().controller = Controller::Human;
+    let pos = w.players[&a].pos;
+    let finish = |w: &mut World, plan: InventoryPlan| {
+        let revision = plan.revision + 1;
+        w.finish_inventory(plan, Ok(revision)).unwrap();
+    };
+    let slot = |object, slot, kind| Slot { object, slot, kind };
+    let rejected = |w: &mut World, player, from, to, reason: &str| {
+        let error = w.swap(player, from, to).err().expect("swap accepted");
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+    };
+
+    defeat_at(&mut w, 0x6b2, pos, &[(owners[0].1, 1)], 1);
+    let (&(bag, index), _) = w.xml.bag_entitlements.first_key_value().unwrap();
+    let kind = w.entities[&bag].items[index];
+    let empty = w.entities[&bag].items.iter().position(|k| *k < 0).unwrap();
+    let (from, to) = (slot(bag, index, kind), slot(bag, empty, -1));
+    rejected(&mut w, b, from, to, "private entitlement belongs");
+    let plan = w.swap(a, from, to).unwrap();
+    assert!(plan.loot_slot.is_none() && plan.collected.is_none() && plan.dropped.is_none());
+    finish(&mut w, plan);
+    assert_eq!(w.entities[&bag].items[index], -1);
+    assert_eq!(w.entities[&bag].items[empty], kind);
+    assert!(!w.xml.bag_entitlements.contains_key(&(bag, index)));
+    assert_eq!(
+        w.xml.bag_entitlements[&(bag, empty)].2,
+        Owner::Character(owners[0].1)
+    );
+    rejected(
+        &mut w,
+        b,
+        slot(bag, empty, kind),
+        slot(bag, index, -1),
+        "private entitlement belongs",
+    );
+
+    source_bag(&mut w, pos, Some(owners[0].0), vec![0xa22, 0xa23], 0x91f);
+    let (&owned, _) = w
+        .bag_expiry
+        .iter()
+        .max_by_key(|(_, deadline)| **deadline)
+        .unwrap();
+    let plan = w
+        .swap(a, slot(owned, 0, 0xa22), slot(owned, 1, 0xa23))
+        .unwrap();
+    assert_eq!(
+        plan.bags,
+        vec![(owned, vec![0xa23, 0xa22, -1, -1, -1, -1, -1, -1])]
+    );
+    let revision = plan.revision;
+    finish(&mut w, plan);
+    assert_eq!(w.players[&a].character.revision, revision + 1);
+    let plan = w
+        .swap(a, slot(owned, 1, 0xa22), slot(owned, 5, -1))
+        .unwrap();
+    finish(&mut w, plan);
+    assert_eq!(
+        w.entities[&owned].items,
+        vec![0xa23, -1, -1, -1, -1, 0xa22, -1, -1]
+    );
+    assert_eq!(w.entities[&owned].drop_slots, BTreeSet::from([0, 5]));
+    assert!(!w.entities[&owned].reserved);
+
+    rejected(
+        &mut w,
+        b,
+        slot(owned, 0, 0xa23),
+        slot(owned, 2, -1),
+        "container inaccessible",
+    );
+    w.players.get_mut(&a).unwrap().pos.x += 3.0;
+    rejected(
+        &mut w,
+        a,
+        slot(owned, 0, 0xa23),
+        slot(owned, 2, -1),
+        "container inaccessible",
+    );
+    w.players.get_mut(&a).unwrap().pos = pos;
+    rejected(
+        &mut w,
+        a,
+        slot(owned, 0, 0xa23),
+        slot(bag, index, -1),
+        "swap must involve own inventory, one container or owned vault chests",
+    );
+    assert_eq!(w.entities[&owned].items[0], 0xa23);
+
+    let plan = w.swap(a, slot(owned, 5, 0xa22), slot(a, 11, -1)).unwrap();
+    assert!(plan.collected.is_some());
+    finish(&mut w, plan);
+    assert_eq!(w.players[&a].character.items[11], 0xa22);
+}
