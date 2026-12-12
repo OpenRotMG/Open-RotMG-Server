@@ -1155,6 +1155,7 @@
     <RequiredActor object="Oryx Stone Guardian Left" />
     <RequiredActor object="Oryx Guardian TaskMaster" />
     <Clear boss="Oryx Guardian TaskMaster" route="scripted" provenance="authored" origin="data/reference/release-7.0/xml/dungeons/oryxCastle.xml:867; 0639842e:src/world/xml/terminal.rs:570-578,695-722" reason="Linked actor script alone owns portal births; no replacement when changed or removed." />
+    <Visibility provenance="authored" origin="data/reference/release-7.0/xml/dungeons/oryxCastle.xml:3-16,51-114 (Destructible Castle Wall and every castle wall type carry BlocksSight); data/reference/release-7.0/xml/dungeons.xml:Manor of the Immortals" reason="dungeons.xml has no Castle entry; its walls only block sight under room visibility, as in the Manor's BlocksSight walls (live #1729).">LineOfSight</Visibility>
   </World>
   <World id="oryx-chamber" map="oryx-chamber">
     <Unlock item="Wine Cellar Incantation" locked="Locked Wine Cellar Portal" opened="Dungeon Portal" provenance="authored" origin="cd755e49:src/world/endgame.rs:1137-1186; data/objects.xml:7300" reason="Bind the owned unlock activation to the Chamber clear, selected locked portal, and routed instance entrance." />

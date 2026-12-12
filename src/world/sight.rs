@@ -68,6 +68,47 @@ impl World {
 pub(super) mod tests {
     use super::*;
 
+    #[test]
+    fn oryx_castle_walls_hide_rooms_until_broken() -> Result<()> {
+        let content = Arc::new(crate::world::test_content());
+        let map = Map::load(std::path::Path::new("data/oryx-castle.wmap"), &content)?;
+        let mut w = World::in_domain(content, Arc::new(map), WorldDomain::NonRealm)?;
+        w.set_test_template("oryx-castle");
+        assert!(w.room_sight_world());
+        let walls: Vec<_> = w
+            .entities
+            .iter()
+            .filter(|(_, e)| w.content.objects[&e.kind].name == "Destructible Castle Wall")
+            .map(|(&id, e)| (id, e.pos))
+            .collect();
+        assert!(!walls.is_empty());
+        let open = |w: &World, p: Pos| {
+            w.map.cells[(p.y as i32 * w.map.width + p.x as i32) as usize].ground != 0xff
+                && !w
+                    .entities_at(p)
+                    .any(|e| w.content.objects[&e.kind].blocks_sight)
+        };
+        for (id, pos) in walls {
+            for (dx, dy) in [(1., 0.), (0., 1.)] {
+                let a = Pos {
+                    x: pos.x - dx,
+                    y: pos.y - dy,
+                };
+                let b = Pos {
+                    x: pos.x + dx,
+                    y: pos.y + dy,
+                };
+                if !open(&w, a) || !open(&w, b) || w.room_sight_allows(a, b) {
+                    continue;
+                }
+                w.remove_entity(id);
+                assert!(w.room_sight_allows(a, b));
+                return Ok(());
+            }
+        }
+        panic!("no Destructible Castle Wall separates two otherwise hidden spaces");
+    }
+
     /// Casts teleport item `kind` from `owner`'s ability slot at `target`, with 252 MP and the cooldown ready.
     pub(in crate::world) fn blink(w: &mut World, owner: i32, kind: u16, target: Pos) -> Result<()> {
         let p = w.players.get_mut(&owner).unwrap();
