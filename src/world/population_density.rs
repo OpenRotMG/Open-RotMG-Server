@@ -1,4 +1,5 @@
 use super::*;
+use rand::distributions::{Distribution, WeightedIndex};
 
 const GODLANDS_AREA_SIZE: f32 = 80.;
 
@@ -237,9 +238,8 @@ impl World {
     fn fill_population(&mut self, terrain: u8, moved: usize) -> Result<()> {
         let target = self.population_regions[terrain as usize].target;
         let kinds = self.population_regions[terrain as usize].kinds.clone();
-        let needed = target
-            .saturating_sub(self.oryx_counted(terrain).len())
-            .max(moved);
+        let counted = self.oryx_counted(terrain);
+        let needed = target.saturating_sub(counted.len()).max(moved);
         let (mut roots, mut refused, mut stalled, mut groups) = (0, 0, 0, 0);
         let game = self
             .content
@@ -247,16 +247,36 @@ impl World {
             .as_ref()
             .context("population requires linked GameData")?
             .clone();
+        let weights: Vec<f32> = kinds
+            .iter()
+            .map(|kind| {
+                game.definitions[kind]
+                    .population
+                    .weight
+                    .expect("validated spawn weight") as f32
+            })
+            .collect();
+        let total = (counted.len() + needed) as f32 / weights.iter().sum::<f32>();
+        let mut deficits: Vec<f32> = kinds
+            .iter()
+            .zip(&weights)
+            .map(|(kind, weight)| {
+                let current = counted
+                    .iter()
+                    .filter(|id| self.entities.get(id).is_some_and(|e| e.kind == *kind))
+                    .count();
+                total * weight - current as f32
+            })
+            .collect();
         while roots < needed && stalled < 128 {
             // SpawnProb's original selector is lost; relative XML weights are an explicit reconstruction choice.
-            let kind = *kinds
-                .choose_weighted(&mut self.rng, |kind| {
-                    game.definitions[kind]
-                        .population
-                        .weight
-                        .expect("validated spawn weight") as f32
-                })
-                .context("invalid population weights")?;
+            // Live: weighted refills replaced only killed gods, so unkilled Rock Bots grew 1%→13% in an hour; refill each kind's deficit instead.
+            let index = WeightedIndex::new(deficits.iter().map(|d| d.max(0.)))
+                .with_context(|| {
+                    format!("terrain {terrain} has no population deficit for {roots}/{needed} roots: {deficits:?}")
+                })?
+                .sample(&mut self.rng);
+            let kind = kinds[index];
             match self.spawn_population_group(terrain, kind)? {
                 0 => {
                     refused += 1;
@@ -264,6 +284,7 @@ impl World {
                 }
                 placed => {
                     roots += placed;
+                    deficits[index] -= placed as f32;
                     groups += 1;
                     stalled = 0;
                 }
@@ -1210,5 +1231,93 @@ fn culled_sprite_god_takes_its_unseen_children_without_rewards() -> Result<()> {
     assert_eq!(world.entities.len(), entities - 5, "a cull drops no loot");
     assert_eq!(world.players[&player].character.exp, exp);
     assert!(world.pending_terminal_events().is_empty() && world.delivery_events().is_empty());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn godlands_refills_hold_unkilled_rock_bots_at_their_authored_share() -> Result<()> {
+    let path = std::path::Path::new("data");
+    let content = Arc::new(crate::world::test_content());
+    let source = crate::terrain::realms::sources(path)?.remove(0);
+    let mut directory = Directory::configured(content, 16, 756, Some(756), vec![source], 2)?;
+    let world = &mut directory.worlds[&-3];
+    let region = &world.population_regions[1];
+    let game = world.xml_game();
+    let weight = |kind: &u16| game.definitions[kind].population.weight.unwrap();
+    let share = weight(&0x905) / region.kinds.iter().map(weight).sum::<f64>();
+    let quota = region.target as f64 * share;
+    let kinds = region.kinds.clone();
+    let rock_bots = |w: &World| {
+        w.oryx_counted(1)
+            .iter()
+            .filter(|id| w.entities[id].kind == 0x905)
+            .count()
+    };
+    let initial: BTreeSet<_> = world
+        .oryx_counted(1)
+        .iter()
+        .map(|id| world.entities[id].kind)
+        .collect();
+    assert_eq!(initial, kinds.iter().copied().collect(), "initial fill");
+    // Old pure-weight refills replaced only the killed gods, so 20 cycles would add ~16 x quota Rock Bots.
+    for _ in 0..20 {
+        let mut gods: Vec<_> = world.oryx_counted(1);
+        gods.retain(|id| world.entities[id].kind != 0x905);
+        for id in gods.iter().take(gods.len() * 4 / 5) {
+            world.remove_entity(*id);
+        }
+        world.now = world.population_next;
+        world.repopulate()?;
+        assert!(world.oryx_counted(1).len() >= world.population_regions[1].target);
+    }
+    let rocks = rock_bots(world) as f64;
+    assert!(
+        rocks <= quota * 1.5 + 4.,
+        "Rock Bots {rocks} vs authored quota {quota:.1}"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn deficit_refill_skips_over_quota_kinds() -> Result<()> {
+    let (mut world, player) = movement_tests::fixture(0x18, false);
+    for cell in &mut Arc::make_mut(&mut world.map).cells {
+        cell.terrain = 1;
+    }
+    let sites: Vec<_> = (0..10)
+        .map(|i| Pos {
+            x: 30.5 - 2. * (i % 5) as f32,
+            y: 30.5 - 2. * (i / 5) as f32,
+        })
+        .collect();
+    assert!(
+        sites.iter().all(|&p| world.outside_player_view(p)),
+        "{:?}",
+        world.players[&player].pos
+    );
+    world.population_regions[1] = Region {
+        target: 5,
+        sites: sites.clone(),
+        kinds: vec![0x6d8, 0x651],
+    };
+    for &pos in &sites[..4] {
+        world.place_population_solo(0x6d8, pos)?;
+    }
+    world.fill_population(1, 0)?;
+    let kinds: Vec<_> = world
+        .oryx_counted(1)
+        .iter()
+        .map(|id| world.entities[id].kind)
+        .collect();
+    assert!(kinds.len() > 4, "{kinds:x?}");
+    assert_eq!(
+        kinds.iter().filter(|&&k| k == 0x6d8).count(),
+        4,
+        "{kinds:x?}"
+    );
+    world.fill_population(1, 3)?;
+    assert!(world.oryx_counted(1).len() >= kinds.len() + 3);
     Ok(())
 }
