@@ -173,52 +173,54 @@ impl World {
             return Ok(());
         };
         let projectiles = self.reported_projectiles(bullet);
+        let rejection = |b: &Bullet| {
+            if !b.client_shot_ms.is_none_or(|fired| {
+                client_ms
+                    .checked_sub(fired)
+                    .is_some_and(|age| age >= 0 && age as f32 <= b.spec.lifetime)
+            }) {
+                Some("report outside projectile lifetime")
+            } else if b.hit.contains(&-1) {
+                Some("projectile already struck cover")
+            } else if !b.spec.multi_hit && !b.hit.is_empty() {
+                Some("non-piercing projectile already hit")
+            } else if !self.hittable(b, e) {
+                Some("target not hittable")
+            } else {
+                None
+            }
+        };
+        let own = |b: &&Bullet| b.friendly && b.owner == id && b.id == bullet;
         let Some(index) = projectiles
             .iter()
-            .position(|b| b.friendly && b.owner == id && b.id == bullet)
+            .position(|b| own(&b) && rejection(b).is_none())
         else {
-            tracing::info!(
-                player = id,
-                target,
-                bullet,
-                client_ms,
-                "native enemy hit ignored: no such projectile"
-            );
+            match projectiles.iter().find(own) {
+                None => tracing::info!(
+                    player = id,
+                    target,
+                    bullet,
+                    client_ms,
+                    "native enemy hit ignored: no such projectile"
+                ),
+                Some(b) => tracing::info!(
+                    player = id,
+                    target,
+                    enemy_kind = e.kind,
+                    bullet,
+                    client_ms,
+                    client_shot_ms = ?b.client_shot_ms,
+                    lifetime_ms = b.spec.lifetime,
+                    prior_hits = ?b.hit,
+                    hp = e.hp,
+                    conditions = e.conditions(self.now),
+                    reason = rejection(b).expect("no accepted projectile"),
+                    "native enemy hit ignored"
+                ),
+            }
             return Ok(());
         };
         let b = &projectiles[index];
-        let rejected = if !b.client_shot_ms.is_none_or(|fired| {
-            client_ms
-                .checked_sub(fired)
-                .is_some_and(|age| age >= 0 && age as f32 <= b.spec.lifetime)
-        }) {
-            Some("report outside projectile lifetime")
-        } else if b.hit.contains(&-1) {
-            Some("projectile already struck cover")
-        } else if !b.spec.multi_hit && !b.hit.is_empty() {
-            Some("non-piercing projectile already hit")
-        } else if !self.hittable(b, e) {
-            Some("target not hittable")
-        } else {
-            None
-        };
-        if let Some(reason) = rejected {
-            tracing::info!(
-                player = id,
-                target,
-                enemy_kind = e.kind,
-                bullet,
-                client_ms,
-                client_shot_ms = ?b.client_shot_ms,
-                lifetime_ms = b.spec.lifetime,
-                prior_hits = ?b.hit,
-                hp = e.hp,
-                conditions = e.conditions(self.now),
-                reason,
-                "native enemy hit ignored"
-            );
-            return Ok(());
-        }
         let reach = b.spec.speed * b.spec.lifetime / 10000.
             + b.spec.amplitude.abs()
             + b.spec.magnitude
