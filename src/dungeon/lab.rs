@@ -876,6 +876,8 @@ mod tests {
             ] {
                 assert_eq!(find(&map, kind), [(cx + offset.0, cy + offset.1)]);
             }
+            // Mad Gas Controller: the spawners obey only it, within FollowOrders acquireRange 20.
+            assert_eq!(find(&map, 0x997), [(cx, cy + 1)], "seed {seed}");
             // Open floor the encounter tests stand on, offsets from Dr Terrible's position (cell centre).
             for (dx, dy) in [
                 (0., 9.),
