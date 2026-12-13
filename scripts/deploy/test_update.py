@@ -69,6 +69,7 @@ class UpdateTest(unittest.TestCase):
                 with patch.object(update, 'LAST_BACKUP', root / 'last-success.json'), \
                         patch.object(update, 'run'), patch.object(update, 'rehearse'), \
                         patch.object(update, 'install_backups'), patch.object(update, 'files', return_value={}), \
+                        patch.object(update, 'current_hazards', return_value=[]), \
                         patch.object(update, 'main_revision', side_effect=['a' * 40, revision]), \
                         patch.object(update, 'warn_restart', return_value={'process': {}, 'receipt': {}} if warned else False), \
                         patch.object(update, 'restart_request', return_value={'state': 'consumed'}), \
@@ -113,7 +114,7 @@ class UpdateTest(unittest.TestCase):
                     for name, value in patches.items():
                         stack.enter_context(patch.object(update, name, value) if value else patch.object(update, name))
                     for name, kwargs in {'run': {'side_effect': lambda *a: calls.append(a)}, 'files': {'return_value': {}},
-                                         'main_revision': {'return_value': 'a' * 40}, 'warn_restart': {'return_value': {'process': {}, 'receipt': {}}},
+                                         'main_revision': {'return_value': 'a' * 40}, 'current_hazards': {'return_value': []}, 'warn_restart': {'return_value': {'process': {}, 'receipt': {}}},
                                          'restart_request': {'return_value': {'state': 'consumed'}},
                                          'stop_prepared': {'side_effect': error}, 'digest': {'return_value': 'sha'},
                                          'exchange': {'side_effect': lambda *a: calls.append(('exchange',))}}.items():

@@ -233,6 +233,20 @@ async fn private_http_route_rejects_unauthorized_forwarded_and_malformed_request
         cancelled.json::<serde_json::Value>().await.unwrap()["state"],
         "cancelled"
     );
+    let hazards = format!("{url}-hazards");
+    for token in ["wrong".to_string(), "a".repeat(64)] {
+        let response = client
+            .post(&hazards)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), if token == "wrong" { 403 } else { 200 });
+        if token != "wrong" {
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert!(body["hazards"].is_array(), "{body}");
+        }
+    }
     server.abort();
     let _ = server.await;
     assert!(open(&app));

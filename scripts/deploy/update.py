@@ -30,6 +30,8 @@ CONFIG = Path('/etc/openrotmg/config.json')
 ANNOUNCE_TOKEN = Path('/etc/openrotmg/discord-link-token')
 # Give players time to finish safely before cutover: https://github.com/OpenRotMG/Open-RotMG-Server/issues/689
 RESTART_NOTICE_SECONDS = 180
+# Leaves the 240-minute deploy job time for its build, rehearsal, backups and countdown.
+SAFE_RESTART_WAIT = 150 * 60
 DRAIN_TIMEOUT = 20
 DRAIN_HTTP_TIMEOUT = 3
 LAST_BACKUP = Path('/var/lib/openrotmg-backup/last-success.json')
@@ -508,6 +510,23 @@ def drain_request(config, operation, receipt=None):
     return value
 
 
+def current_hazards(config):
+    if subprocess.check_output(['systemctl', 'show', 'openrotmg', '-p', 'ActiveState', '--value'], text=True).strip() != 'active':
+        return []
+    hazards = lifecycle_request(config, 'restart-hazards', {})['hazards']
+    require(isinstance(hazards, list) and all(isinstance(h, str) for h in hazards), 'Invalid restart hazards')
+    return hazards
+
+
+def wait_for_safe_restart(config, revision, deadline):
+    """A restart resets near-closed Realms and ejects endgame players, so the countdown waits for a gap."""
+    while hazards := current_hazards(config):
+        print(json.dumps({'restart_deferred': hazards}), flush=True)
+        require(time.monotonic() < deadline, 'No safe restart window; no cutover performed: ' + '; '.join(hazards))
+        time.sleep(60)
+        require(main_revision() == revision, 'Main advanced while waiting for a safe restart; no cutover performed')
+
+
 class RestartCancelled(RuntimeError):
     pass
 
@@ -691,8 +710,16 @@ def deploy(stage, work, metadata, config):
     install_backups(stage)
     require(files(stage) == metadata['manifest'], 'Rehearsal changed release files')
     require(main_revision() == metadata['revision'], 'Main advanced during rehearsal; no cutover performed')
-    with LAST_BACKUP.with_name('backup.lock').open('rb') as lock:
+    deadline = time.monotonic() + SAFE_RESTART_WAIT
+    while True:
+        wait_for_safe_restart(config, metadata['revision'], deadline)
+        lock = LAST_BACKUP.with_name('backup.lock').open('rb')
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # A scheduled backup can hold this lock for 25 minutes, long enough for a Realm to near its close.
+        if not current_hazards(config):
+            break
+        lock.close()
+    with lock:
         try:
             warned = warn_restart(config)
             current = main_revision() == metadata['revision']
