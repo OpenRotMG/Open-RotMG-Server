@@ -1155,7 +1155,8 @@ pub struct Directory {
     guild_invites: BTreeMap<i32, guilds::Invitation>,
     endgame: endgame::RealmDirectory,
     realm_population: realm_population::Population,
-    teleports: BTreeMap<i32, Instant>,
+    // Keyed by world: the selected client restarts its teleport timer on every world connection.
+    teleports: BTreeMap<(i32, i32), Instant>,
     pub realm_lockouts: BTreeMap<i32, Instant>,
     idle: BTreeMap<i32, u64>,
     next_world: i32,
