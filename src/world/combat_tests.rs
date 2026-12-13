@@ -18,7 +18,6 @@ pub(super) fn shot(w: &World, owner: i32, kind: u16, index: u8) -> Bullet {
         damage: spec.min,
         spec,
         hit: BTreeSet::new(),
-        hit_enemy: false,
     }
 }
 
@@ -670,7 +669,7 @@ fn multihit_and_cover_flags_preserve_distinct_targets_and_once_only_hits() {
         }
         assert_eq!(
             w.players[&id].character.lifetime.projectile_hits,
-            u64::from(expected[0])
+            expected.iter().filter(|hit| **hit).count() as u64
         );
     }
 }
@@ -720,7 +719,13 @@ fn daggers_keep_selected_piercing_cover_range_and_spirit_parity() {
             assert!(w.bullets.iter().all(|b| b.owner != id));
             assert_eq!(
                 w.players[&id].character.lifetime.projectile_hits,
-                u64::from(!cover)
+                if cover {
+                    0
+                } else if kind == 0xc22 {
+                    targets.len() as u64
+                } else {
+                    1
+                }
             );
         }
     }

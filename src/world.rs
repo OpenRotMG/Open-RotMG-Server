@@ -758,7 +758,6 @@ pub struct Bullet {
     pub damage: i32,
     pub spec: Projectile,
     pub hit: BTreeSet<i32>,
-    pub hit_enemy: bool,
 }
 impl Player {
     #[cfg(test)]
@@ -5437,7 +5436,6 @@ impl World {
             damage,
             spec,
             hit: BTreeSet::new(),
-            hit_enemy: false,
         });
         if shot_index == 0 {
             // Aim error to the best-aligned enemy separates autoaim from human aim; origin vs self exposes magnet aim.
@@ -7019,7 +7017,6 @@ impl World {
                 },
                 spec,
                 hit: BTreeSet::new(),
-                hit_enemy: false,
             };
             notices.push(enemy_shots::EnemyShot {
                 bullet: bullet.id,
@@ -7524,20 +7521,19 @@ impl World {
             return true;
         }
         b.hit.insert(target);
-        if !b.hit_enemy && self.content.objects[&self.entities[&target].kind].enemy {
-            b.hit_enemy = true;
-            if let Some(p) = self
+        // June 2012 footage: a new Archer's piercing arrows through four Tutorial Guns reached 400% accuracy, so every enemy struck counts.
+        if self.content.objects[&self.entities[&target].kind].enemy
+            && let Some(p) = self
                 .players
                 .get_mut(&b.owner)
                 .filter(|p| p.character.alive && !p.death_started && !p.departing)
-            {
-                p.character.lifetime.projectile_hits = p
-                    .character
-                    .lifetime
-                    .projectile_hits
-                    .checked_add(1)
-                    .expect("lifetime projectile hit overflow");
-            }
+        {
+            p.character.lifetime.projectile_hits = p
+                .character
+                .lifetime
+                .projectile_hits
+                .checked_add(1)
+                .expect("lifetime projectile hit overflow");
         }
         self.damage_enemy_from(
             &b.damage_origin,

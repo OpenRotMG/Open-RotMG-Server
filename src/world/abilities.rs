@@ -815,7 +815,6 @@ impl World {
                 damage,
                 spec: spec.clone(),
                 hit: BTreeSet::new(),
-                hit_enemy: false,
             });
             let mut out = Writer::new();
             out.u8(bullet)
