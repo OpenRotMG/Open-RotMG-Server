@@ -146,6 +146,31 @@ fn seal_realm(world: &mut World, grants: &mut BTreeMap<Vec<u8>, Grant>, origin: 
     world.admissions.clear();
 }
 impl Directory {
+    /// A restart replaces every Realm, so closures near the end and running endgames would lose their progress.
+    pub(crate) fn restart_hazards(&self) -> Vec<String> {
+        let mut hazards: Vec<String> = (self.endgame.realms.iter())
+            .filter_map(|(origin, record)| {
+                match (record.cycle.stage, record.cycle.remaining.len()) {
+                    (RealmStage::Open, left) if left > 10 => None,
+                    (RealmStage::Open, left) => {
+                        Some(format!("Realm {origin} has {left} heroes left"))
+                    }
+                    (stage, _) => Some(format!("Realm {origin} is closing ({stage:?})")),
+                }
+            })
+            .collect();
+        for (id, w) in self.worlds.summaries() {
+            let humans = (w.players.values())
+                .filter(|p| p.controller == Controller::Human)
+                .count();
+            if humans > 0
+                && ["Oryx's Castle", "Oryx's Chamber", "Wine Cellar"].contains(&w.name.as_str())
+            {
+                hazards.push(format!("{} {id} has {humans} humans", w.name));
+            }
+        }
+        hazards
+    }
     pub(crate) fn realm_liches(&self) -> Vec<serde_json::Value> {
         self.endgame
             .realms
@@ -2174,4 +2199,43 @@ impl Directory {
         self.inventory_events.remove(id);
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn restart_hazards_name_closing_realms_and_occupied_endgames() {
+    let content = Arc::new(crate::world::test_content());
+    let mut d = Directory::fixture(content.clone(), 16, 12351, Some(12351), 2).unwrap();
+    for record in d.endgame.realms.values_mut() {
+        record.cycle.remaining = (1000..1011).collect();
+    }
+    assert_eq!(d.restart_hazards(), Vec::<String>::new());
+    let cycle = &mut d.endgame.realms.get_mut(&-3).unwrap().cycle;
+    cycle.remaining.remove(&1000);
+    assert_eq!(d.restart_hazards(), ["Realm -3 has 10 heroes left"]);
+    let now = d.tick * 50;
+    let cycle = &mut d.endgame.realms.get_mut(&-3).unwrap().cycle;
+    for hero in cycle.remaining.clone() {
+        cycle.resolve(hero, now);
+    }
+    assert!(d.restart_hazards()[0].starts_with("Realm -3 is closing (Closing"));
+
+    let mut d = Directory::fixture(content.clone(), 16, 12351, Some(12351), 2).unwrap();
+    for record in d.endgame.realms.values_mut() {
+        record.cycle.remaining = (1000..1011).collect();
+    }
+    let route = d.dungeon_return_from(-3).unwrap();
+    let cellar = d.instance("snake-pit", None, Some(route)).unwrap();
+    let world = d.worlds.get_mut(&cellar).unwrap();
+    world.name = "Wine Cellar".into();
+    let mut character = Character::fresh(content.get(crate::content::WIZARD).unwrap()).unwrap();
+    character.account = 1;
+    character.id = 1;
+    let player = world.enter(character, None).unwrap();
+    world.players.get_mut(&player).unwrap().controller = Controller::Human;
+    d.worlds.release();
+    assert_eq!(
+        d.restart_hazards(),
+        [format!("Wine Cellar {cellar} has 1 humans")]
+    );
 }

@@ -24,6 +24,7 @@ type PortalDisplay = (String, Vec<(u8, i32)>, bool);
 #[derive(Clone)]
 pub(super) struct Snapshot {
     pub instance: String,
+    pub name: String,
     pub players: BTreeMap<i32, Resident>,
     pub admissions_empty: bool,
     pub realm_return: Option<i32>,
@@ -46,6 +47,7 @@ impl Snapshot {
     fn capture(world: &World) -> Self {
         Self {
             instance: world.xml.instance.clone(),
+            name: world.name.clone(),
             players: world
                 .players
                 .iter()

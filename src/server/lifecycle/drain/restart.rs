@@ -133,5 +133,25 @@ pub(crate) async fn request(
     response
 }
 
+pub(crate) async fn hazards(
+    State(a): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if super::super::super::hiscores::authorize(&a, peer, &headers).is_err() {
+        return super::super::super::hiscores::json_error(
+            StatusCode::FORBIDDEN,
+            "lifecycle authorization denied",
+        );
+    }
+    match a.world.directory(|d| Ok(d.restart_hazards())).await {
+        Ok(hazards) => Json(serde_json::json!({ "hazards": hazards })).into_response(),
+        Err(error) => super::super::super::hiscores::json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("{error:#}"),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests;
