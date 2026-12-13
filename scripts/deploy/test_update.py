@@ -19,6 +19,31 @@ spec.loader.exec_module(update)
 
 class UpdateTest(unittest.TestCase):
 
+    def test_closed_job_output_keeps_the_deploy_running_and_logged(self):
+        class Closed(io.StringIO):
+            def write(self, text):
+                raise BrokenPipeError(32, 'Broken pipe')
+        log = io.StringIO()
+        output = update.Output(Closed(), log)
+        print('{"restart_warning": "Server restarting in 180 seconds"}', file=output, flush=True)
+        print('{"service_restored": "a"}', file=output, flush=True)
+        lines = [json.loads(line) for line in log.getvalue().splitlines() if line]
+        self.assertEqual([line.get('output') for line in lines], [None, 'detached', None])
+        self.assertEqual(lines[-1], {'service_restored': 'a'})
+    def test_deploy_waits_for_a_running_scheduled_backup(self):
+        states = ['activating\n', 'activating\n', 'inactive\n']
+        with patch.object(update.subprocess, 'check_output', side_effect=states), \
+                patch.object(update.time, 'sleep') as sleep, \
+                patch.object(update, 'run', side_effect=RuntimeError('backup tests reached')), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaisesRegex(RuntimeError, 'backup tests reached'):
+                update.install_backups(Path('/nonexistent-stage'))
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(output.getvalue().count('waiting_for_backup'), 2)
+        with patch.object(update.subprocess, 'check_output', return_value='failed\n'):
+            with self.assertRaisesRegex(RuntimeError, 'Backup service is failed'):
+                update.install_backups(Path('/nonexistent-stage'))
+
     def test_low_priority_shadow_gets_minutes_to_become_ready_but_not_the_retention_grace(self):
         clock = [0.0]
         def health(url, timeout):
