@@ -7513,19 +7513,18 @@ impl World {
         }
         b.hit.insert(target);
         // June 2012 footage: a new Archer's piercing arrows through four Tutorial Guns reached 400% accuracy, so every enemy struck counts.
-        if self.content.objects[&self.entities[&target].kind].enemy {
-            if let Some(p) = self
+        if self.content.objects[&self.entities[&target].kind].enemy
+            && let Some(p) = self
                 .players
                 .get_mut(&b.owner)
                 .filter(|p| p.character.alive && !p.death_started && !p.departing)
-            {
-                p.character.lifetime.projectile_hits = p
-                    .character
-                    .lifetime
-                    .projectile_hits
-                    .checked_add(1)
-                    .expect("lifetime projectile hit overflow");
-            }
+        {
+            p.character.lifetime.projectile_hits = p
+                .character
+                .lifetime
+                .projectile_hits
+                .checked_add(1)
+                .expect("lifetime projectile hit overflow");
         }
         self.damage_enemy_from(
             &b.damage_origin,
