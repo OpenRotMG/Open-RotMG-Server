@@ -383,6 +383,17 @@ impl World {
                 for &pos in gods.iter().filter(|pos| on(**pos)) {
                     *areas.entry(godlands_area(pos)).or_insert(0) += 1;
                 }
+                // Kithio counts minions toward their host's terrain; ours don't, so log children whose parent is gone (player-killed hosts, breeding offspring).
+                let mut unparented_children = BTreeMap::<&str, usize>::new();
+                for (&id, _) in self.population_children.iter().filter(|(_, t)| **t == 1) {
+                    if let Some(e) = self.entities.get(&id)
+                        && (*e.parent).is_none_or(|p| !self.entities.contains_key(&p))
+                    {
+                        *unparented_children
+                            .entry(&self.content.objects[&e.kind].name)
+                            .or_insert(0) += 1;
+                    }
+                }
                 let mut kinds = BTreeMap::<&str, usize>::new();
                 for e in counted.iter().filter_map(|id| self.entities.get(id)) {
                     *kinds
@@ -407,6 +418,7 @@ impl World {
                     retired_offspring,
                     ?areas,
                     ?kinds,
+                    ?unparented_children,
                     player_areas = ?self
                         .players
                         .values()

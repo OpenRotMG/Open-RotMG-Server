@@ -295,9 +295,11 @@ fn teleport_refusals_preserve_cooldown_and_success_uses_current_target_position(
     for prior in [false, true] {
         d.teleports.clear();
         if prior {
-            d.teleports.insert(1, received - Duration::from_secs(20));
+            d.teleports
+                .insert((1, -2), received - Duration::from_secs(20));
         }
-        d.teleports.insert(99, received - Duration::from_secs(20));
+        d.teleports
+            .insert((99, -2), received - Duration::from_secs(20));
         let cooldowns = d.teleports.clone();
         for (refusal, expected) in [
             (0, "paused player"),
@@ -344,7 +346,7 @@ fn teleport_refusals_preserve_cooldown_and_success_uses_current_target_position(
     let receipt = d.teleport(sender, target, received).unwrap();
     assert_eq!(receipt.position.distance(destination), 0.);
     assert_eq!(receipt.world, -2);
-    assert_eq!(d.teleports[&1], received);
+    assert_eq!(d.teleports[&(1, -2)], received);
     assert!(d.worlds[&-2].players[&sender].character.lifetime.teleported);
     let new_destination = Pos { x: 14.5, y: 10.5 };
     d.worlds
@@ -359,7 +361,16 @@ fn teleport_refusals_preserve_cooldown_and_success_uses_current_target_position(
         .unwrap_err();
     assert!(error.to_string().contains("Too soon"));
     assert_eq!(d.worlds[&-2].players[&sender].pos.distance(destination), 0.);
-    assert_eq!(d.teleports[&1], received);
+    assert_eq!(d.teleports[&(1, -2)], received);
+    // A teleport made in another world (e.g. the dungeon just left) does not hold this world's cooldown (#1744).
+    d.teleports.remove(&(1, -2));
+    d.teleports
+        .insert((1, 7), received + Duration::from_millis(9000));
+    assert!(
+        d.teleport(sender, target, received + Duration::from_millis(9999))
+            .is_ok()
+    );
+    d.teleports.insert((1, -2), received);
     assert_eq!(
         d.teleport(sender, target, received + Duration::from_secs(10))
             .unwrap()

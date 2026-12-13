@@ -40,7 +40,7 @@ impl Directory {
         let position = world.teleport_destination(id, target)?;
         let account = world.players[&id].character.account;
         // The selected client's teleportTo uses 10000ms: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Rotmg123.5.1/src/com/company/assembleegameclient/objects/Player.as
-        if let Some(last) = self.teleports.get(&account) {
+        if let Some(last) = self.teleports.get(&(account, scope)) {
             ensure!(
                 received
                     .checked_duration_since(*last)
@@ -100,7 +100,7 @@ impl Directory {
             .character
             .lifetime
             .teleported = true;
-        self.teleports.insert(account, received);
+        self.teleports.insert((account, scope), received);
         Ok(receipt)
     }
 }
