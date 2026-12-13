@@ -1019,27 +1019,29 @@ fn reported_native_enemy_hits_land_once_within_projectile_reach() {
 }
 
 #[test]
-fn client_predicted_kill_of_an_hp_less_tutorial_gun_is_restored() {
+fn hp_less_tutorial_guns_take_counted_hits_and_never_die() {
     let (mut w, id) = fixture(0x18, false);
     w.now = 1000;
     let gun = w
         .spawn_entity(0x0802, Pos { x: 11.5, y: 6.5 }, vec![])
         .unwrap();
     w.updates(id, false).unwrap();
+    // No HP stats: the client keeps its 200 HP default instead of predicting a kill at 0 HP.
+    let stats = w.stats(gun, id).unwrap();
+    assert_eq!(i16::from_be_bytes([stats[12], stats[13]]), 2);
+    let p = w.players.get_mut(&id).unwrap();
+    p.character.shots = 1;
+    p.character.lifetime.shots = 1;
     let mut b = shot(&w, id, 0xa14, 0);
     b.friendly = true;
     b.id = 1;
     b.client_shot_ms = Some(1000);
     w.client_bullets.push(b);
-    // An Invulnerable 0-HP target takes 0 damage, and the client's `hp <= damage` check reports it killed.
-    w.native_enemy_hit(id, 1000, 1, gun, true).unwrap();
-    assert!(w.players[&id].predicted_deaths.contains_key(&gun));
+    w.native_enemy_hit(id, 1000, 1, gun, false).unwrap();
     w.step();
     assert!(w.entities.contains_key(&gun), "Tutorial Gun was destroyed");
-    assert!(
-        w.players[&id].predicted_deaths.is_empty(),
-        "the client's predicted kill was never undone"
-    );
+    // June 2012 footage: piercing shots into the guns gave a new Archer 400% accuracy.
+    assert_eq!(w.players[&id].character.lifetime.projectile_hits, 1);
 }
 
 #[test]

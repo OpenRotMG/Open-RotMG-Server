@@ -4362,11 +4362,20 @@ impl World {
             );
         } else {
             let e = self.entities.get(&id).context("entity missing")?;
+            let max = self.content.get(e.kind)?.hp;
+            // Without MaxHitPoints the client keeps its 200 HP default, so 2012 footage shows shot Tutorial Guns surviving.
+            let hp_stats = if max > 0 { 2 } else { 0 };
             o.i32(id).f32(e.pos.x).f32(e.pos.y).i16(
-                (4 + usize::from(!e.name.is_empty()) + e.items.len() + e.extra_stats.len()) as i16,
+                (hp_stats
+                    + 2
+                    + usize::from(!e.name.is_empty())
+                    + e.items.len()
+                    + e.extra_stats.len()) as i16,
             );
-            stat(&mut o, 0, self.content.get(e.kind)?.hp);
-            stat(&mut o, 1, e.hp);
+            if max > 0 {
+                stat(&mut o, 0, max);
+                stat(&mut o, 1, e.hp);
+            }
             stat(&mut o, 2, e.size);
             stat(&mut o, 29, e.conditions(self.now));
             if !e.name.is_empty() {
@@ -7496,7 +7505,7 @@ impl World {
 }
 impl World {
     pub(super) fn hittable(&self, b: &Bullet, e: &Entity) -> bool {
-        e.hp > 0
+        (e.hp > 0 || self.content.objects[&e.kind].hp == 0)
             && e.conditions(self.now)
                 & (crate::condition::bit(crate::condition::STASIS)
                     | crate::condition::bit(crate::condition::INVINCIBLE))
