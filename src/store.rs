@@ -1947,11 +1947,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
                 && serde_json::from_str::<Vec<i32>>(&items)? == ch.items,
                 "death snapshot lost committed progress or equipment");
             ch.lifetime.follows(&saved.lifetime)?;
-            ch.lifetime.level_assists=ch.lifetime.level_assists.max(tx.query_row(account_save::ASSIST_COUNT,[ch.id],|r|r.get::<_,u64>(0))?);
-            let history=death_awards::history(&tx,&ch)?;
-            let wallet=tx.query_row("SELECT balance,earned FROM account_fame WHERE account=?1",[ch.account],|r|Ok((r.get(0)?,r.get(1)?))).context("account fame wallet missing")?;
-            let guild=guilds::membership(&tx,ch.account)?.map(|m|tx.query_row("SELECT fame,earned FROM guilds WHERE id=?1",[m.id],|r|Ok((r.get(0)?,r.get(1)?)))).transpose()?;
-            let receipt=death_awards::evaluate(&ch,&ch.lifetime,history,&content,death_awards::PayoutBalances{wallet,guild})?;
+            let receipt=death_awards::receipt(&tx,&mut ch,&content)?;
             let bonus=receipt.rows.iter().find(|r|r.kind==death_awards::BonusKind::WellEquipped).map_or(0,|r|r.amount);
             let total = receipt.total;
             let awards=serde_json::to_string(&receipt.rows)?;

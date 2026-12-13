@@ -720,3 +720,90 @@ async fn account_export_http_deadline_retains_snapshot_guards_until_supervised_c
     saved(export(&url).await).await;
     server.abort();
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn death_fame_http_projects_the_real_death_award_without_side_effects() {
+    let (dir, a, _, ch) = fixture().await;
+    let db = Connection::open(dir.join("game.db")).unwrap();
+    db.execute("UPDATE characters SET stats=json_set(stats,'$.level',20,'$.fame',500,'$.lifetime.shots',100,'$.lifetime.tiles',1500000) WHERE id=?1", [ch.id]).unwrap();
+    let before = dump(&db);
+    let (url, server) = serve(&a).await;
+    let request = || {
+        client()
+            .post(format!("{url}/api/account/death-fame"))
+            .json(&serde_json::json!({"email":EMAIL,"password":PASSWORD}))
+            .send()
+    };
+    let response = request().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(dump(&db), before);
+    let living = body["characters"].as_array().unwrap();
+    assert_eq!(living.len(), 1);
+    assert_eq!(
+        (living[0]["id"].as_i64(), living[0]["level"].as_i64()),
+        (Some(ch.id.into()), Some(20))
+    );
+    assert_eq!(living[0]["lifetime"]["tiles"], 1500000);
+    let projected = &living[0]["death_fame"];
+    let names: Vec<_> = projected["bonuses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Ancestor",
+            "Legacy Builder",
+            "Pacifist",
+            "Thirsty",
+            "Mundane",
+            "Boots on the Ground",
+            "Explorer",
+            "Friend of the Cubes",
+            "First Born"
+        ]
+    );
+    let (raw, revision): (String, i32) = db
+        .query_row(
+            "SELECT json_set(stats,'$.id',id,'$.account',account),revision FROM characters WHERE id=?1",
+            [ch.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let mut dead: crate::store::Character = serde_json::from_str(&raw).unwrap();
+    (dead.revision, dead.hp, dead.alive) = (revision, 0, false);
+    a.store
+        .death(dead, "projection parity".into())
+        .await
+        .unwrap();
+    let paid: serde_json::Value = db
+        .query_row(
+            "SELECT receipt FROM deaths WHERE character=?1",
+            [ch.id],
+            |r| r.get::<_, String>(0),
+        )
+        .map(|raw| serde_json::from_str(&raw).unwrap())
+        .unwrap();
+    assert_eq!(paid["total"], projected["total"]);
+    assert_eq!(paid["base"], projected["base"]);
+    assert_eq!(
+        paid["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| &r["amount"])
+            .collect::<Vec<_>>(),
+        projected["bonuses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| &b["fame"])
+            .collect::<Vec<_>>()
+    );
+    let after: serde_json::Value = request().await.unwrap().json().await.unwrap();
+    assert_eq!(after, serde_json::json!({"characters": []}));
+    server.abort();
+}

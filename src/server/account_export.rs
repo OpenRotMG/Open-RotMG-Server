@@ -38,22 +38,23 @@ fn internal(stage: &'static str) -> Failure {
 }
 
 pub(super) fn routes(a: &App) -> Router<App> {
-    Router::new().route(
-        "/api/account/export",
-        post(download)
-            .fallback(|| async {
-                Failure(
-                    StatusCode::METHOD_NOT_ALLOWED,
-                    "Use POST with email and password.",
-                )
-            })
-            .layer(DefaultBodyLimit::max(2048))
-            .layer(axum::middleware::from_fn_with_state(
-                a.clone(),
-                lifecycle::drain::http_entry,
-            ))
-            .layer(axum::middleware::from_fn(private_response)),
-    )
+    let post_only = |method: axum::routing::MethodRouter<App>| {
+        method.fallback(|| async {
+            Failure(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "Use POST with email and password.",
+            )
+        })
+    };
+    Router::new()
+        .route("/api/account/export", post_only(post(download)))
+        .route("/api/account/death-fame", post_only(post(death_fame)))
+        .layer(DefaultBodyLimit::max(2048))
+        .layer(axum::middleware::from_fn_with_state(
+            a.clone(),
+            lifecycle::drain::http_entry,
+        ))
+        .layer(axum::middleware::from_fn(private_response))
 }
 async fn private_response(request: Request, next: axum::middleware::Next) -> Response {
     let mut response = next.run(request).await;
@@ -69,12 +70,27 @@ async fn private_response(request: Request, next: axum::middleware::Next) -> Res
         .insert("cache-control", "no-store".parse().unwrap());
     response
 }
+#[derive(Clone, Copy)]
+enum Report {
+    Export,
+    DeathFame,
+}
 async fn download(
     State(a): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
-    match tokio::time::timeout(DEADLINE, run(&a, peer, request)).await {
+    respond(a, peer, request, Report::Export).await
+}
+async fn death_fame(
+    State(a): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    respond(a, peer, request, Report::DeathFame).await
+}
+async fn respond(a: App, peer: SocketAddr, request: Request, report: Report) -> Response {
+    match tokio::time::timeout(DEADLINE, run(&a, peer, request, report)).await {
         Ok(Ok(response)) => response,
         Ok(Err(failure)) => failure.into_response(),
         Err(_) => Failure(
@@ -88,6 +104,7 @@ async fn run(
     a: &App,
     peer: SocketAddr,
     request: Request,
+    report: Report,
 ) -> std::result::Result<Response, Failure> {
     if request.uri().query().is_some() {
         return Err(Failure(
@@ -153,17 +170,29 @@ async fn run(
                 internal("Account export authentication unavailable; retry shortly.")
             }
         })?;
-    let claim = a.try_claim(account).map_err(|error| {
-        if error.is::<lifecycle::AccountBusy>() {
-            Failure(StatusCode::CONFLICT, "Leave the game and wait for your character to finish saving, then retry export.")
-        } else {
-            internal("Account export ownership unavailable; retry shortly.")
-        }
-    })?.ok_or(Failure(StatusCode::TOO_MANY_REQUESTS, "Account export capacity reached; retry shortly."))?;
+    let claim = a
+        .try_claim(account)
+        .map_err(|error| {
+            if error.is::<lifecycle::AccountBusy>() {
+                Failure(
+                    StatusCode::CONFLICT,
+                    "Leave the game and wait for your character to finish saving, then retry.",
+                )
+            } else {
+                internal("Account export ownership unavailable; retry shortly.")
+            }
+        })?
+        .ok_or(Failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Account export capacity reached; retry shortly.",
+        ))?;
     // The existing completion supervisor retains both guards if the HTTP waiter times out/disconnects.
     lifecycle::account(a, vec![account], "account_export", move |a| async move {
         let _authentication = authentication;
         let _claim = claim;
+        if let Report::DeathFame = report {
+            return death_fame_report(&a, account).await;
+        }
         let saved = a.store.export_account_save(account).await.map_err(|error| {
             if error.is::<crate::store::world_events::UnsettledWorldEvents>() {
                 Failure(
@@ -201,6 +230,39 @@ async fn run(
         Ok(failure) => failure,
         Err(_) => internal("Account export completion failed; retry shortly."),
     })
+}
+async fn death_fame_report(a: &App, account: i32) -> anyhow::Result<Response> {
+    let living = a.store.living_death_fame(account).await.map_err(|error| {
+        let stage = "Death fame projection failed; contact support.";
+        tracing::error!(
+            account,
+            stage,
+            error = format!("{error:#}"),
+            "death fame projection failed"
+        );
+        Failure(StatusCode::INTERNAL_SERVER_ERROR, stage)
+    })?;
+    tracing::info!(
+        account,
+        characters = living.len(),
+        "living death fame projected"
+    );
+    let characters = living.iter().map(|l| {
+        let c = &l.character;
+        serde_json::json!({
+            "id": c.id, "name": c.name, "class": c.class, "level": c.level, "lifetime": c.lifetime,
+            "death_fame": l.receipt.as_ref().map(|r| serde_json::json!({
+                "base": r.base,
+                "bonuses": r.rows.iter().map(|b| serde_json::json!({"name": b.kind.id(), "description": b.kind.description(), "fame": b.amount})).collect::<Vec<_>>(),
+                "total": r.total,
+            })),
+        })
+    });
+    Ok((
+        [("cache-control", "no-store")],
+        Json(serde_json::json!({ "characters": characters.collect::<Vec<_>>() })),
+    )
+        .into_response())
 }
 struct Bounded(Vec<u8>);
 impl Write for Bounded {
