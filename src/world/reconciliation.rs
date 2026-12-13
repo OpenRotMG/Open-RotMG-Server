@@ -137,9 +137,11 @@ impl World {
         if p.controller != Controller::Human || !p.active() || !p.known.contains(&target) {
             return None;
         }
-        self.entities
-            .get(&target)
-            .filter(|e| e.hp > 0 && self.content.objects[&e.kind].enemy)
+        // HP-less enemies (Tutorial Guns) never die, yet the 123.5.1 client predicts death whenever hp <= damage.
+        self.entities.get(&target).filter(|e| {
+            let o = &self.content.objects[&e.kind];
+            o.enemy && (e.hp > 0 || o.hp == 0)
+        })
     }
 
     pub fn native_enemy_hit(
@@ -154,7 +156,7 @@ impl World {
             self.native_predicted_enemy_death(id, bullet, target)?;
         }
         // Client-seen hits land with the server's shared damage roll, as Kithio's ForceHit does; lag must not turn visible hits into misses: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/networking/handlers/EnemyHitPacketHandler.cs
-        let Some(e) = self.predicted_death_target(id, target) else {
+        let Some(e) = self.predicted_death_target(id, target).filter(|e| e.hp > 0) else {
             tracing::debug!(
                 player = id,
                 target,
