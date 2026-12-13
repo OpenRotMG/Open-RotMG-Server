@@ -369,7 +369,12 @@ def start_backup():
 
 
 def install_backups(stage):
-    state = subprocess.check_output(['systemctl', 'show', 'openrotmg-backup', '-p', 'ActiveState', '--value'], text=True).strip()
+    # The daily 02:00 backup can still be running; its unit times out after 30 minutes.
+    deadline = time.monotonic() + 35 * 60
+    while (state := subprocess.check_output(['systemctl', 'show', 'openrotmg-backup', '-p', 'ActiveState', '--value'], text=True).strip()) == 'activating':
+        require(time.monotonic() < deadline, 'Backup service stayed activating for 35 minutes; inspect its journal')
+        print(json.dumps({'waiting_for_backup': state}), flush=True)
+        time.sleep(30)
     require(state == 'inactive', f'Backup service is {state}; inspect its journal before retrying')
     run('runuser', '-u', 'openrotmg', '--', sys.executable, '-B', '-W', 'error::ResourceWarning',
         '-m', 'unittest', 'discover', '-s', str(stage / 'scripts/backups'), '-p', 'test_*.py')
@@ -525,6 +530,24 @@ def wait_for_safe_restart(config, revision, deadline):
         require(time.monotonic() < deadline, 'No safe restart window; no cutover performed: ' + '; '.join(hazards))
         time.sleep(60)
         require(main_revision() == revision, 'Main advanced while waiting for a safe restart; no cutover performed')
+
+
+class Output(io.TextIOBase):
+    """GitHub cancels or times out the job's SSH session; a closed pipe must not abort a countdown or cutover."""
+    def __init__(self, stream, log):
+        self.stream, self.log, self.detached = stream, log, False
+
+    def write(self, text):
+        self.log.write(text)
+        self.log.flush()
+        if not self.detached:
+            try:
+                self.stream.write(text)
+                self.stream.flush()
+            except BrokenPipeError:
+                self.detached = True
+                self.log.write('\n' + json.dumps({'output': 'detached', 'at': time.time()}) + '\n')
+        return len(text)
 
 
 class RestartCancelled(RuntimeError):
@@ -907,6 +930,8 @@ if __name__ == '__main__':
     raw = sys.stdin.buffer.read(LIMIT + 1)
     with LOCK.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        sys.stdout = Output(sys.stdout, (ROOT / 'deploy.log').open('a'))
+        print(json.dumps({'deploy': sys.argv[1], 'started_at': time.time()}), flush=True)
         try:
             main(sys.argv[1], raw)
         except RestartCancelled:
