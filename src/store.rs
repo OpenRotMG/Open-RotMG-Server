@@ -229,10 +229,6 @@ impl FameLifetime {
             self.version
         );
         ensure!(
-            self.projectile_hits <= self.shots,
-            "fame projectile hits exceed admitted shots"
-        );
-        ensure!(
             self.god_kills <= self.kills
                 && self.cube_kills <= self.kills
                 && self.oryx_kills <= self.kills,

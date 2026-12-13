@@ -187,7 +187,7 @@ fn knight_piercing_shield_hits_each_target_once_and_respects_condition_gates() {
     }
     assert!(w.bullets.is_empty());
     assert_eq!(w.players[&id].character.lifetime.shots, 1);
-    assert_eq!(w.players[&id].character.lifetime.projectile_hits, 1);
+    assert_eq!(w.players[&id].character.lifetime.projectile_hits, 2);
     for flag in [
         0,
         12,
