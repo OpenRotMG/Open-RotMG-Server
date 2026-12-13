@@ -287,7 +287,14 @@ async fn lifecycle_finalize_real_socket_manual_and_resurrection_transfer_retire_
         let n = r.i16().unwrap() as usize;
         let key = r.take(n).unwrap().to_vec();
         r.done().unwrap();
-        assert_eq!(destination, if forced { -2 } else { -1 });
+        if forced {
+            assert_eq!(destination, -2);
+        } else {
+            assert!(
+                destination > 0,
+                "/tutorial must open a fresh private instance"
+            );
+        }
         assert!(
             !a.owners.lock().unwrap().contains_key(&account),
             "RECONNECT exposed before native admission release"

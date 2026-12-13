@@ -1823,6 +1823,13 @@ impl Directory {
         );
         Ok(destination)
     }
+    /// Every Tutorial entry gets a fresh private copy of the map, as Kithio's limbo Tutorial does (Tutorial.cs GetInstance).
+    pub(crate) fn entry(&mut self, game: i32, account: i32) -> Result<i32> {
+        if game == -1 {
+            return self.instance("tutorial", None, None);
+        }
+        self.initial(game, account)
+    }
     pub(crate) fn prepared_instance_with_seed(&mut self, template: &str, seed: u64) -> Result<i32> {
         ensure!(
             self.prepared_seed.is_some(),
@@ -1893,8 +1900,10 @@ impl Directory {
             "dungeon {template} requires an explicit return route"
         );
         ensure!(
-            matches!((template, account), ("vault", Some(_)) | ("kitchen", None))
-                || account.is_none() && instance.is_some(),
+            matches!(
+                (template, account),
+                ("vault", Some(_)) | ("kitchen", None) | ("tutorial", None)
+            ) || account.is_none() && instance.is_some(),
             "invalid private/dungeon instance policy for {template}"
         );
         if let Some(account) = account
@@ -1905,6 +1914,7 @@ impl Directory {
         let name = match template {
             "vault" => "Vault".to_owned(),
             "kitchen" => "Kitchen".to_owned(),
+            "tutorial" => "Tutorial".to_owned(),
             _ => instance
                 .context("dungeon instance registration missing")?
                 .name

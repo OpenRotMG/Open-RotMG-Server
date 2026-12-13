@@ -787,3 +787,15 @@ fn easy_shortcuts_reach_the_owned_vault_and_most_populated_realm() {
     let vault = d.shortcut(player, true).unwrap().2;
     assert_eq!(d.worlds[&vault].owner, Some(7));
 }
+
+#[test]
+fn each_tutorial_entry_gets_a_fresh_private_instance() {
+    let mut d = directory(8);
+    let first = d.entry(-1, 7).unwrap();
+    let second = d.entry(-1, 7).unwrap();
+    assert!(first > 0 && second > 0 && first != second);
+    for id in [first, second] {
+        assert_eq!(d.worlds[&id].name, "Tutorial");
+    }
+    assert_eq!(d.entry(-2, 7).unwrap(), -2);
+}
