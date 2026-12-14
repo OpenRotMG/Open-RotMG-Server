@@ -745,6 +745,11 @@ async fn death_fame_http_projects_the_real_death_award_without_side_effects() {
         (Some(ch.id.into()), Some(20))
     );
     assert_eq!(living[0]["lifetime"]["tiles"], 1500000);
+    // Two Energy Staff projectiles per floor(1/(0.0015+0.0065*15/75)) = 357 ms attack at starting DEX 15.
+    assert_eq!(
+        living[0]["fire"],
+        serde_json::json!({"weapon": "Energy Staff", "shots_per_second": 2000. / 357.})
+    );
     let projected = &living[0]["death_fame"];
     let names: Vec<_> = projected["bonuses"]
         .as_array()
