@@ -1128,11 +1128,11 @@
   <Root object="MadLab Warning Inner DL" />
   <Root object="Sumo Master" />
   <Root object="Sand Phantom Wisp" />
-  <PortalRoute object="Portal of Cowardice" except="snake-pit,abyss-of-demons" destination="nexus" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="General retreat to Nexus." />
+  <PortalRoute object="Portal of Cowardice" except="snake-pit,abyss-of-demons" destination="origin-realm" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050; https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/networking/handlers/UsePortalPacketHandler.cs#L32-L38" reason="Retreat returns to the Realm the dungeon was entered from, as in Kithio." />
   <PortalRoute object="Portal of Cowardice" from="snake-pit" destination="origin-realm" earnedExit="true" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Snake Pit retreat returns to its originating Realm." />
   <PortalRoute object="Portal of Cowardice" from="abyss-of-demons" destination="origin-realm" earnedExit="true" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Abyss retreat returns to its originating Realm." />
   <PortalRoute object="Realm Portal" destination="origin-realm" earnedExit="true" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Return via the owning instance route." />
-  <PortalRoute object="Glowing Portal of Cowardice" destination="nexus" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Sprite retreat goes to Nexus." />
+  <PortalRoute object="Glowing Portal of Cowardice" destination="origin-realm" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050; https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/networking/handlers/UsePortalPacketHandler.cs#L32-L38" reason="Sprite retreat returns to the originating Realm, like every Portal of Cowardice." />
   <PortalRoute object="Glowing Realm Portal" destination="origin-realm" earnedExit="true" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Return via the owning instance route." />
   <PortalRoute object="Nexus Portal" except="nexus" destination="nexus" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Return to Nexus outside the named Nexus entrances." />
   <PortalRoute object="Nexus Portal" from="nexus" destination="named-realm" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Use the corresponding live Realm entrance binding." />
@@ -1142,7 +1142,7 @@
   <PortalRoute object="Vault Portal" destination="owned-vault" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Admit only to the requesting account's vault." />
   <PortalRoute object="Locked Wine Cellar Portal" destination="locked" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Requires owned Incantation activation, not portal travel." />
   <PortalRoute object="Guild Hall Portal" destination="guild-hall" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Admit only to the requesting character's guild hall." />
-  <PortalRoute object="Tomb Portal of Cowardice" destination="nexus" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Tomb retreat goes to Nexus." />
+  <PortalRoute object="Tomb Portal of Cowardice" destination="origin-realm" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050; https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/networking/handlers/UsePortalPacketHandler.cs#L32-L38" reason="Tomb retreat returns to the originating Realm, like every Portal of Cowardice." />
   <World id="tutorial" map="tutorial" />
   <World id="kitchen" map="kitchen" />
   <World id="nexus" map="nexus">

@@ -158,3 +158,26 @@ fn travel_denials_bindings_expiry_and_once_only_admission() {
     d.admit_transfer(arrival, 1, 1, -3).unwrap();
     rejects(d.consume(1, -3, time, key), "already used");
 }
+
+#[test]
+fn portal_of_cowardice_returns_to_the_originating_realm() {
+    let content = Arc::new(crate::world::test_content());
+    let mut d = Directory::test_with_seed(std::path::Path::new("data"), content, 2, 791).unwrap();
+    let dungeon = d
+        .instance("spider-den", None, Some(d.dungeon_return_from(-3).unwrap()))
+        .unwrap();
+    let mut ch = Character::fresh(d.content.get(0x310).unwrap()).unwrap();
+    (ch.account, ch.id) = (1, 1);
+    let id = d.worlds.get_mut(&dungeon).unwrap().enter(ch, None).unwrap();
+    let w = &d.worlds[&dungeon];
+    let exit = w.entities.values().find(|e| e.kind == 0x703).unwrap();
+    let (exit, pos) = (exit.id, exit.pos);
+    d.worlds
+        .get_mut(&dungeon)
+        .unwrap()
+        .players
+        .get_mut(&id)
+        .unwrap()
+        .pos = pos;
+    assert_eq!(d.destination(id, Some(exit)).unwrap(), (1, 1, -3));
+}
