@@ -60,6 +60,11 @@ pub(super) fn goto(p: &mut Player, own: bool, body: Vec<u8>) {
     send(p, wire::GOTO, body);
 }
 
+pub(crate) fn attack_period(dex: i32, item_rate: f32, berserk: bool) -> f32 {
+    let frequency = 0.0015 + (0.008 - 0.0015) * f64::from(dex) / 75.;
+    (1. / frequency / f64::from(item_rate) / if berserk { 1.5 } else { 1. }).floor() as f32
+}
+
 impl Player {
     // Discarded native shots need the same Berserk cadence as admitted shots: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Rotmg123.5.1/src/com/company/assembleegameclient/objects/Player.as#L664-L677
     pub(super) fn normal_attack_period(
@@ -75,8 +80,7 @@ impl Player {
                     .statuses
                     .get(&crate::condition::BERSERK)
                     .is_some_and(|(_, until)| now >= *until && now - until < 1000);
-        let frequency = 0.0015 + (0.008 - 0.0015) * f64::from(dex) / 75.;
-        (1. / frequency / f64::from(item_rate) / if berserk { 1.5 } else { 1. }).floor() as f32
+        attack_period(dex, item_rate, berserk)
     }
     pub(super) fn advertised_weapon(&self, kind: u16) -> bool {
         self.weapon_ticks

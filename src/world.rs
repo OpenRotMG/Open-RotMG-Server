@@ -92,6 +92,7 @@ mod reconciliation;
 
 mod resurrection;
 
+pub(crate) use reconciliation::attack_period;
 pub use reconciliation::{NativeInput, RejectedNativeShot};
 mod progression;
 

@@ -249,18 +249,28 @@ async fn death_fame_report(a: &App, account: i32) -> anyhow::Result<Response> {
     );
     let characters = living.iter().map(|l| {
         let c = &l.character;
-        serde_json::json!({
-            "id": c.id, "name": c.name, "class": c.class, "level": c.level, "lifetime": c.lifetime,
+        // Each admitted projectile adds one lifetime shot, so an attack adds NumProjectiles shots.
+        let fire = (c.items[0] != -1).then(|| -> anyhow::Result<_> {
+            let weapon = a.content.get(u16::try_from(c.items[0])?)?;
+            let period = crate::world::attack_period(c.effective(&a.content)?[5], weapon.rate, false);
+            Ok(serde_json::json!({"weapon": weapon.name, "shots_per_second": f64::from(weapon.shots) * 1000. / f64::from(period)}))
+        }).transpose()?;
+        anyhow::Ok(serde_json::json!({
+            "id": c.id, "name": c.name, "class": c.class, "level": c.level, "lifetime": c.lifetime, "fire": fire,
             "death_fame": l.receipt.as_ref().map(|r| serde_json::json!({
                 "base": r.base,
                 "bonuses": r.rows.iter().map(|b| serde_json::json!({"name": b.kind.id(), "description": b.kind.description(), "fame": b.amount})).collect::<Vec<_>>(),
                 "total": r.total,
             })),
-        })
-    });
+        }))
+    }).collect::<anyhow::Result<Vec<_>>>().map_err(|error| {
+        let stage = "Death fame weapon cadence failed; contact support.";
+        tracing::error!(account, stage, error = format!("{error:#}"), "death fame projection failed");
+        Failure(StatusCode::INTERNAL_SERVER_ERROR, stage)
+    })?;
     Ok((
         [("cache-control", "no-store")],
-        Json(serde_json::json!({ "characters": characters.collect::<Vec<_>>() })),
+        Json(serde_json::json!({ "characters": characters })),
     )
         .into_response())
 }
