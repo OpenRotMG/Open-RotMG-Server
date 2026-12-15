@@ -83,6 +83,51 @@ fn loot_bag_rejects_invalid_entity_destinations() {
 }
 
 #[test]
+fn limon_glowing_realm_portal_outlives_native_portal_lifetime() {
+    let content = Arc::new(crate::world::test_content());
+    let mut d = Directory::fixture(content.clone(), 2, 1, Some(1), 1).unwrap();
+    d.prepared_seed = Some(12351 ^ d.next_world as u64);
+    let world = d
+        .instance(
+            "sprite-world",
+            None,
+            Some(d.dungeon_return_from(-3).unwrap()),
+        )
+        .unwrap();
+    let w = d.worlds.get_mut(&world).unwrap();
+    assert_eq!(
+        w.xml_world_template().unwrap().clear.as_ref().unwrap().boss,
+        0xd06
+    );
+    let limon = w.entities.values().find(|e| e.kind == 0xd06).unwrap().id;
+    let corpse = w.entities[&limon].pos;
+    let mut ch = Character::fresh(content.get(crate::content::WIZARD).unwrap()).unwrap();
+    (ch.account, ch.id) = (world, world);
+    let player = w.enter(ch, None).unwrap();
+    w.players.get_mut(&player).unwrap().pos = corpse;
+    w.defeat_entity(limon).unwrap();
+    super::drain_events(w).unwrap();
+    let portal = w.entities.values().find(|e| e.kind == 0x70e).unwrap().id;
+    w.now += 10 * 60_000;
+    w.xml_step().unwrap();
+    assert!(w.entities.contains_key(&portal));
+    assert_eq!(w.xml_portal_expiry(portal), None);
+    for _ in 0..2 * DUNGEON_PORTAL_TICKS {
+        d.coordinator_step();
+    }
+    let w = &d.worlds[&world];
+    assert!(w.entities.contains_key(&portal));
+    d.worlds
+        .get_mut(&world)
+        .unwrap()
+        .players
+        .get_mut(&player)
+        .unwrap()
+        .pos = d.worlds[&world].entities[&portal].pos;
+    assert_eq!(d.destination(player, Some(portal)).unwrap().2, -3);
+}
+
+#[test]
 fn realm_clear_exits_stay_visible_and_usable_until_instance_retirement() {
     use crate::content::game::ClearRoute;
 

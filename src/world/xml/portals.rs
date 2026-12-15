@@ -1,16 +1,14 @@
 use super::*;
-use crate::content::game::{ClearRoute, PortalDestination, PortalRule};
+use crate::content::game::{PortalDestination, PortalRule};
 
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub(super) struct Intent {
     pub destination: PortalDestination,
     pub earned_exit: bool,
-    pub native_lifetime: Option<u64>,
 }
 pub(super) struct Published {
     pub intent: Intent,
     pub event: String,
-    pub expires: Option<u64>,
 }
 impl World {
     pub(super) fn xml_is_portal(&self, kind: u16) -> bool {
@@ -21,7 +19,7 @@ impl World {
             .portal_route(kind, self.xml.template.as_deref())
     }
     pub(super) fn xml_portal_intent(&self, kind: u16) -> Result<Intent> {
-        let d = self.xml_portal_definition(kind, "journaled physical portal")?;
+        self.xml_portal_definition(kind, "journaled physical portal")?;
         let route = self.xml_portal_route(kind)?;
         ensure!(
             route.destination.can_publish(),
@@ -29,16 +27,10 @@ impl World {
             self.xml.template,
             route.destination
         );
-        // The dungeon clear exit must remain available after players finish looting or side encounters.
-        let clear_exit = self
-            .xml_world_template()
-            .and_then(|world| world.clear.as_ref())
-            .is_some_and(|clear| clear.route == ClearRoute::RealmExit(kind));
+        // Recovered portal objects carry their own Decay; native portals (Realm, Glowing Realm, Oryx's Chamber) have none.
         Ok(Intent {
             destination: route.destination.clone(),
             earned_exit: route.earned_exit,
-            native_lifetime: (d.native_service == Some(NativeService::Portal) && !clear_exit)
-                .then_some(DUNGEON_PORTAL_TICKS * 50),
         })
     }
     pub(super) fn xml_preflight_publication_kind_position(
@@ -47,14 +39,9 @@ impl World {
         pos: Pos,
     ) -> Result<()> {
         if self.xml_is_portal(kind) {
-            let intent = self.xml_portal_intent(kind)?;
+            self.xml_portal_intent(kind)?;
             self.xml_preflight_portal_program(kind)?;
             self.xml_preflight_position(kind, pos)?;
-            if let Some(duration) = intent.native_lifetime {
-                self.now
-                    .checked_add(duration)
-                    .context("portal publication lifetime overflow")?;
-            }
         } else {
             self.xml_preflight_admission(kind, pos)?;
         }
@@ -87,21 +74,12 @@ impl World {
             return Ok(());
         }
         let intent = self.xml_portal_intent(kind)?;
-        let expires = intent
-            .native_lifetime
-            .map(|duration| {
-                self.now
-                    .checked_add(duration)
-                    .context("portal publication deadline overflow")
-            })
-            .transpose()?;
         self.insert_entity_data(id, kind, pos, vec![])?;
         self.xml.portals.insert(
             id,
             Published {
                 intent,
                 event: event.to_owned(),
-                expires,
             },
         );
         Ok(())
@@ -123,10 +101,6 @@ impl Directory {
         let Some(publication) = w.xml.portals.get(&id) else {
             return Ok(());
         };
-        ensure!(
-            publication.expires.is_none_or(|at| at > w.now),
-            protocol("journaled portal expired")
-        );
         let PortalDestination::Instance(template) = publication.intent.destination.clone() else {
             return Ok(());
         };
@@ -136,9 +110,6 @@ impl Directory {
         }
         self.check_portal_catalog(origin)?;
         let event = publication.event.clone();
-        let expires = publication
-            .expires
-            .map(|at| self.tick + (at - w.now).div_ceil(50));
         let route = self.dungeon_return_from(origin)?;
         let destination=self.instance(&template,None,Some(route)).with_context(||format!("portal={id} event={event} template={template} destination construction failed; portal retained"))?;
         self.portals.insert(
@@ -146,7 +117,7 @@ impl Directory {
             Portal {
                 origin,
                 destination: Some(destination),
-                expires,
+                expires: None,
             },
         );
         tracing::info!(portal=id,%event,%template,destination,"journaled portal bound once on ordinary first use");
