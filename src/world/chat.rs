@@ -278,10 +278,9 @@ impl Directory {
                         && sender.pos.distance(e.pos) <= 8.),
                 controller("Not safe enough to pause!")
             );
-            let p = world.players.get_mut(&id).unwrap();
-            p.paused = !p.paused;
-            p.last_move_at = world.now;
-            let text = format!("Game {}.", if p.paused { "paused" } else { "resumed" });
+            let paused = world.toggle_pause(id)?;
+            let p = &world.players[&id];
+            let text = format!("Game {}.", if paused { "paused" } else { "resumed" });
             let reply = text_packet("", -1, 0, &text);
             send(p, reply.id, reply.body);
             return Ok(());

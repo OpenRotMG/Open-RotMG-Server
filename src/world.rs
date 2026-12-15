@@ -4066,11 +4066,7 @@ impl World {
             self.preflight_companion(kind, pos)?;
         }
         let last_move_at = if controller == Controller::Human {
-            self.clock
-                .now()
-                .checked_duration_since(self.attack_epoch)
-                .context("native entry predates world epoch")?
-                .as_millis() as u64
+            self.native_ingress_ms()?
         } else {
             self.now
         };
@@ -5042,6 +5038,25 @@ impl World {
                 true
             }
         })
+    }
+    /// Native MOVE ingress time; world.now runs up to a tick ahead of it, so the two must not be mixed.
+    pub(super) fn native_ingress_ms(&self) -> Result<u64> {
+        Ok(self
+            .clock
+            .now()
+            .checked_duration_since(self.attack_epoch)
+            .context("native ingress predates world epoch")?
+            .as_millis() as u64)
+    }
+    pub(super) fn toggle_pause(&mut self, id: i32) -> Result<bool> {
+        let ingress = self.native_ingress_ms()?;
+        let p = self
+            .players
+            .get_mut(&id)
+            .context("pausing player missing")?;
+        p.paused = !p.paused;
+        p.last_move_at = ingress;
+        Ok(p.paused)
     }
     #[cfg(test)]
     pub(crate) fn regress_native_ingress_for_test(&mut self, id: i32) -> Pos {
