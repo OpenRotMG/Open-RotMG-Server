@@ -540,7 +540,6 @@ impl World {
             .iter()
             .filter(|(token, _)| token.scope.identity.actor == id)
             .map(|(_, (at, _))| *at)
-            .chain(self.xml.portals.get(&id).and_then(|p| p.expires))
             .min()
     }
     pub(super) fn xml_terminal_pending(&self, id: i32) -> bool {
@@ -831,19 +830,6 @@ impl World {
     }
     pub(super) fn xml_step(&mut self) -> Result<()> {
         self.xml_check_catalog()?;
-        let expired = self
-            .xml
-            .portals
-            .iter()
-            .filter(|(id, p)| {
-                p.expires.is_some_and(|at| at <= self.now)
-                    && self.entities.get(id).is_some_and(|e| !e.reserved)
-            })
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>();
-        for id in expired {
-            self.remove_entity(id);
-        }
         let delta = self
             .now
             .checked_sub(self.last_npc_step)
