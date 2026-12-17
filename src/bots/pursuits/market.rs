@@ -1,5 +1,5 @@
 use super::*;
-use crate::content::item_values::DEFENSE;
+use crate::content::item_values::{DEFENSE, LIFE};
 use rand::seq::IteratorRandom;
 use std::time::{Duration, Instant};
 
@@ -308,7 +308,9 @@ impl Market {
         if item.soulbound || item.unsupported_equipment {
             return Ok(0);
         }
-        let desired = if kind == LIFE {
+        let desired = if crate::bots::holiday::collectible(c, kind) {
+            usize::from(collector(v, kind))
+        } else if kind == LIFE {
             if self.gear_want(v, c, future, LIFE_GEAR_TIER)?.is_some() {
                 2
             } else {
@@ -349,7 +351,9 @@ impl Market {
     }
     fn keep(v: &PlayerView, c: &Content, future: Option<u16>, kind: i32) -> Result<usize> {
         let item = c.get(u16::try_from(kind)?)?;
-        Ok(if matches!(kind, SPEED | DEFENSE | LIFE) {
+        Ok(if crate::bots::holiday::collectible(c, kind) {
+            usize::from(collector(v, kind))
+        } else if matches!(kind, SPEED | DEFENSE | LIFE) {
             0
         } else if let Some(index) = progression::potion_index(c, kind)? {
             (c.classes[&v.character.class].caps[index] - v.character.base_stats[index]).clamp(0, 16)
@@ -1711,8 +1715,20 @@ impl Market {
     }
 }
 pub(in crate::bots) const SPEED: i32 = 0xa21;
-const LIFE: i32 = 0xae9;
 const LIFE_GEAR_TIER: u8 = 10;
+/// Holiday collectible nicknames as 2012 traders typed them.
+const NICKNAMES: [(&str, &str); 6] = [
+    ("Chicken Leg of Doom", "chicken leg"),
+    ("Anatis Staff", "anatis"),
+    ("America Ring", "usa ring"),
+    ("Gold Medal", "gold medal"),
+    ("Silver Medal", "silver medal"),
+    ("Bronze Medal", "bronze medal"),
+];
+/// A bot keeps one of each Oryx keepsake it collects (about one kind per bot) and sells the rest for potions.
+fn collector(v: &PlayerView, kind: i32) -> bool {
+    (v.session.account ^ kind).rem_euclid(6) == 0
+}
 fn style(name: &str) -> u32 {
     name.bytes()
         .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
@@ -1795,7 +1811,13 @@ pub(in crate::bots) fn goods_text(g: &Goods, c: &Content) -> Result<String> {
         LIFE => "life",
         0xad3 => "dhide",
         0xaf9 => "hydra",
-        _ => &c.get(u16::try_from(g.kind)?)?.name,
+        _ => {
+            let name = &c.get(u16::try_from(g.kind)?)?.name;
+            NICKNAMES
+                .iter()
+                .find(|(full, _)| full == name)
+                .map_or(name.as_str(), |(_, nick)| nick)
+        }
     };
     Ok(format!("{} {name}", g.quantity))
 }
@@ -1820,6 +1842,10 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
     if !(1..=8).contains(&quantity) {
         return None;
     }
+    let name = NICKNAMES
+        .iter()
+        .find(|(_, nick)| *nick == name)
+        .map_or(name, |(full, _)| full);
     let kind = match name {
         "spd" | "speed" => SPEED,
         "def" | "defense" => DEFENSE,

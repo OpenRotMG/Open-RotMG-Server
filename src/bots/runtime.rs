@@ -1114,6 +1114,7 @@ pub(super) async fn launch(
                     }
                     if brain.crowd.bands.observe(&view, &app.content, &mut brain.mind.godlands, brain.profile.knows_minimap, brain.profile.identity) { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }
                     brain.holiday.date = app.world.clock.utc_date();
+                    brain.holiday.minute = app.world.clock.utc_minute();
                     brain.holiday.humans = {
                         let society = app.society.lock().expect("adventure registry poisoned");
                         view.objects.iter().filter(|o| o.account.is_some_and(|a| !society.inhabitant(a))).map(|o| o.id).collect()
