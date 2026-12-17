@@ -152,13 +152,10 @@ impl World {
             p.known.contains(&target),
             controller("Teleport target has not been observed.")
         );
+        // The target already stands there; like Kithio's Player.Teleport, arrival needs no collision recheck.
         ensure!(
             q.pos.x.is_finite() && q.pos.y.is_finite() && self.map.cell(q.pos.x, q.pos.y).is_some(),
-            "Teleport target's position is blocked."
-        );
-        ensure!(
-            self.player_position_valid(None, q.pos),
-            controller("Teleport target's position is blocked.")
+            "Teleport target is outside the map."
         );
         Ok(q.pos)
     }
