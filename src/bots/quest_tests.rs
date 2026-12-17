@@ -589,6 +589,7 @@ pub(super) fn fixture() -> (Content, PlayerView) {
             pirate_caves: 0,
             snake_pits: 0,
             ability_ready_ms: 0,
+            pet_kind: None,
         },
         lifecycle: Lifecycle {
             alive: true,

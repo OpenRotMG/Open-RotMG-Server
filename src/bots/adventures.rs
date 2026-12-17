@@ -126,6 +126,9 @@ impl Society {
             .insert(account, lists[0].iter().copied().take(4).collect());
         self.ignored.insert(account, lists[1].clone());
     }
+    pub(super) fn inhabitant(&self, account: i32) -> bool {
+        self.actors.contains(&account)
+    }
     pub(super) fn unregister(&mut self, account: i32) {
         self.leave(account);
         self.actors.remove(&account);

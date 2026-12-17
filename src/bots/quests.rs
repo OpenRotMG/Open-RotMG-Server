@@ -44,6 +44,7 @@ pub(super) struct Appeal {
     pub crowd: usize,
     pub event: bool,
     pub habit: Option<&'static str>,
+    pub wants: Option<u16>,
 }
 impl Appeal {
     pub fn interesting(&self) -> bool {
@@ -55,7 +56,13 @@ impl Appeal {
     }
 }
 
-pub(super) fn appeal(p: &Profile, c: &Content, kind: u16, crowd: usize) -> Appeal {
+pub(super) fn appeal(
+    p: &Profile,
+    c: &Content,
+    kind: u16,
+    crowd: usize,
+    wants: Option<u16>,
+) -> Appeal {
     // Veterans who recognize valuable bags also know what a quest drops; newcomers judge by the arrow and the crowd.
     let value = if p.knows_blue {
         // An undeclared quest kind is a data defect to report, not a reason to stop the bot.
@@ -74,13 +81,19 @@ pub(super) fn appeal(p: &Profile, c: &Content, kind: u16, crowd: usize) -> Appea
         + (value * 2.).min(40.)
         + if event { 20. } else { 0. }
         + crowd.min(8) as f32 * p.companions / 2.
-        + if habit.is_some() { 25. } else { 0. };
+        + if habit.is_some() { 25. } else { 0. }
+        + if wants.is_some() {
+            holiday::WANT_BONUS
+        } else {
+            0.
+        };
     Appeal {
         score,
         value,
         crowd,
         event,
         habit,
+        wants,
     }
 }
 
@@ -91,7 +104,7 @@ fn red_demon_is_a_hero_not_an_event() {
     let mut p = super::ARCHETYPES[1];
     p.knows_blue = false;
     p.role = persona::Role::Grinder;
-    let score = |kind| appeal(&p, &c, kind, 0).score;
+    let score = |kind| appeal(&p, &c, kind, 0, None).score;
     assert_eq!(
         score(0x668),
         score(0x678),
