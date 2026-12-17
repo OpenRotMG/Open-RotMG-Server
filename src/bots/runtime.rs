@@ -70,7 +70,7 @@ async fn decide_before_social(
     app.cctv.decided(
         view,
         &decision,
-        cctv::reason(brain.activity, &decision, view, &app.content),
+        brain.reason(brain.activity, &decision, view, &app.content),
         &brain.intent,
         brain,
         &app.content,
@@ -306,6 +306,11 @@ async fn public_call(
                 .chat
                 .filter(|text| !events::loot_report(text))
                 .map(str::to_owned)
+                .or_else(|| {
+                    (brain.activity != Activity::Survive)
+                        .then(|| brain.holiday.line.take())
+                        .flatten()
+                })
         };
         if let Some(text) = text {
             let _ = brain
@@ -1108,6 +1113,12 @@ pub(super) async fn launch(
                         if let Some(reason) = reason { dialogue::end_agreement(&app, &mut brain, reason).await; }
                     }
                     if brain.crowd.bands.observe(&view, &app.content, &mut brain.mind.godlands, brain.profile.knows_minimap, brain.profile.identity) { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }
+                    brain.holiday.date = app.world.clock.utc_date();
+                    brain.holiday.humans = {
+                        let society = app.society.lock().expect("adventure registry poisoned");
+                        view.objects.iter().filter(|o| o.account.is_some_and(|a| !society.inhabitant(a))).map(|o| o.id).collect()
+                    };
+                    brain.holiday.observe(&view, &app.content, persona::seed(brain.profile.identity));
                     while let Some((packet, received_view)) = deferred_market.take().or_else(||output.try_recv().ok().map(|p|(p,view.clone()))) {
                         app.cctv.heard(name.as_str(), id, &packet)?;
                         let settled_view = if matches!(packet.id,12|23|67) { Some(app.world.player_view(id).await?) } else { None };

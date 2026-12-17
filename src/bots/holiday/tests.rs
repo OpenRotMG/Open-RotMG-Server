@@ -1,0 +1,133 @@
+use super::*;
+
+const CUBE_GOD: u16 = 0xd59;
+const ELF: u16 = 0x152d;
+const SNOWMAN: u16 = 0x1541;
+
+fn date(day: u32) -> u32 {
+    let clock = crate::clock::Clock::default();
+    clock.set_utc_date(day);
+    clock.utc_date()
+}
+
+#[test]
+fn event_bosses_appeal_more_only_while_an_unowned_pet_drops() {
+    let (c, _) = super::super::quest_tests::fixture();
+    let none = |_| false;
+    assert_eq!(wanted(&c, date(20261220), CUBE_GOD, none), None);
+    // Effusions drop from Dec 21 but are consumables, not keepsakes.
+    assert_eq!(wanted(&c, date(20270103), CUBE_GOD, none), None);
+    assert_eq!(wanted(&c, date(20261222), CUBE_GOD, none), Some(ELF));
+    assert_eq!(wanted(&c, date(20261222), CUBE_GOD, |k| k == ELF), None);
+    assert_eq!(wanted(&c, date(20261227), CUBE_GOD, none), Some(SNOWMAN));
+    assert!(wanted(&c, date(20261225), crate::endgame::ORYX, none).is_some());
+    assert_eq!(wanted(&c, date(20261228), crate::endgame::ORYX, none), None);
+    let p = super::super::ARCHETYPES[1];
+    let base = quests::appeal(&p, &c, CUBE_GOD, 0, None).score;
+    let wants = wanted(&c, date(20261222), CUBE_GOD, none);
+    assert_eq!(
+        quests::appeal(&p, &c, CUBE_GOD, 0, wants).score,
+        base + WANT_BONUS
+    );
+}
+
+#[test]
+fn a_permanent_pet_is_brought_out_once_and_never_toggled_off() {
+    let (c, mut v) = super::super::quest_tests::fixture();
+    let mut h = Holiday::default();
+    assert_eq!(h.pet_out(&v, &c), None, "no pet item held");
+    v.character.items[5] = i32::from(ELF);
+    v.character.pet_kind = Some(0x162d);
+    assert_eq!(h.pet_out(&v, &c), None, "a pet is already out");
+    v.character.pet_kind = None;
+    assert!(matches!(
+        h.pet_out(&v, &c),
+        Some(Action::Use { slot: 5, .. })
+    ));
+    assert_eq!(h.pet_out(&v, &c), None, "once per session");
+}
+
+#[test]
+fn a_drop_is_announced_only_once_it_is_held() {
+    let (c, mut v) = super::super::quest_tests::fixture();
+    let mut h = Holiday {
+        date: date(20261222),
+        ..Holiday::default()
+    };
+    v.map.template = Some("realm".into());
+    h.observe(&v, &c, 7);
+    assert_eq!(h.line, None, "the first look is a baseline");
+    h.observe(&v, &c, 7);
+    assert_eq!(h.line, None);
+    v.character.items[6] = i32::from(ELF);
+    h.observe(&v, &c, 7);
+    let line = h.line.take().expect("held elf announced");
+    assert!(line.contains("elf"), "{line}");
+    h.observe(&v, &c, 7);
+    assert_eq!(h.line, None, "announced once");
+    // A stored elf taken out of the Vault is not a new drop.
+    let mut fresh = Holiday {
+        date: h.date,
+        ..Holiday::default()
+    };
+    v.character.items[6] = -1;
+    fresh.observe(&v, &c, 7);
+    v.map.template = Some("vault".into());
+    v.character.items[6] = i32::from(ELF);
+    fresh.observe(&v, &c, 7);
+    assert_eq!(fresh.line, None);
+}
+
+#[test]
+fn holiday_chatter_is_date_gated_and_rate_bounded() {
+    let (c, mut v) = super::super::quest_tests::fixture();
+    v.map.template = Some("nexus".into());
+    let human = v.objects.first().expect("fixture has a visible object").id;
+    v.objects[0].position = v.position;
+    let said = |day: u32, v: &mut PlayerView| {
+        let mut h = Holiday {
+            date: date(day),
+            humans: [human].into(),
+            ..Holiday::default()
+        };
+        let mut lines = Vec::new();
+        for minute in 0..240 {
+            v.time_ms = minute * 60_000;
+            h.observe(v, &c, 99);
+            lines.extend(h.line.take());
+        }
+        lines
+    };
+    assert!(said(20261223, &mut v).is_empty());
+    assert!(said(20270103, &mut v).is_empty());
+    let xmas = said(20261225, &mut v);
+    assert!((2..=8).contains(&xmas.len()), "{xmas:?}");
+    assert!(xmas.iter().all(|l| XMAS.contains(&l.as_str())), "{xmas:?}");
+    assert!(
+        said(20270102, &mut v)
+            .iter()
+            .all(|l| NEW_YEAR.contains(&l.as_str()))
+    );
+    v.objects[0].position.x += 30.;
+    assert!(said(20261225, &mut v).is_empty(), "nobody nearby");
+
+    let mut h = Holiday {
+        date: date(20261225),
+        humans: [human].into(),
+        ..Holiday::default()
+    };
+    let mut replies = 0;
+    for second in 0..600 {
+        v.time_ms = 1_000_000 + second * 1000;
+        h.heard(&v, human, "Merry Christmas everyone", 99);
+        replies += usize::from(h.line.take().is_some());
+    }
+    assert_eq!(replies, 1, "at most one reply per ten minutes");
+    h.date = date(20261223);
+    v.time_ms += REPLY_GAP_MS * 2;
+    for _ in 0..8 {
+        v.time_ms += 1000;
+        h.heard(&v, human, "merry xmas", 99);
+    }
+    assert_eq!(h.line, None, "no replies outside the holidays");
+}

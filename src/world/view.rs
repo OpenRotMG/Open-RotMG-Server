@@ -147,6 +147,7 @@ pub struct OwnCharacter {
     pub pirate_caves: u64,
     pub snake_pits: u64,
     pub ability_ready_ms: u64,
+    pub pet_kind: Option<u16>,
 }
 #[derive(Serialize)]
 pub struct Lifecycle {
@@ -450,6 +451,7 @@ impl World {
                     .now
                     .checked_add(p.ability_ready_ms.saturating_sub(w.ability_clock_ms()?))
                     .context("ability view cooldown overflow")?,
+                pet_kind: p.character.pet_kind,
             },
             lifecycle: Lifecycle {
                 alive: p.character.alive,

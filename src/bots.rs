@@ -27,6 +27,7 @@ mod intentions;
 
 mod bands;
 pub(crate) use bands::REMEMBERED as REMEMBERED_GODLANDS;
+mod holiday;
 mod persona;
 mod plan;
 mod progression;
@@ -324,6 +325,7 @@ struct Brain {
     finishing_since: Option<u64>,
     /// Last logged Realm quest and whether it was worth joining.
     quest_interest: Option<(i32, bool)>,
+    holiday: holiday::Holiday,
     last_encounter: u64,
     navigation: Option<Arc<Grid>>,
     navigation_version: Option<(u64, u64)>,
@@ -419,6 +421,7 @@ impl Brain {
             next_train_call: 0,
             finishing_since: None,
             quest_interest: None,
+            holiday: holiday::Holiday::default(),
             last_encounter: view.time_ms,
             navigation: None,
             navigation_version: None,
@@ -452,6 +455,10 @@ impl Brain {
         r.utf()?;
         r.done()?;
         self.receive_call(view, content, actor, &name, &recipient, &text)?;
+        if actor != self.session.1 && recipient.is_empty() {
+            self.holiday
+                .heard(view, actor, &text, persona::seed(self.profile.identity));
+        }
         if legacy_invitations
             && actor > 0
             && actor != self.session.1
@@ -913,7 +920,7 @@ impl Brain {
                 v,
                 content,
                 activity,
-                cctv::reason(activity, &decision, v, content),
+                self.reason(activity, &decision, v, content),
                 self.plan.step.as_ref(),
             );
         Ok(decision)
@@ -987,8 +994,21 @@ impl Brain {
                     content,
                     quest.kind,
                     self.crowd.near(v, quest.position),
+                    holiday::wanted(content, self.holiday.date, quest.kind, |k| self.owns(v, k)),
                 )
             })
+    }
+    fn owns(&self, v: &PlayerView, kind: u16) -> bool {
+        v.character.items.contains(&i32::from(kind)) || self.mind.market.vault_holds(kind)
+    }
+    fn reason(&self, activity: Activity, d: &Decision, v: &PlayerView, c: &Content) -> String {
+        let doing = cctv::reason(activity, d, v, c);
+        match (&d.goal, self.holiday.hunting) {
+            (Goal::Hunt(_), Some(item)) => {
+                format!("{doing} (holiday: wants {})", holiday::name(c, item))
+            }
+            _ => doing,
+        }
     }
     fn set_activity(&mut self, v: &PlayerView, activity: Activity) {
         if activity != self.activity {
@@ -1349,7 +1369,7 @@ impl Brain {
                     self.errand(owner, v, content, s, &decision)?
                 {
                     self.plan
-                        .start(now, owner, cctv::reason(activity, &d, v, content));
+                        .start(now, owner, self.reason(activity, &d, v, content));
                     return Ok((activity, d));
                 }
             }
@@ -1359,8 +1379,12 @@ impl Brain {
             && s.nearest
                 .is_none_or(|e| e.position.distance(v.position) > 5.)
         {
-            decision.item =
-                progression::consume(v, content, &self.mind.market, self.mind.future_class)?;
+            decision.item = match self.holiday.pet_out(v, content) {
+                Some(pet) => Some(pet),
+                None => {
+                    progression::consume(v, content, &self.mind.market, self.mind.future_class)?
+                }
+            };
             if decision.item.is_some() {
                 return Ok((Activity::Consume, decision));
             }
@@ -1906,6 +1930,7 @@ impl Brain {
         let speed = !farmer && self.mind.intentions.as_ref().is_some_and(|i| i.speed());
         // Level 20s weigh whether a Realm quest is worth it; lower levels keep following their leveling quests.
         let veteran_realm = v.map.template.as_deref() == Some("realm") && v.character.level == 20;
+        self.holiday.hunting = None;
         let realm_quest = if let Some(quest) = enemies.iter().find(|e| v.quest == Some(e.id))
             && let Some(appeal) = self.quest_appeal(v, content, quest)
         {
@@ -1919,6 +1944,7 @@ impl Brain {
                     value = appeal.value,
                     crowd = appeal.crowd,
                     habit = ?appeal.habit,
+                    wants = ?appeal.wants,
                     joined,
                     "autonomous realm quest appeal"
                 );
@@ -1941,6 +1967,7 @@ impl Brain {
                     })
                     .unwrap_or(quest)
             };
+            self.holiday.hunting = appeal.wants.filter(|_| joined);
             joined.then(|| {
                 choices.push((appeal.score, Goal::Hunt(target.id), target.position));
                 Goal::Hunt(target.id)
@@ -2223,6 +2250,18 @@ impl Brain {
                         }
                     } else if portal.kind == 0x700 {
                         101.
+                    } else if portal.kind == 0xd7b
+                        && let Some(item) =
+                            holiday::wanted(content, self.holiday.date, crate::endgame::ORYX, |k| {
+                                self.owns(v, k)
+                            })
+                    {
+                        tracing::info!(
+                            account = v.session.account,
+                            item,
+                            "holiday motive: Oryx keepsake draws bot onward"
+                        );
+                        95. + holiday::WANT_BONUS / 3.
                     } else {
                         95.
                     },

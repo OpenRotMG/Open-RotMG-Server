@@ -569,6 +569,11 @@ impl Market {
             .as_ref()
             .is_some_and(|vault| vault.iter().all(|k| *k >= 0))
     }
+    pub(in crate::bots) fn vault_holds(&self, kind: u16) -> bool {
+        self.vault
+            .as_ref()
+            .is_some_and(|vault| vault.contains(&i32::from(kind)))
+    }
     pub(in crate::bots) fn locked(&self) -> bool {
         self.reserved_bargain() || self.incoming.is_some() || self.trade.is_some()
     }
