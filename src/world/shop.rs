@@ -54,6 +54,8 @@ fn value(e: &Entity, stat: u8) -> Result<i32> {
 
 pub(super) struct Offer {
     deadline: Option<u64>,
+    count: i32,
+    minutes: i32,
     new: bool,
     price: Option<i32>,
     discount: i32,
@@ -99,17 +101,12 @@ impl Offer {
         if let Some(price) = price {
             changed |= put(e, 36, price);
         }
-        if self.expired(now) {
-            changed |= put(e, 42, 0) | e.published;
-            e.published = false;
-        }
         if changed {
             tracing::info!(
                 merchant = e.id,
                 minutes,
                 discount,
                 ?price,
-                expired = self.expired(now),
                 "merchant offer updated"
             );
         }
@@ -161,7 +158,7 @@ pub(super) fn configure(e: &mut Entity, content: &Content) -> Result<Offer> {
             0
         },
     );
-    // Preserved discounts/ranks: https://wikiwiki.jp/rmd/アイテム売り場; snapshot expiry is resumed, not an invented restock schedule.
+    // Preserved discounts/ranks: https://wikiwiki.jp/rmd/アイテム売り場; expired offers cycle the recovered snapshot offer, no invented rotation (#1659).
     let (discount, window) = if item.class == "Dye" {
         (25, 360_000)
     } else if matches!(item.kind, 0x1513 | 0x151b | 0x151e)
@@ -176,6 +173,8 @@ pub(super) fn configure(e: &mut Entity, content: &Content) -> Result<Offer> {
             -1 | i32::MAX => None,
             minutes => Some((minutes as u64 + 1) * 60_000),
         },
+        count: value(e, 42)?,
+        minutes,
         new: minutes == i32::MAX,
         price: price(item).map(|(price, _)| price),
         discount,
@@ -203,8 +202,19 @@ pub(crate) struct VaultPurchase {
 
 impl World {
     pub(super) fn merchant_step(&mut self) {
-        for (id, offer) in &self.merchants {
+        for (id, offer) in &mut self.merchants {
             let e = self.entities.get_mut(id).expect("indexed merchant missing");
+            if offer.expired(self.now) && !e.reserved {
+                offer.deadline = Some(self.now + (offer.minutes as u64 + 1) * 60_000);
+                put(e, 42, offer.count);
+                tracing::info!(
+                    merchant = id,
+                    item = value(e, 34).expect("configured merchant stock"),
+                    count = offer.count,
+                    minutes = offer.minutes,
+                    "merchant offer restocked from recovered snapshot"
+                );
+            }
             offer.update(e, self.now);
         }
     }
