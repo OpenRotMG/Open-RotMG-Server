@@ -2252,9 +2252,9 @@ impl Brain {
                         101.
                     } else if portal.kind == 0xd7b
                         && holiday::wanted(content, self.holiday.date, crate::endgame::ORYX, |k| {
-                                self.owns(v, k)
-                            })
-                            .is_some()
+                            self.owns(v, k)
+                        })
+                        .is_some()
                     {
                         95. + holiday::WANT_BONUS / 3.
                     } else {
