@@ -116,6 +116,7 @@ pub(crate) struct Society {
     ignored: BTreeMap<i32, BTreeSet<i32>>,
     next_call: u64,
     pub(super) speech: dialogue::PublicSpeech,
+    pub(super) yielding: BTreeSet<i32>,
 }
 impl Society {
     pub(super) fn register(&mut self, account: i32, lists: crate::store::AccountLists) {
@@ -131,6 +132,7 @@ impl Society {
         self.friends.remove(&account);
         self.ignored.remove(&account);
         self.cooldown.remove(&account);
+        self.yielding.remove(&account);
     }
     pub(super) fn leave(&mut self, account: i32) {
         self.offers

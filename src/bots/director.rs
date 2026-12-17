@@ -299,6 +299,7 @@ async fn maintain(
                         "inhabitant session ended"
                     );
                 }
+                yield_capacity(app, online);
                 fill(app, done, online, veterans, resting).await
             })
             .await
@@ -322,6 +323,64 @@ async fn maintain(
         );
     }
     Ok(())
+}
+
+fn yielders(
+    claimed: usize,
+    capacity: usize,
+    online: &BTreeMap<&'static str, i32>,
+    yielding: &BTreeSet<i32>,
+) -> Vec<i32> {
+    // Yielding bots still hold their claim until they leave from Nexus; ask only for the remainder.
+    let deficit = (claimed + HUMAN_HEADROOM)
+        .saturating_sub(capacity)
+        .saturating_sub(yielding.len());
+    online
+        .values()
+        .copied()
+        .filter(|account| !yielding.contains(account))
+        .take(deficit)
+        .collect()
+}
+
+// Dec 17 2026: bots refilled after a restart before humans returned; 78 human logins were refused "world full".
+fn yield_capacity(app: &App, online: &BTreeMap<&'static str, i32>) {
+    let claimed = app
+        .owners
+        .lock()
+        .expect("ownership registry poisoned")
+        .len();
+    let mut society = app.society.lock().expect("adventure registry poisoned");
+    let accounts = yielders(claimed, app.max_players, online, &society.yielding);
+    if accounts.is_empty() {
+        return;
+    }
+    tracing::info!(
+        claimed,
+        capacity = app.max_players,
+        headroom = HUMAN_HEADROOM,
+        yielding = accounts.len(),
+        "bots yielding capacity to human logins"
+    );
+    for account in accounts {
+        tracing::info!(
+            account,
+            "inhabitant session ending early to free a human login slot"
+        );
+        society.yielding.insert(account);
+    }
+}
+
+pub(super) fn session_due(app: &App, until: Option<Instant>, account: i32) -> bool {
+    until.is_some_and(|deadline| {
+        app.world.clock.now() >= deadline
+            || app
+                .society
+                .lock()
+                .expect("adventure registry poisoned")
+                .yielding
+                .contains(&account)
+    })
 }
 
 pub(super) async fn start(app: &App) -> Result<()> {
