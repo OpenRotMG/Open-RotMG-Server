@@ -1,5 +1,4 @@
 use super::*;
-use std::path::Path;
 
 fn goods(kind: i32, quantity: u8) -> Goods {
     Goods { kind, quantity }
@@ -7,7 +6,7 @@ fn goods(kind: i32, quantity: u8) -> Goods {
 
 #[test]
 fn quotes_and_fairness_share_ranges_and_native_whole_item_bounds() {
-    let c = Content::load(Path::new("data")).unwrap();
+    let c = crate::world::test_content();
     let mana = bounded_quote(&goods(2794, 1), &goods(DEFENSE, 8), &c).unwrap();
     assert_eq!(mana, [goods(2794, 1), goods(DEFENSE, 3)]);
     assert!(fair(&mana, &c));
@@ -522,7 +521,7 @@ fn buy_order_is_answered_from_spare_stock_outside_own_quote() {
 
 #[test]
 fn windows_pay_with_asked_goods_or_one_money_kind_worth_at_least_as_much() {
-    let c = Content::load(Path::new("data")).unwrap();
+    let c = crate::world::test_content();
     let window = |want: Goods, offered: &[i32]| {
         let mut items = vec![-1; 12];
         let mut offer = [false; 12];
@@ -558,7 +557,7 @@ fn windows_pay_with_asked_goods_or_one_money_kind_worth_at_least_as_much() {
 #[test]
 fn windows_paying_the_asked_potion_plus_another_potion_are_accepted() {
     // Report: Doc asked 1 Potion of Attack for 2 Golden Shields, then refused Defense + Attack.
-    let c = Content::load(Path::new("data")).unwrap();
+    let c = crate::world::test_content();
     let mut items = vec![-1; 12];
     let mut offer = [false; 12];
     for (i, kind) in [DEFENSE, 0xa1f].into_iter().enumerate() {
@@ -575,7 +574,7 @@ fn windows_paying_the_asked_potion_plus_another_potion_are_accepted() {
 #[test]
 fn bots_never_offer_ordinary_gear_as_payment_for_gear() {
     // Live: a bot offered 2 Rings of Superior Health for a Ring of Paramount Health; the footage only shows gear sold for potions or money items.
-    let c = Content::load(Path::new("data")).unwrap();
+    let c = crate::world::test_content();
     assert!(bounded_quote(&goods(0xabd, 8), &goods(0xac5, 1), &c).is_none());
     assert!(bounded_quote(&goods(0xabd, 1), &goods(SPEED, 8), &c).is_some());
 }
@@ -613,7 +612,7 @@ fn vault_stock_is_fetched_for_a_buyer_and_a_full_vault_trades_speed_up() {
 fn gear_sells_for_any_fair_potions_and_buyers_counter_with_their_own() {
     // Live: 228 of 228 bot sessions ended unsold; sellers asked one potion kind and buyers only mirrored exact quotes.
     // Live ad: "wts Verdant Bow for 1 Dexterity".
-    let c = Content::load(Path::new("data")).unwrap();
+    let c = crate::world::test_content();
     let staff = 2699;
     let weak = c
         .objects
@@ -664,7 +663,7 @@ fn gear_sells_for_any_fair_potions_and_buyers_counter_with_their_own() {
 #[test]
 fn a_buyer_fetches_saved_potions_from_its_vault_for_a_wanted_item() {
     // Live: 300 of 300 wanted ads in 46 minutes found no potions carried; they were saved in the Vault.
-    let c = Content::load(Path::new("data")).unwrap();
+    let c = crate::world::test_content();
     let bow = 2699;
     let weak = c
         .objects
@@ -747,5 +746,54 @@ fn a_bot_uses_potions_saved_in_any_vault_chest() {
     let d = m.decide(&v, &c, None, &grid, &mut rng).unwrap().unwrap();
     assert!(
         matches!(&d.item, Some(Action::Swap { from, .. }) if from.object == 42 && from.kind == SPEED)
+    );
+}
+
+#[test]
+fn oryx_collectibles_trade_for_owner_priced_potions_under_nicknames() {
+    let c = crate::world::test_content();
+    let kind = |name| i32::from(c.named(name).unwrap().kind);
+    let chicken = kind("Chicken Leg of Doom");
+    let collectibles: BTreeSet<i32> = c
+        .objects
+        .keys()
+        .map(|k| i32::from(*k))
+        .filter(|k| crate::bots::holiday::collectible(&c, *k))
+        .collect();
+    assert_eq!(
+        collectibles,
+        NICKNAMES.iter().map(|(name, _)| kind(name)).collect()
+    );
+    assert!(fair(&[goods(chicken, 1), goods(LIFE, 3)], &c));
+    assert!(!fair(&[goods(chicken, 1), goods(LIFE, 2)], &c));
+    assert!(fair(&[goods(kind("Gold Medal"), 1), goods(DEFENSE, 2)], &c));
+    let ad = wts(&[goods(chicken, 1), goods(LIFE, 3)], &c);
+    assert_eq!(ad, "wts 1 chicken leg for 3 life");
+    assert_eq!(
+        parse_quote(&ad, &c),
+        Some([goods(chicken, 1), goods(LIFE, 3)])
+    );
+    assert_eq!(
+        parse_goods("usa ring", &c),
+        Some(goods(kind("America Ring"), 1))
+    );
+
+    let (c, mut v) = nexus_peer([chicken, LIFE, LIFE, LIFE, -1, -1, -1, -1]);
+    let m = Market::default();
+    v.session.account = (1..).find(|a| (a ^ chicken) % 6 != 0).unwrap();
+    assert_eq!(m.spare(&v, &c, None, chicken).unwrap(), 1, "a drop sells");
+    v.session.account = (1..).find(|a| (a ^ chicken) % 6 == 0).unwrap();
+    assert_eq!(
+        m.spare(&v, &c, None, chicken).unwrap(),
+        0,
+        "a collector keeps it"
+    );
+    v.character.items[4] = -1;
+    assert_eq!(m.wanted(&v, &c, None, chicken).unwrap(), 1);
+    assert!(
+        m.quotes(&v, &c, None)
+            .unwrap()
+            .contains(&[goods(LIFE, 3), goods(chicken, 1)]),
+        "a collector bids its Life"
     );
 }

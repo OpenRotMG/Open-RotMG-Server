@@ -59,6 +59,16 @@ fn boss(c: &Content, kind: u16) -> bool {
     game(c).holidays.iter().any(|w| w.loot.contains_key(&kind))
 }
 
+/// Oryx keepsakes that change hands; soulbound pool items (pets, effusions, firecrackers) cannot.
+pub(in crate::bots) fn collectible(c: &Content, kind: i32) -> bool {
+    game(c)
+        .holidays
+        .iter()
+        .flat_map(|w| w.loot.values().flatten())
+        .flat_map(|row| &row.pool)
+        .any(|item| i32::from(*item) == kind && !c.objects[item].soulbound)
+}
+
 fn effusion_range(item: &crate::content::Object) -> Option<f32> {
     item.consumable_effects.iter().find_map(|e| match e {
         crate::content::ConsumableEffect::Boost {
