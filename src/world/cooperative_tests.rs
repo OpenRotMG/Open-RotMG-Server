@@ -378,4 +378,18 @@ fn teleport_refusals_preserve_cooldown_and_success_uses_current_target_position(
             .distance(new_destination),
         0.
     );
+    // Live players often stand where a fresh spawn would be refused (beside a wall); they remain valid teleport targets.
+    let w = d.worlds.get_mut(&-2).unwrap();
+    let edge = Pos { x: 15.75, y: 10.25 };
+    let width = w.map.width as usize;
+    std::sync::Arc::make_mut(&mut w.map).cells[10 * width + 16].ground = 255;
+    assert!(!w.player_position_valid(None, edge));
+    w.players.get_mut(&target).unwrap().pos = edge;
+    assert_eq!(
+        d.teleport(sender, target, received + Duration::from_secs(20))
+            .unwrap()
+            .position
+            .distance(edge),
+        0.
+    );
 }
