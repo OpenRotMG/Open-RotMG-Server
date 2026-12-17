@@ -5,7 +5,7 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, num::NonZeroUsize};
+use std::{borrow::Cow, collections::BTreeMap, num::NonZeroUsize};
 
 pub const ALLOCATION_VERSION: &str = "xml-loot-allocation-v1";
 pub const PLAN_VERSION: u32 = 1;
@@ -18,6 +18,9 @@ pub struct DefeatContext {
     pub actor: i32,
     pub event: u64,
     pub kind: u16,
+    /// Captured YYYYMMDD selecting holiday rows; journals from before the schedule existed have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_date: Option<u32>,
 }
 
 /// Damage is already effective HP damage, not attempted damage/overkill or party share.
@@ -54,7 +57,6 @@ pub struct Allocation {
     item: u16,
 }
 impl Allocation {
-    #[cfg(test)]
     pub fn row(&self) -> usize {
         self.row
     }
@@ -234,13 +236,17 @@ fn success(draws: &mut impl Draws, probability: f64) -> Result<bool> {
 }
 
 struct Checked<'a> {
-    rows: &'a [LootRow],
+    rows: Cow<'a, [LootRow]>,
     hp: u64,
     contributors: BTreeMap<i32, u64>,
     rules_fingerprint: String,
 }
 
-fn checked_rows(game: &GameData, kind: u16) -> Result<(&[LootRow], u64, String)> {
+fn checked_rows(
+    game: &GameData,
+    kind: u16,
+    utc_date: Option<u32>,
+) -> Result<(Cow<'_, [LootRow]>, u64, String)> {
     (|| {
         let definition = game
             .definitions
@@ -251,28 +257,39 @@ fn checked_rows(game: &GameData, kind: u16) -> Result<(&[LootRow], u64, String)>
             .properties
             .get(&kind)
             .context("missing selected properties")?;
+        let holiday: Vec<_> = utc_date
+            .into_iter()
+            .flat_map(|date| game.holiday_loot(kind, date))
+            .map(|(_, row)| row.clone())
+            .collect();
+        let rows = if holiday.is_empty() {
+            Cow::Borrowed(definition.loot.as_slice())
+        } else {
+            Cow::Owned([definition.loot.as_slice(), &holiday].concat())
+        };
         ensure!(property.hp >= 0, "negative selected maxHP");
         ensure!(
-            property.hp > 0 || definition.loot.is_empty(),
+            property.hp > 0 || rows.is_empty(),
             "loot-bearing definition needs positive selected maxHP"
         );
-        let mut items = check_rows(game, &definition.loot, &property.name)?;
+        let mut items = check_rows(game, &rows, &property.name)?;
         items.insert(kind, property);
         let fingerprint = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&(
                 ALLOCATION_VERSION,
                 definition,
+                &holiday,
                 items
             ))?)
         );
-        Ok((
-            definition.loot.as_slice(),
-            u64::try_from(property.hp)?,
-            fingerprint,
-        ))
+        Ok((rows, u64::try_from(property.hp)?, fingerprint))
     })()
     .with_context(|| format!("loot kind={kind:#x}"))
+}
+/// Load-time proof that a holiday window's rows for `kind` would plan like its ordinary rows.
+pub(crate) fn check_holiday_rows(game: &GameData, kind: u16, utc_date: u32) -> Result<()> {
+    checked_rows(game, kind, Some(utc_date)).map(drop)
 }
 fn check_rows<'a>(
     game: &'a GameData,
@@ -301,8 +318,8 @@ fn check_rows<'a>(
                 "category/tier mismatch"
             );
             ensure!(
-                row.category.is_some() || row.pool.len() == 1,
-                "literal item row must have one linked item"
+                row.category.is_some() || row.pool.len() == 1 || row.row_origin.is_some(),
+                "recovered literal item row must have one linked item"
             );
             ensure!(row.source.object == object, "row source identity mismatch");
             for item in &row.pool {
@@ -417,7 +434,7 @@ fn preflight<'a>(
     ledger: &[Contribution],
     limits: PlanningLimits,
 ) -> Result<Checked<'a>> {
-    let (rows, hp, rules_fingerprint) = checked_rows(game, defeat.kind)?;
+    let (rows, hp, rules_fingerprint) = checked_rows(game, defeat.kind, defeat.utc_date)?;
     let contributors = contributors(defeat, ledger, limits)?;
     let mut guaranteed = 0usize;
     for (index, row) in rows.iter().enumerate() {
@@ -471,7 +488,7 @@ fn evaluate_draws(
 ) -> Result<AllocationPlan> {
     (|| -> Result<AllocationPlan> {
         let checked = preflight(game, defeat, ledger, limits)?;
-        let allocations = allocate(checked.rows, None, limits, draws, |row| {
+        let allocations = allocate(&checked.rows, None, limits, draws, |row| {
             match row.ownership {
                 LootOwnership::Public if public_gate(row, &checked.contributors, checked.hp) => {
                     vec![Owner::Public]
@@ -627,10 +644,10 @@ fn row_facts(rows: &[LootRow], gate: impl Fn(&LootRow) -> &'static str) -> Vec<V
     }).collect()
 }
 pub(crate) fn definition_facts(game: &GameData, kind: u16) -> Result<Value> {
-    let (rows, hp, rules_fingerprint) = checked_rows(game, kind)?;
+    let (rows, hp, rules_fingerprint) = checked_rows(game, kind, None)?;
     let definition = &game.definitions[&kind];
     let property = &game.properties[&kind];
-    let facts = row_facts(rows, |row| match row.ownership {
+    let facts = row_facts(&rows, |row| match row.ownership {
         LootOwnership::Private => {
             "each living nondeparting durable character in owning world/encounter with positive aggregated effective HP damage and damage/maxHP >= threshold"
         }

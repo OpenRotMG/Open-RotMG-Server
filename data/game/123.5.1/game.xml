@@ -1143,6 +1143,28 @@
   <PortalRoute object="Locked Wine Cellar Portal" destination="locked" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Requires owned Incantation activation, not portal travel." />
   <PortalRoute object="Guild Hall Portal" destination="guild-hall" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Admit only to the requesting character's guild hall." />
   <PortalRoute object="Tomb Portal of Cowardice" destination="origin-realm" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050; https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/networking/handlers/UsePortalPacketHandler.cs#L32-L38" reason="Tomb retreat returns to the originating Realm, like every Portal of Cowardice." />
+  <Holiday id="winter-in-the-realm" provenance="authored" origin="Owner-approved Winter in the Realm event, December 2026" reason="Dated seasonal additions on the server's UTC date: start inclusive, end exclusive. Next year's event is a date edit here.">
+    <Window id="effusions" start="2026-12-21" end="2027-01-06">
+      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.1">Effusion of Mana,Effusion of Life,Effusion of Defense,Effusion of Dexterity</SoulboundLoot>
+    </Window>
+    <Window id="elves" start="2026-12-21" end="2026-12-26">
+      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.05">Elf Generator</SoulboundLoot>
+    </Window>
+    <Window id="snowmen" start="2026-12-25" end="2026-12-31">
+      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.05">Snowman Generator</SoulboundLoot>
+    </Window>
+    <Window id="new-year" start="2026-12-31" end="2027-01-06">
+      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.05">Baby Generator</SoulboundLoot>
+      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.15">Small Firecracker</SoulboundLoot>
+      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.05">Large Firecracker</SoulboundLoot>
+    </Window>
+    <Window id="oryx-collectibles" start="2026-12-24" end="2026-12-27">
+      <SoulboundLoot sources="Oryx the Mad God 1" prob="0.2">Chicken Leg of Doom,Anatis Staff,Gold Medal,Silver Medal,Bronze Medal,America Ring</SoulboundLoot>
+    </Window>
+    <Window id="snowy-nexus" start="2026-12-19" end="2027-01-06">
+      <Ground world="nexus" from="Grass" to="Snow" />
+    </Window>
+  </Holiday>
   <World id="tutorial" map="tutorial" />
   <World id="kitchen" map="kitchen" />
   <World id="nexus" map="nexus">

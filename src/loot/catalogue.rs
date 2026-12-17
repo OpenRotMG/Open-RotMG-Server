@@ -3,11 +3,16 @@ use crate::content::game::{BehaviorKind, Field, GameData, Value as GameValue};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-/// Every item a compiled defeat or landmark chest row can allocate.
+/// Every item a compiled defeat, holiday or landmark chest row can allocate.
 pub(crate) fn collectibles(game: &GameData) -> std::collections::BTreeSet<u16> {
     game.definitions
         .values()
         .flat_map(|definition| &definition.loot)
+        .chain(
+            game.holidays
+                .iter()
+                .flat_map(|window| window.loot.values().flatten()),
+        )
         .chain(game.landmark_chests.values().flat_map(|chest| &chest.rows))
         .flat_map(|row| row.pool.iter().copied())
         .collect()

@@ -39,6 +39,7 @@ async fn xml_rewards_journal_terminal_plan_seed_ledger_and_pickup_bind_exact_rep
         actor: 1000,
         event: 1,
         kind: 0x917,
+        utc_date: None,
     };
     let ledger = vec![Contribution {
         character: ch.id,

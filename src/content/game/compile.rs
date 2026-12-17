@@ -1,3 +1,4 @@
+mod holiday;
 mod realm;
 use super::super::terrain;
 use super::*;
@@ -2039,7 +2040,7 @@ pub(super) fn compile_at(
                     ensure!(doc.required("schema")? == "1", "unknown Geometry schema");
                     geometry_raw.extend(doc.children);
                 }
-                "Root" | "World" | "LandmarkChest" | "RealmRules" | "PortalRoute" => (),
+                "Root" | "World" | "LandmarkChest" | "RealmRules" | "PortalRoute" | "Holiday" => (),
                 "Evidence" => {
                     e.attributes(&["file"])?;
                     e.leaf()?;
@@ -2088,6 +2089,7 @@ pub(super) fn compile_at(
         };
     let mut world_ids = BTreeSet::new();
     let mut landmark_chests = BTreeMap::new();
+    let mut holidays = Vec::new();
     let mut realm_rules = None;
     for e in &manifest.children {
         let result = (|| {
@@ -2315,6 +2317,7 @@ pub(super) fn compile_at(
                     }
                     realm_rules = Some(rules);
                 }
+                "Holiday" => holidays.extend(holiday::compile(e, &link)?),
                 "LandmarkChest" => {
                     let chest = landmark_chest(e, &link)?;
                     ensure!(
@@ -2695,12 +2698,30 @@ pub(super) fn compile_at(
         property_dependencies: property_deps,
         deployment_activations,
         landmark_chests,
+        holidays,
         properties: content.objects.clone(),
     };
     game.fingerprint = compiled_fingerprint(&game)?;
     validate_entity_edges(&game, &property_births)?;
     validate_world_routes(&game)?;
     validate_portal_contexts(&game)?;
+    let mut window_ids = BTreeSet::new();
+    for window in &game.holidays {
+        (|| {
+            ensure!(window_ids.insert(&window.id), "duplicate holiday window id");
+            for world in window.grounds.keys() {
+                ensure!(
+                    world_ids.contains(world.as_str()),
+                    "unknown holiday world {world}"
+                );
+            }
+            for &kind in window.loot.keys() {
+                crate::loot::evaluator::check_holiday_rows(&game, kind, window.start)?;
+            }
+            Ok(())
+        })()
+        .with_context(|| format!("{MANIFEST}: holiday window {}", window.id))?;
+    }
     if let Some(rules) = &game.realm {
         realm::validate(&game, rules)
             .with_context(|| format!("{}:{} RealmRules", rules.source.file, rules.source.line))?;
