@@ -15,8 +15,10 @@ fn event_bosses_appeal_more_only_while_an_unowned_pet_drops() {
     let (c, _) = super::super::quest_tests::fixture();
     let none = |_| false;
     assert_eq!(wanted(&c, date(20261220), CUBE_GOD, none), None);
-    // Effusions drop from Dec 21 but are consumables, not keepsakes.
-    assert_eq!(wanted(&c, date(20270103), CUBE_GOD, none), None);
+    assert_eq!(wanted(&c, date(20270106), CUBE_GOD, none), None);
+    // Effusions and firecrackers also drop then, but only consumables remain once the Baby is owned.
+    assert_eq!(wanted(&c, date(20270103), CUBE_GOD, none), Some(0x1539));
+    assert_eq!(wanted(&c, date(20270103), CUBE_GOD, |k| k == 0x1539), None);
     assert_eq!(wanted(&c, date(20261222), CUBE_GOD, none), Some(ELF));
     assert_eq!(wanted(&c, date(20261222), CUBE_GOD, |k| k == ELF), None);
     assert_eq!(wanted(&c, date(20261227), CUBE_GOD, none), Some(SNOWMAN));
@@ -35,16 +37,16 @@ fn event_bosses_appeal_more_only_while_an_unowned_pet_drops() {
 fn a_permanent_pet_is_brought_out_once_and_never_toggled_off() {
     let (c, mut v) = super::super::quest_tests::fixture();
     let mut h = Holiday::default();
-    assert_eq!(h.pet_out(&v, &c), None, "no pet item held");
+    assert!(h.pet_out(&v, &c).is_none(), "no pet item held");
     v.character.items[5] = i32::from(ELF);
     v.character.pet_kind = Some(0x162d);
-    assert_eq!(h.pet_out(&v, &c), None, "a pet is already out");
+    assert!(h.pet_out(&v, &c).is_none(), "a pet is already out");
     v.character.pet_kind = None;
     assert!(matches!(
         h.pet_out(&v, &c),
         Some(Action::Use { slot: 5, .. })
     ));
-    assert_eq!(h.pet_out(&v, &c), None, "once per session");
+    assert!(h.pet_out(&v, &c).is_none(), "once per session");
 }
 
 #[test]
