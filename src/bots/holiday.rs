@@ -198,7 +198,7 @@ impl Holiday {
         if v.time_ms >= next {
             self.next_chatter =
                 Some(v.time_ms + CHATTER_GAP_MS + (seed ^ v.time_ms) % CHATTER_GAP_MS);
-            let line = lines[(seed ^ v.time_ms / 60_000) as usize % lines.len()];
+            let line = lines[(seed ^ (v.time_ms / 60_000)) as usize % lines.len()];
             self.say(v, line.into(), "holiday chatter");
         }
     }
@@ -212,7 +212,7 @@ impl Holiday {
             || self
                 .spoke_at
                 .is_some_and(|at| v.time_ms < at + REPLY_GAP_MS)
-            || (seed ^ v.time_ms / 1000 ^ actor as u64) % 4 != 0
+            || !(seed ^ (v.time_ms / 1000) ^ actor as u64).is_multiple_of(4)
         {
             return;
         }
