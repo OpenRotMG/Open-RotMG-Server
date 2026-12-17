@@ -1168,6 +1168,41 @@ pub struct Directory {
     max_players: usize,
     prepared_seed: Option<u64>,
 }
+/// Seasonal ground swaps apply only at world creation; a running world keeps its tiles.
+fn holiday_grounds(
+    game: &crate::content::game::GameData,
+    template: &str,
+    utc_date: u32,
+    map: Arc<Map>,
+) -> Arc<Map> {
+    let rules: Vec<_> = game
+        .holidays
+        .iter()
+        .filter_map(|w| Some((w, w.grounds.get(template)?)))
+        .collect();
+    if rules.is_empty() {
+        return map;
+    }
+    let mut swapped = (*map).clone();
+    let mut applied = false;
+    for (window, swaps) in rules.into_iter().filter(|(w, _)| w.open(utc_date)) {
+        for &(from, to) in swaps {
+            let cells = swapped.cells.iter_mut().filter(|c| c.ground == from);
+            let tiles = cells.map(|c| c.ground = to).count();
+            tracing::info!(world = template, window = %window.id, utc_date, from, to, tiles, "snowy nexus applied");
+        }
+        applied = true;
+    }
+    if !applied {
+        tracing::info!(
+            world = template,
+            utc_date,
+            "snowy nexus window closed; ordinary grounds kept"
+        );
+        return map;
+    }
+    Arc::new(swapped)
+}
 impl Directory {
     pub fn bug_context(&self, player: i32) -> Result<serde_json::Value> {
         let world_id = self.location(player)?;
@@ -1560,6 +1595,7 @@ impl Directory {
                 _ => bail!("map is not playable world geometry"),
             })()
             .with_context(|| format!("World {template} map={}", binding.name))?;
+            let map = holiday_grounds(game, &template, clock.utc_date(), map);
             let mut world = World::with_ids_context(content.clone(), map, ids, Some(domain))?;
             world.inventory_capacity = inventory_capacity;
             world.xml.terminal_allocations = terminal_allocations;
@@ -7568,6 +7604,8 @@ fn inside_box(a: Pos, b: Pos) -> bool {
     (a.x - b.x).abs() <= 0.5 && (a.y - b.y).abs() <= 0.5
 }
 
+#[cfg(test)]
+mod holiday_tests;
 #[cfg(test)]
 mod legends_glow_tests;
 #[cfg(test)]

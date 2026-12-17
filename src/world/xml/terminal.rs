@@ -79,6 +79,7 @@ pub(super) struct Facts {
     pub recipients: Vec<Recipient>,
     pub killer: Option<i32>,
     pub seed: u64,
+    pub utc_date: u32,
 }
 fn scope(scope: Scope) -> serde_json::Value {
     serde_json::json!({"world":scope.identity.world,"actor":scope.identity.actor,"parent":scope.identity.parent,"encounter":scope.identity.encounter,"issuer":scope.issuer,"order":scope.order,"listener":scope.listener,"generation":scope.generation})
@@ -480,6 +481,7 @@ impl World {
                     recipients,
                     killer,
                     seed,
+                    utc_date: self.clock.utc_date(),
                 },
             );
         }
@@ -552,6 +554,7 @@ impl World {
             actor: e.id,
             event: plan.origin.generation,
             kind: e.kind,
+            utc_date: Some(facts.utc_date),
         };
         let (allocation, planning_error) = if plan.rewards.loot {
             match evaluator::evaluate(self.xml_game(), defeat, &ledger, seed, LIMITS) {
@@ -564,6 +567,12 @@ impl World {
         let planned = allocation
             .as_ref()
             .map_or(0, |plan| plan.allocations().len());
+        let ordinary_rows = self.xml_game().definitions[&e.kind].loot.len();
+        let holiday_drops: Vec<_> = allocation
+            .iter()
+            .flat_map(|plan| plan.allocations())
+            .filter_map(|a| Some((a.row().checked_sub(ordinary_rows)?, a.owner(), a.item())))
+            .collect();
         let definition = &self.xml_game().definitions[&e.kind];
         let xp =
             (f64::from(self.content.objects[&e.kind].hp) * definition.xp_multiplier / 10.).ceil();
@@ -749,6 +758,23 @@ impl World {
         }
         self.set_entity_reserved(e.id, true).unwrap();
         tracing::info!(event=%event.id,actor=e.id,world=%self.xml.instance,"terminal intent captured before native publication");
+        for (index, owner, item) in holiday_drops {
+            let game = self.xml_game();
+            let (window, _) = game
+                .holiday_loot(e.kind, facts.utc_date)
+                .nth(index)
+                .context("holiday allocation row outside open windows")?;
+            let character = match owner {
+                Owner::Character(id) => Some(id),
+                Owner::Public => None,
+            };
+            let account = self
+                .players
+                .values()
+                .find(|p| Some(p.character.id) == character)
+                .map(|p| p.character.account);
+            tracing::info!(event=%event.id, item=%game.properties[&item].name, boss=%game.properties[&e.kind].name, ?account, ?character, window, utc_date=facts.utc_date, "holiday drop");
+        }
         let id = event.id.clone();
         self.xml.terminal_leases.get_mut(&e.id).unwrap().1 = Some(id.clone());
         self.xml.terminals.insert(

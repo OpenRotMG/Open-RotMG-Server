@@ -341,6 +341,22 @@ pub struct LandmarkChest {
     pub reason: String,
     pub source: Source,
 }
+/// One dated seasonal window, open on UTC dates (YYYYMMDD) in `start..end`.
+#[derive(Clone, Debug, Serialize)]
+pub struct HolidayWindow {
+    pub id: String,
+    pub start: u32,
+    pub end: u32,
+    /// Extra rows appended to a defeated kind's own rows; each row's source object is that kind.
+    pub loot: BTreeMap<u16, Vec<LootRow>>,
+    /// World template -> (from, to) ground swaps, applied only when that world is created.
+    pub grounds: BTreeMap<String, Vec<(u8, u8)>>,
+}
+impl HolidayWindow {
+    pub fn open(&self, utc_date: u32) -> bool {
+        (self.start..self.end).contains(&utc_date)
+    }
+}
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PopulationRule {
     pub terrain: Option<u8>,
@@ -611,6 +627,7 @@ pub struct GameData {
     pub property_dependencies: BTreeMap<u16, BTreeSet<u16>>,
     pub deployment_activations: BTreeMap<u16, Vec<DeploymentActivation>>,
     pub landmark_chests: BTreeMap<u16, LandmarkChest>,
+    pub holidays: Vec<HolidayWindow>,
     /// Exact selected-client definitions; server files have no property override syntax.
     pub properties: BTreeMap<u16, Object>,
 }
@@ -627,6 +644,20 @@ impl Definition {
     }
 }
 impl GameData {
+    /// Seasonal rows for `kind` open on `utc_date`, in allocation order, with their window ids.
+    pub fn holiday_loot(&self, kind: u16, utc_date: u32) -> impl Iterator<Item = (&str, &LootRow)> {
+        self.holidays
+            .iter()
+            .filter(move |window| window.open(utc_date))
+            .flat_map(move |window| {
+                window
+                    .loot
+                    .get(&kind)
+                    .into_iter()
+                    .flatten()
+                    .map(|row| (window.id.as_str(), row))
+            })
+    }
     pub fn world_template(&self, id: &str) -> Option<&World> {
         self.worlds.iter().find(|world| world.id == id)
     }

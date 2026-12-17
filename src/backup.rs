@@ -875,6 +875,7 @@ async fn journal_fixture(store: &store::Store, content: &content::Content) -> Re
         actor: 1000,
         event: 1,
         kind: 0x1706,
+        utc_date: None,
     };
     let ledger = vec![Contribution {
         character: ch.id,

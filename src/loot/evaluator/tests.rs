@@ -17,6 +17,7 @@ fn context(kind: u16) -> DefeatContext {
         actor: 23,
         event: 5,
         kind,
+        utc_date: None,
     }
 }
 fn credit(character: i32, effective_damage: u64) -> Contribution {
@@ -116,4 +117,154 @@ fn xml_loot_allocates_to_eligible_owners_with_row_minimum_and_cap() {
             Owner::Public
         ]
     );
+}
+
+fn holiday_items(
+    game: &GameData,
+    kind: u16,
+    utc_date: Option<u32>,
+) -> std::collections::BTreeSet<String> {
+    let ledger = [credit(1, game.properties[&kind].hp as u64)];
+    let defeat = DefeatContext {
+        utc_date,
+        ..context(kind)
+    };
+    (0..400)
+        .flat_map(|seed| {
+            evaluate(game, defeat, &ledger, seed, limits(512))
+                .unwrap()
+                .allocations
+        })
+        .filter(|a| a.row() >= game.definitions[&kind].loot.len())
+        .map(|a| game.properties[&a.item()].name.clone())
+        .collect()
+}
+fn names<const N: usize>(items: [&str; N]) -> std::collections::BTreeSet<String> {
+    items.map(String::from).into()
+}
+
+#[test]
+fn holiday_windows_open_on_start_date_and_close_on_end_date_across_new_year() {
+    let content = crate::world::test_content();
+    let game = content.game.as_ref().unwrap();
+    let window = |id: &str| game.holidays.iter().find(|w| w.id == id).unwrap();
+    let effusions = window("effusions");
+    assert!(!effusions.open(20261220) && effusions.open(20261221));
+    assert!(effusions.open(20261231) && effusions.open(20270101) && effusions.open(20270105));
+    assert!(!effusions.open(20270106));
+    let new_year = window("new-year");
+    assert!(!new_year.open(20261230) && new_year.open(20261231) && new_year.open(20270101));
+}
+
+#[test]
+fn event_boss_holiday_drops_follow_the_dated_windows() {
+    let content = crate::world::test_content();
+    let game = content.game.as_ref().unwrap();
+    let effusions = [
+        "Effusion of Mana",
+        "Effusion of Life",
+        "Effusion of Defense",
+        "Effusion of Dexterity",
+    ];
+    for boss in [
+        "Cube God",
+        "Ghost Ship",
+        "Grand Sphinx",
+        "Lord of the Lost Lands",
+        "Skull Shrine",
+    ] {
+        let kind = game
+            .properties
+            .values()
+            .find(|o| o.name == boss)
+            .unwrap()
+            .kind;
+        for closed in [None, Some(20261220), Some(20270106), Some(20260704)] {
+            assert!(
+                holiday_items(game, kind, closed).is_empty(),
+                "{boss} {closed:?}"
+            );
+        }
+        let [mana, life, defense, dexterity] = effusions;
+        assert_eq!(
+            holiday_items(game, kind, Some(20261221)),
+            names([mana, life, defense, dexterity, "Elf Generator"]),
+            "{boss}"
+        );
+        let new_year = names([
+            mana,
+            life,
+            defense,
+            dexterity,
+            "Baby Generator",
+            "Small Firecracker",
+            "Large Firecracker",
+        ]);
+        assert_eq!(
+            holiday_items(game, kind, Some(20270101)),
+            new_year,
+            "{boss}"
+        );
+    }
+}
+
+#[test]
+fn oryx_holiday_collectible_table_is_soulbound_and_dated() {
+    let content = crate::world::test_content();
+    let game = content.game.as_ref().unwrap();
+    let oryx = game
+        .properties
+        .values()
+        .find(|o| o.name == "Oryx the Mad God 1")
+        .unwrap()
+        .kind;
+    let table = names([
+        "Chicken Leg of Doom",
+        "Anatis Staff",
+        "Gold Medal",
+        "Silver Medal",
+        "Bronze Medal",
+        "America Ring",
+    ]);
+    assert_eq!(holiday_items(game, oryx, Some(20261224)), table);
+    assert_eq!(holiday_items(game, oryx, Some(20261226)), table);
+    assert!(holiday_items(game, oryx, Some(20261223)).is_empty());
+    assert!(holiday_items(game, oryx, Some(20261227)).is_empty());
+    let rows: Vec<_> = game.holiday_loot(oryx, 20261224).collect();
+    assert!(
+        matches!(rows[..], [("oryx-collectibles", row)] if row.probability == 0.2 && matches!(row.ownership, game::LootOwnership::Private))
+    );
+}
+
+#[test]
+fn holiday_schedule_rejects_unknown_items_and_malformed_dates() {
+    let compile = |window: &str| {
+        let mut inputs = fixture_inputs("");
+        inputs.insert("game/123.5.1/game.xml".into(), format!(r#"<Game schema="1"><Include file="rules.xml"/><Root object="Loot Fixture"/><Holiday id="test" provenance="authored" origin="holiday test" reason="holiday test">{window}</Holiday></Game>"#).into_bytes());
+        game::compile_fixture(&fixture_content(), inputs).map_err(|e| format!("{e:#}"))
+    };
+    let window = |start: &str, end: &str, item: &str| {
+        format!(
+            r#"<Window id="w" start="{start}" end="{end}"><SoulboundLoot sources="Loot Fixture" prob="0.1">{item}</SoulboundLoot></Window>"#
+        )
+    };
+    let game = compile(&window("2026-12-31", "2027-01-01", "Health Potion")).unwrap();
+    assert_eq!(game.holiday_loot(ACTOR, 20261231).count(), 1);
+    let err = compile(&window("2026-12-21", "2027-01-06", "Health Potoin")).unwrap_err();
+    assert!(
+        err.contains("unresolved selected object \"Health Potoin\""),
+        "{err}"
+    );
+    for (start, end) in [
+        ("2026-13-01", "2027-01-06"),
+        ("2026-02-29", "2027-01-06"),
+        ("2026-12-1", "2027-01-06"),
+        ("2026-12-21", "2026-12-21"),
+    ] {
+        let err = compile(&window(start, end, "Health Potion")).unwrap_err();
+        assert!(
+            err.contains("UTC date") || err.contains("window must end after it starts"),
+            "{start}..{end}: {err}"
+        );
+    }
 }
