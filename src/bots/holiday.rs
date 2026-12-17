@@ -3,7 +3,8 @@ use super::*;
 
 /// Bounded so a wanted pet tips close quest choices without overriding a bot's habits or safety.
 pub(super) const WANT_BONUS: f32 = 15.;
-const CHATTER_GAP_MS: u64 = 30 * 60_000;
+// ~46 bots share the server; an hour per bot keeps greetings occasional rather than constant.
+const CHATTER_GAP_MS: u64 = 60 * 60_000;
 const REPLY_GAP_MS: u64 = 10 * 60_000;
 const XMAS: [&str; 4] = [
     "merry xmas",
@@ -146,8 +147,8 @@ impl Holiday {
             .collect();
         if let Some((character, before)) = self.held.as_mut()
             && *character == v.session.character
-            // Taking a stored item out of the Vault is not a drop.
-            && v.map.template.as_deref() != Some("vault")
+            // Vault withdrawals and Nexus trades are not drops; "oryx dropped" must be true.
+            && !matches!(v.map.template.as_deref(), Some("vault") | Some("nexus"))
             && let Some(kind) = held.iter().find(|k| {
                 before
                     .iter()
@@ -212,7 +213,7 @@ impl Holiday {
             || self
                 .spoke_at
                 .is_some_and(|at| v.time_ms < at + REPLY_GAP_MS)
-            || !(seed ^ (v.time_ms / 1000) ^ actor as u64).is_multiple_of(4)
+            || !(seed ^ (v.time_ms / 1000) ^ actor as u64).is_multiple_of(8)
         {
             return;
         }

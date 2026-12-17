@@ -2251,16 +2251,11 @@ impl Brain {
                     } else if portal.kind == 0x700 {
                         101.
                     } else if portal.kind == 0xd7b
-                        && let Some(item) =
-                            holiday::wanted(content, self.holiday.date, crate::endgame::ORYX, |k| {
+                        && holiday::wanted(content, self.holiday.date, crate::endgame::ORYX, |k| {
                                 self.owns(v, k)
                             })
+                            .is_some()
                     {
-                        tracing::info!(
-                            account = v.session.account,
-                            item,
-                            "holiday motive: Oryx keepsake draws bot onward"
-                        );
                         95. + holiday::WANT_BONUS / 3.
                     } else {
                         95.
