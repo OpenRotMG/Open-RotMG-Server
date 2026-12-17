@@ -1963,12 +1963,7 @@ async fn handle_inner(
                     .context("authenticated session required")?
                     .id;
                 match diagnostics::report(a, owner, id, message, diagnostics, None).await {
-                    Ok(_) => enqueue_reply(
-                        tx,
-                        crate::world::chat_info(
-                            "Bug report submitted, but bug reporting has moved ~ please use \"Report Bug\" at the bottom of the website instead!",
-                        ),
-                    )?,
+                    Ok(_) => enqueue_reply(tx, crate::world::chat_info("Bug report submitted."))?,
                     Err(error) => {
                         tracing::error!(account=owner, player=id, error=%error, "bug report failed");
                         enqueue_reply(
