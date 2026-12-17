@@ -12,12 +12,21 @@ const XMAS: [&str; 4] = [
     "happy holidays :)",
     "merry xmas guys",
 ];
+// One shared effusion per fight phase, not a whole stack dumped at once.
+const EFFUSION_GAP_MS: u64 = 30_000;
+const FIRECRACKER_GAP_MS: u64 = 60_000;
+/// A boss this close is being fought, not merely on screen.
+const FIGHT_RANGE: f32 = 12.;
+/// Effusions were saved for a real crowd at a boss.
+const EFFUSION_ALLIES: usize = 3;
 const NEW_YEAR: [&str; 3] = ["happy new year!!", "happy new year :D", "hny all"];
 
 #[derive(Default)]
 pub(super) struct Holiday {
     /// The server's UTC date (YYYYMMDD), refreshed each tick from the game clock.
     pub date: u32,
+    /// Minutes since UTC midnight, refreshed with `date`.
+    pub minute: u32,
     /// Visible players controlled by people, refreshed each tick; bots celebrate with them, not each other.
     pub humans: BTreeSet<i32>,
     /// The keepsake behind the current Realm quest choice, for CCTV.
@@ -27,6 +36,8 @@ pub(super) struct Holiday {
     pet_tried: bool,
     next_chatter: Option<u64>,
     spoke_at: Option<u64>,
+    next_effusion: u64,
+    next_firecracker: u64,
 }
 
 fn game(c: &Content) -> &crate::content::game::GameData {
@@ -41,6 +52,20 @@ pub(super) fn wanted(c: &Content, date: u32, kind: u16, owns: impl Fn(u16) -> bo
         .holiday_loot(kind, date)
         .flat_map(|(_, row)| row.pool.iter().copied())
         .find(|item| !c.objects[item].consumable && !owns(*item))
+}
+
+/// Realm event bosses and Oryx: the kinds the holiday schedule adds loot to.
+fn boss(c: &Content, kind: u16) -> bool {
+    game(c).holidays.iter().any(|w| w.loot.contains_key(&kind))
+}
+
+fn effusion_range(item: &crate::content::Object) -> Option<f32> {
+    item.consumable_effects.iter().find_map(|e| match e {
+        crate::content::ConsumableEffect::Boost {
+            range: Some(range), ..
+        } => Some(*range),
+        _ => None,
+    })
 }
 
 fn pet(c: &Content, item: u16) -> Option<&str> {
@@ -122,6 +147,65 @@ impl Holiday {
             x: v.position.x,
             y: v.position.y,
         })
+    }
+
+    /// Shares an effusion with a crowd at a boss, and lets off firecrackers at midnight or at a New Year boss.
+    pub(super) fn celebrate(&mut self, v: &PlayerView, c: &Content) -> Option<Action> {
+        let fighting = v
+            .objects
+            .iter()
+            .any(|o| o.hp > 0 && boss(c, o.kind) && o.position.distance(v.position) <= FIGHT_RANGE);
+        let day = self.date % 10_000;
+        let midnight =
+            (day == 1231 && self.minute >= 23 * 60 + 59) || (day == 101 && self.minute < 10);
+        for (slot, kind) in v.character.items.iter().enumerate().skip(4) {
+            let Some(item) = u16::try_from(*kind).ok().map(|k| &c.objects[&k]) else {
+                continue;
+            };
+            if let Some(range) = effusion_range(item) {
+                let allies = v
+                    .objects
+                    .iter()
+                    .filter(|o| {
+                        o.id != v.session.player
+                            && o.hp > 0
+                            && c.objects[&o.kind].class == "Player"
+                            && o.position.distance(v.position) <= range
+                    })
+                    .count();
+                if fighting && allies >= EFFUSION_ALLIES && v.time_ms >= self.next_effusion {
+                    self.next_effusion = v.time_ms + EFFUSION_GAP_MS;
+                    tracing::info!(
+                        account = v.session.account,
+                        item = kind,
+                        allies,
+                        "holiday effusion shared"
+                    );
+                    return Some(Action::Use {
+                        slot,
+                        x: v.position.x,
+                        y: v.position.y,
+                    });
+                }
+            } else if item.companion.as_ref().is_some_and(|p| !p.permanent)
+                && v.time_ms >= self.next_firecracker
+                && (midnight || fighting && drops(c, self.date).contains_key(&item.kind))
+            {
+                self.next_firecracker = v.time_ms + FIRECRACKER_GAP_MS;
+                tracing::info!(
+                    account = v.session.account,
+                    item = kind,
+                    midnight,
+                    "holiday firecracker lit"
+                );
+                return Some(Action::Use {
+                    slot,
+                    x: v.position.x,
+                    y: v.position.y,
+                });
+            }
+        }
+        None
     }
 
     fn say(&mut self, v: &PlayerView, line: String, why: &'static str) {

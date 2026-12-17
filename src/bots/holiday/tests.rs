@@ -133,3 +133,79 @@ fn holiday_chatter_is_date_gated_and_rate_bounded() {
     }
     assert_eq!(h.line, None, "no replies outside the holidays");
 }
+
+const LIFE_EFFUSION: i32 = 0xb11;
+const SMALL_FIRECRACKER: i32 = 0xc2b;
+
+fn near(v: &mut PlayerView, id: i32, kind: u16, dx: f32) {
+    v.objects.push(crate::world::view::VisibleObject {
+        id,
+        account: None,
+        kind,
+        name: String::new(),
+        position: Pos {
+            x: v.position.x + dx,
+            y: v.position.y,
+        },
+        hp: 100,
+        max_hp: 100,
+        level: None,
+        equipped: vec![],
+        contents: vec![],
+        blocks: false,
+        usable: false,
+        condition_mask: None,
+    });
+}
+
+#[test]
+fn an_effusion_is_shared_only_with_three_allies_at_a_boss() {
+    let (c, mut v) = super::super::quest_tests::fixture();
+    let mut h = Holiday::default();
+    v.character.items[4] = LIFE_EFFUSION;
+    for id in 10..12 {
+        near(&mut v, id, crate::content::WIZARD, 2.);
+    }
+    near(&mut v, 12, crate::content::WIZARD, 7.);
+    assert!(h.celebrate(&v, &c).is_none(), "no boss being fought");
+    near(&mut v, 20, CUBE_GOD, 20.);
+    assert!(h.celebrate(&v, &c).is_none(), "boss too far to be a fight");
+    v.objects.last_mut().unwrap().position.x = v.position.x + 5.;
+    assert!(h.celebrate(&v, &c).is_none(), "only two allies in range");
+    v.objects[3].position.x = v.position.x + 6.;
+    assert!(matches!(
+        h.celebrate(&v, &c),
+        Some(Action::Use { slot: 4, .. })
+    ));
+    v.time_ms += EFFUSION_GAP_MS - 1;
+    assert!(h.celebrate(&v, &c).is_none(), "one effusion per gap");
+    v.time_ms += 1;
+    assert!(h.celebrate(&v, &c).is_some());
+}
+
+#[test]
+fn firecrackers_go_off_at_midnight_or_at_a_new_year_boss() {
+    let (c, mut v) = super::super::quest_tests::fixture();
+    v.character.items[5] = SMALL_FIRECRACKER;
+    let clock = crate::clock::Clock::default();
+    let lit = |day: u32, minute: u32, v: &mut PlayerView| {
+        clock.set_utc_minute(minute);
+        let mut h = Holiday {
+            date: date(day),
+            minute: clock.utc_minute(),
+            ..Holiday::default()
+        };
+        let first = h.celebrate(v, &c);
+        v.time_ms += FIRECRACKER_GAP_MS - 1;
+        assert!(h.celebrate(v, &c).is_none(), "one firecracker per gap");
+        matches!(first, Some(Action::Use { slot: 5, .. }))
+    };
+    assert!(!lit(20261231, 23 * 60 + 58, &mut v));
+    assert!(lit(20261231, 23 * 60 + 59, &mut v));
+    assert!(lit(20270101, 9, &mut v));
+    assert!(!lit(20270101, 10, &mut v));
+    assert!(!lit(20270103, 600, &mut v), "no boss being fought");
+    near(&mut v, 20, CUBE_GOD, 5.);
+    assert!(lit(20270103, 600, &mut v));
+    assert!(!lit(20261222, 600, &mut v), "outside the New Year window");
+}

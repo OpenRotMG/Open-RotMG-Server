@@ -9,6 +9,8 @@ struct State {
     excluded: Duration,
     #[cfg(test)]
     utc_date: Option<u32>,
+    #[cfg(test)]
+    utc_minute: Option<u32>,
 }
 impl Clock {
     pub(crate) fn shares_source(&self, other: &Self) -> bool {
@@ -42,6 +44,22 @@ impl Clock {
     #[cfg(test)]
     pub(crate) fn set_utc_date(&self, date: u32) {
         self.0.lock().expect("game clock poisoned").utc_date = Some(date);
+    }
+    /// Minutes since UTC midnight, for events timed within a day.
+    pub fn utc_minute(&self) -> u32 {
+        #[cfg(test)]
+        if let Some(minute) = self.0.lock().expect("game clock poisoned").utc_minute {
+            return minute;
+        }
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after 1970")
+            .as_secs();
+        (secs % 86_400 / 60) as u32
+    }
+    #[cfg(test)]
+    pub(crate) fn set_utc_minute(&self, minute: u32) {
+        self.0.lock().expect("game clock poisoned").utc_minute = Some(minute);
     }
     pub fn paused(&self) -> bool {
         self.0.lock().expect("game clock poisoned").paused.is_some()
