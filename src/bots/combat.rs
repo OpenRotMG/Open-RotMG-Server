@@ -5,12 +5,14 @@ use crate::world::view::{VisibleObject, VisibleProjectile};
 pub(super) struct Perception {
     step: f32,
     directions: usize,
+    pub construct: Option<i32>,
 }
 impl Perception {
     pub(super) fn of(cognition: &pursuits::Cognition) -> Self {
         Self {
             step: cognition.velocity_step,
             directions: cognition.directions,
+            construct: None,
         }
     }
     pub(super) fn velocity(&self, v: Pos) -> Pos {
@@ -288,6 +290,13 @@ pub(super) fn attack(
     }
     if decision.item.is_none() {
         decision.item = ability(v, content, grid, enemy)?;
+        if perception.construct == Some(enemy.id)
+            && matches!(v.character.class, 0x31d | 0x31f | 0x323)
+            && decision.item.is_none()
+            && let Some(item) = ready_ability(v, content)?
+        {
+            support_construct(v, enemy, item, decision);
+        }
     }
     Ok(())
 }
@@ -345,6 +354,119 @@ fn berserk_ally(v: &PlayerView, content: &Content, grid: &Grid, range: f32) -> R
     Ok(false)
 }
 
+const ROCK: u16 = 0x905;
+const WOOD: u16 = 0x906;
+const STEEL: u16 = 0x907;
+
+pub(super) fn construct_focus<'a>(enemies: &[&'a VisibleObject]) -> Option<&'a VisibleObject> {
+    // Each heals the next to full every second. Steel explodes below 20%, leaving Rock without its healer.
+    enemies
+        .iter()
+        .copied()
+        .filter(|e| matches!(e.kind, ROCK | WOOD | STEEL) && progression::vulnerable(e))
+        .min_by_key(|e| (e.kind != STEEL, e.kind, e.id))
+}
+
+fn support_construct(
+    v: &PlayerView,
+    target: &VisibleObject,
+    item: &crate::content::Object,
+    decision: &mut Decision,
+) {
+    use crate::condition::*;
+    use crate::content::Ability;
+    let distance = v.position.distance(target.position);
+    for activation in &item.abilities {
+        match activation {
+            Ability::Condition {
+                effect: buff @ (BERSERK | DAMAGING),
+                range: Some(range),
+                ..
+            } if distance < 9. && v.character.conditions & bit(*buff) == 0 => {
+                let mut allies = v.objects.iter().filter(|ally| {
+                    ally.account.is_some()
+                        && ally.hp > 0
+                        && ally.position.distance(v.position) <= *range
+                        && ally.position.distance(target.position) < 8.
+                });
+                if allies.nth(1).is_some() {
+                    decision.item = Some(Action::Use {
+                        slot: 1,
+                        x: v.position.x,
+                        y: v.position.y,
+                    });
+                }
+            }
+            Ability::Stasis { .. }
+                if distance <= 8.5 && v.character.hp * 10 >= v.character.stats[0] * 6 =>
+            {
+                let healer = match target.kind {
+                    STEEL => WOOD,
+                    ROCK => STEEL,
+                    WOOD => ROCK,
+                    _ => unreachable!(),
+                };
+                let Some(other) = v
+                    .objects
+                    .iter()
+                    .filter(|o| {
+                        o.kind == healer
+                            && o.hp > 0
+                            && o.position.distance(v.position) <= 10.
+                            && o.condition_mask
+                                .is_some_and(|mask| mask & (bit(STASIS) | bit(STASIS_IMMUNE)) == 0)
+                    })
+                    .min_by(|a, b| {
+                        a.position
+                            .distance(target.position)
+                            .total_cmp(&b.position.distance(target.position))
+                    })
+                else {
+                    return;
+                };
+                let p = other.position;
+                let t = target.position;
+                let gap = p.distance(t);
+                if gap < 1.25 {
+                    return;
+                }
+                // The orb lands at the current cursor, not the aim request. Keep its three-tile blast off our target.
+                if let Some(cursor) = v.inputs.as_ref().and_then(|i| i.cursor)
+                    && cursor.distance(p) < 2.95
+                    && cursor.distance(t) > 3.05
+                {
+                    decision.item = Some(Action::Use {
+                        slot: 1,
+                        x: cursor.x,
+                        y: cursor.y,
+                    });
+                } else {
+                    decision.aim = Some(Pos {
+                        x: p.x + 2. * (p.x - t.x) / gap,
+                        y: p.y + 2. * (p.y - t.y) / gap,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn ready_ability<'a>(
+    v: &PlayerView,
+    content: &'a Content,
+) -> Result<Option<&'a crate::content::Object>> {
+    use crate::condition::*;
+    let Ok(kind) = u16::try_from(v.character.items[1]) else {
+        return Ok(None);
+    };
+    let item = content.get(kind)?;
+    Ok((v.time_ms >= v.character.ability_ready_ms
+        && v.character.mp >= item.mana_cost
+        && v.character.conditions & bit(QUIET) == 0)
+        .then_some(item))
+}
+
 /// Uses the equipped class ability against or away from `enemy`; healing tomes belong to `social`.
 pub(super) fn ability(
     v: &PlayerView,
@@ -354,16 +476,11 @@ pub(super) fn ability(
 ) -> Result<Option<Action>> {
     use crate::condition::*;
     use crate::content::Ability;
-    let Ok(kind) = u16::try_from(v.character.items[1]) else {
+    let Some(item) = ready_ability(v, content)? else {
         return Ok(None);
     };
-    let item = content.get(kind)?;
     let distance = v.position.distance(enemy.position);
-    if v.time_ms < v.character.ability_ready_ms
-        || v.character.mp < item.mana_cost
-        || v.character.conditions & bit(QUIET) != 0
-        || distance > 14.
-    {
+    if distance > 14. {
         return Ok(None);
     }
     let weapon = content.get(v.character.items[0] as u16)?.projectiles[&0].clone();
@@ -491,6 +608,17 @@ pub(super) fn movement(
     if v.character.conditions & crate::content::PARALYZED != 0 {
         return None;
     }
+    // Never discount a mixed volley or weaken recovery to stay inside the heal window.
+    let press = !retreat
+        && perception.construct.is_some()
+        && v.character.hp * 10 > v.character.stats[0] * 7
+        && v.throws.is_empty()
+        && enemies
+            .iter()
+            .all(|e| matches!(e.kind, ROCK | WOOD | STEEL))
+        && v.projectiles
+            .iter()
+            .all(|b| matches!(b.source_kind, ROCK | WOOD | STEEL) || !hostile(v, b.owner));
     let mut best = None;
     let distance = steering.map_or(1.25, |s| s.distance);
     for index in 0..perception.directions + usize::from(steering.is_some()) {
@@ -509,7 +637,7 @@ pub(super) fn movement(
             continue;
         }
         let safety = clearance(v, point);
-        if steering.is_some_and(|s| safety < s.clearance) {
+        if !press && steering.is_some_and(|s| safety < s.clearance) {
             continue;
         }
         // Live: Medusa bombs killed 17 level 20s a day; their landing circle is shown before impact.
@@ -540,9 +668,11 @@ pub(super) fn movement(
         let straying = steering
             .and_then(|s| s.cohesion)
             .map_or(0., |c| (point.distance(c) - 4.).max(0.) * 3.);
-        let score = safety.min(4.) * 12. + separation.min(2.) * 5. + spacing + continuity + bombs
-            - crowding * 5.
-            - straying;
+        let caution = if press { 0.25 } else { 1. };
+        let score =
+            safety.min(4.) * 12. * caution + separation.min(2.) * 5. + spacing + continuity + bombs
+                - crowding * 5. * caution
+                - straying;
         if best.is_none_or(|(prior, _)| score > prior) {
             best = Some((score, point));
         }
@@ -583,6 +713,7 @@ mod tests {
         let perception = Perception {
             step: 0.5,
             directions: 8,
+            construct: None,
         };
         let step = movement(
             &v,
