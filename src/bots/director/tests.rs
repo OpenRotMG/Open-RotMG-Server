@@ -570,3 +570,34 @@ async fn bots_leave_admission_headroom_for_humans() {
     );
     app.shutdown.send_replace(true);
 }
+
+#[test]
+fn bots_yield_exactly_the_human_headroom_deficit() {
+    let online = BTreeMap::from([("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
+    let none = BTreeSet::new();
+    assert!(yielders(72 - HUMAN_HEADROOM, 72, &online, &none).is_empty());
+    assert!(yielders(60, 72, &online, &none).is_empty());
+    assert_eq!(yielders(72, 72, &online, &none), [1, 2, 3, 4]);
+    assert_eq!(yielders(70, 72, &online, &none), [1, 2]);
+    assert_eq!(
+        yielders(70, 72, &online, &BTreeSet::from([1])),
+        [2],
+        "bots already yielding count toward the deficit"
+    );
+}
+
+#[tokio::test]
+async fn yielding_bot_session_becomes_due_before_its_deadline() {
+    let (_dir, mut app) = crate::server::test_app();
+    app.max_players = HUMAN_HEADROOM;
+    let _claim = app.try_claim(5).unwrap().unwrap();
+    let later = Some(app.world.clock.now() + Duration::from_secs(3600));
+    assert!(!session_due(&app, later, 5));
+    yield_capacity(&app, &BTreeMap::from([("a", 5)]));
+    assert!(session_due(&app, later, 5));
+    assert!(
+        !session_due(&app, None, 5),
+        "human sessions have no deadline"
+    );
+    app.shutdown.send_replace(true);
+}

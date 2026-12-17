@@ -1078,7 +1078,7 @@ pub(super) async fn launch(
                         brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?;
                         lifecycle::finalize(&app, id, CloseReason::Controller)?.wait().await?;
                         if selected.is_some() { return Ok(()); }
-                        if until.is_some_and(|deadline| app.world.clock.now() >= deadline) {
+                        if director::session_due(&app, until, account) {
                             retired = true;
                             return Ok(());
                         }
@@ -1195,7 +1195,7 @@ pub(super) async fn launch(
                     }
                     brain.proposing=pending.as_ref().is_some_and(|p|matches!(p.request.plan,Some(adventures::Plan::Invite{..})))
                         || ready_reply.as_ref().is_some_and(|(r,_,_)|matches!(r.plan,Some(adventures::Plan::Invite{..})));
-                    let ending = until.is_some_and(|deadline| app.world.clock.now() >= deadline)
+                    let ending = director::session_due(&app, until, account)
                         && pending.is_none() && ready_reply.is_none() && brain.draft.is_none() && director::may_finish(&app, &mut brain, &view);
                     if ending && view.map.template.as_deref() == Some("nexus") {
                         retired = true;
