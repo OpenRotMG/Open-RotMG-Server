@@ -1226,7 +1226,7 @@ impl Brain {
             return Ok((Activity::Survive, decision));
         }
         self.tactics(v, content, &s, &mut decision)?;
-        if decision.item.is_none() && !reserved {
+        if decision.item.is_none() && decision.journey.is_none() && !reserved {
             decision.item = self.holiday.celebrate(v, content);
         }
         // In a dungeon the reflex drinks only while retreating, so a hunt can sit at half health with potions unused.
