@@ -1169,7 +1169,7 @@ impl Brain {
                 "autonomous event safety observation"
             );
         }
-        let s = Scene {
+        let mut s = Scene {
             nearest: nearest.copied(),
             quarry: quarry.copied(),
             enemies,
@@ -1187,6 +1187,13 @@ impl Brain {
         };
         if self.reflex(v, content, &s, &mut decision)? {
             return Ok((Activity::Survive, decision));
+        }
+        if self.farms_godlands(v)
+            && let Some(target) = combat::construct_focus(&s.enemies)
+            && bands::in_godlands(v, v.position)
+            && self.crowd.near(v, v.position) >= 2
+        {
+            s.perception.construct = Some(target.id);
         }
         let (activity, mut decision) =
             self.choose(v, content, &s, decision, now, reserved, equipping)?;
@@ -2446,6 +2453,13 @@ impl Brain {
                         || matches!(g, Goal::Fight(id) if greaters.contains(id))
                 });
             }
+        }
+        // A melee farmer must close on the same construct even when another is already in reach.
+        if let Some(id) = perception.construct
+            && let Some(target) = enemies.iter().find(|e| e.id == id)
+            && progression::can_fight(v, content, target)
+        {
+            choices.push((170., Goal::Fight(id), target.position));
         }
         self.unreachable.retain(|_, until| v.time_ms < *until);
         choices.retain(|(_, g, p)| match g {

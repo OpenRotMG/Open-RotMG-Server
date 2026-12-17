@@ -388,6 +388,55 @@ fn travelling_realm_hunter_shoots_passing_enemy_without_changing_course() {
 }
 
 #[test]
+fn train_mystic_waits_for_a_cursor_that_only_freezes_the_healer() {
+    let (c, mut v) = fixture();
+    v.quest = None;
+    v.character.level = 20;
+    v.character.class = 0x323;
+    v.character.items[1] = 0xa43;
+    let steel = Pos { x: 15.5, y: 10.5 };
+    let wood = Pos { x: 12.5, y: 12.5 };
+    v.objects = [(2, 0x906, wood), (3, 0x907, steel)]
+        .into_iter()
+        .map(|(id, kind, position)| VisibleObject {
+            id,
+            kind,
+            position,
+            name: c.objects[&kind].name.clone(),
+            hp: 2000,
+            max_hp: 2000,
+            equipped: vec![],
+            contents: vec![],
+            ..v.objects[0]
+        })
+        .collect();
+    v.player_markers = [4, 5]
+        .map(|id| PlayerMarker {
+            id,
+            account: id,
+            name: id.to_string(),
+            position: v.position,
+        })
+        .into();
+    let mut brain = Brain::new(selected_profile("BoxxyBB").unwrap(), &v);
+    brain.crowd.bands.limit = 4;
+    v.inputs = Some(Default::default());
+    v.inputs.as_mut().unwrap().cursor = Some(steel);
+    let first = brain.decide(&v, &c).unwrap();
+    assert_eq!(first.goal, Goal::Fight(3));
+    assert!(first.item.is_none());
+    let aim = first.aim.unwrap();
+    assert!(aim.distance(wood) < 3. && aim.distance(steel) > 3.);
+    v.inputs.as_mut().unwrap().cursor = Some(aim);
+    v.tick += 6;
+    v.time_ms += 300;
+    assert!(matches!(
+        brain.decide(&v, &c).unwrap().item,
+        Some(Action::Use { slot: 1, .. })
+    ));
+}
+
+#[test]
 fn realm_god_hunt_keeps_its_approach_when_a_construct_crosses_range() {
     let (c, mut v) = fixture();
     v.quest = None;
