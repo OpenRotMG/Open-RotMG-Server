@@ -127,6 +127,19 @@ fn huntress_outer_ring_does_not_trigger_but_ten_second_expiry_explodes() {
 }
 
 #[test]
+fn huntress_trap_lands_on_trees_and_walls() {
+    let (mut w, owner, pos) = fixture(0xab1);
+    let target = enemy(&mut w, pos, 3.9);
+    w.spawn_entity(0x120, pos, vec![]).unwrap();
+    cast(&mut w, owner, pos).unwrap();
+    for now in [1500, 11500] {
+        w.now = now;
+        w.ability_step().unwrap();
+    }
+    assert_eq!(w.entities[&target].hp, 7469);
+}
+
+#[test]
 fn huntress_rejections_and_owner_departure_leave_no_delayed_damage() {
     for state in [
         "mana",
@@ -137,7 +150,6 @@ fn huntress_rejections_and_owner_departure_leave_no_delayed_damage() {
         "quarantined",
         "wrong class",
         "range",
-        "blocked",
     ] {
         let (mut w, owner, mut pos) = fixture(0xab1);
         let p = w.players.get_mut(&owner).unwrap();
@@ -152,7 +164,6 @@ fn huntress_rejections_and_owner_departure_leave_no_delayed_damage() {
             "quarantined" => p.persistence_failure = Some("injected failure".into()),
             "wrong class" => p.character.class = 0x30e,
             "range" => pos.x = 31.,
-            "blocked" => Arc::make_mut(&mut w.map).cells[10 * 32 + 10].ground = 255,
             _ => unreachable!(),
         }
         let mana = w.players[&owner].character.mp;
