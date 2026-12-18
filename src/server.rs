@@ -609,6 +609,22 @@ async fn discord_realm_liches(
     )
 }
 
+async fn discord_realm_events(
+    State(a): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(response) = hiscores::private_denial(&a, peer, &headers) {
+        return response;
+    }
+    hiscores::json_result(
+        a.world
+            .directory(|d| d.realm_events())
+            .await
+            .map(|events| serde_json::json!({"epoch": crate::audit::run_id(), "events": events})),
+    )
+}
+
 async fn discord_deaths(
     State(a): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -3835,6 +3851,7 @@ fn routes(a: &App, client: PathBuf) -> Router {
         )
         .route("/internal/discord/close-realm", post(discord_close_realm))
         .route("/internal/discord/realm-liches", post(discord_realm_liches))
+        .route("/internal/discord/realm-events", post(discord_realm_events))
         .route("/internal/discord/deaths", post(discord_deaths))
         .route("/internal/discord/kick", post(discord_kick))
         .route(

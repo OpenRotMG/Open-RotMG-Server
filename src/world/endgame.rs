@@ -182,6 +182,28 @@ impl Directory {
             })
             .collect()
     }
+    /// Unspawned event roots wait outside `entities` in `event_reserves`, so live roots are exactly the spawned events.
+    pub(crate) fn realm_events(&self) -> Result<Vec<serde_json::Value>> {
+        let mut events = Vec::new();
+        for (origin, record) in &self.endgame.realms {
+            let world = self
+                .worlds
+                .get(origin)
+                .context("Realm record without world")?;
+            events.extend(
+                (world.actors())
+                    .filter(|e| {
+                        e.quest == Some(e.id)
+                            && world.xml_game().site_role(e.kind) == Some(SiteRole::Event)
+                    })
+                    .map(|e| {
+                        serde_json::json!({"id": e.id, "world": origin, "realm": realm_portal::NAMES[record.name],
+                            "event": world.content.objects[&e.kind].name})
+                    }),
+            );
+        }
+        Ok(events)
+    }
     /// Starts the ordinary closure countdown for the Realm a player is standing in.
     pub(crate) fn force_realm_closure(&mut self, player: i32) -> Result<String> {
         let origin = self.location(player)?;
@@ -1874,6 +1896,23 @@ fn realm_liches_follow_endgame_roster_until_closure() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn realm_events_report_spawned_event_roots_until_removed() -> Result<()> {
+    let content = Arc::new(crate::world::test_content());
+    let mut d = Directory::fixture(content, 16, 12351, Some(12351), 1)?;
+    assert_eq!(d.realm_events()?, Vec::<serde_json::Value>::new());
+    let world = d.worlds.get_mut(&-3).unwrap();
+    let shrine = world.spawn_site_actor(0xd56, Pos { x: 50.5, y: 50.5 }, SiteRole::Event, false)?;
+    assert_eq!(
+        d.realm_events()?,
+        [serde_json::json!({"id": shrine, "world": -3, "realm": "Djinn", "event": "Skull Shrine"})]
+    );
+    d.worlds.get_mut(&-3).unwrap().remove_entity(shrine);
+    assert_eq!(d.realm_events()?, Vec::<serde_json::Value>::new());
     Ok(())
 }
 
