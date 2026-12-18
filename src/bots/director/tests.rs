@@ -17,7 +17,7 @@ fn blue_heavy_targets_keep_all_slots_and_class_relative_boundaries() {
 async fn population_uses_persisted_ranks_and_never_fills_missing_bands_with_veterans() {
     for exhausted in [false, true] {
         let (_dir, mut app) = crate::server::test_app();
-        app.bot_population = 10;
+        (app.bot_population, app.max_players) = (10, 10 + HUMAN_HEADROOM);
         let classes = app.content.classes.len() as i32;
         if exhausted {
             for mut profile in persona::PERSONAS
@@ -577,10 +577,11 @@ fn bots_yield_exactly_the_human_headroom_deficit() {
     let none = BTreeSet::new();
     assert!(yielders(72 - HUMAN_HEADROOM, 72, &online, &none).is_empty());
     assert!(yielders(60, 72, &online, &none).is_empty());
-    assert_eq!(yielders(72, 72, &online, &none), [1, 2, 3, 4]);
-    assert_eq!(yielders(70, 72, &online, &none), [1, 2]);
+    let full = 72 - HUMAN_HEADROOM;
+    assert_eq!(yielders(full + 4, 72, &online, &none), [1, 2, 3, 4]);
+    assert_eq!(yielders(full + 2, 72, &online, &none), [1, 2]);
     assert_eq!(
-        yielders(70, 72, &online, &BTreeSet::from([1])),
+        yielders(full + 2, 72, &online, &BTreeSet::from([1])),
         [2],
         "bots already yielding count toward the deficit"
     );

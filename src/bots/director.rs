@@ -8,7 +8,8 @@ use tokio::sync::mpsc;
 mod tests;
 
 // Dec 7 2026: 22 humans + 50 bots filled max_players=72 and humans were refused "development world full".
-const HUMAN_HEADROOM: usize = 4;
+// Dec 18 2026: yielding bots took 4.5 min median (9.5 min p90) to leave via Nexus; 4 slots let 32 logins in 4 h hit "world full".
+const HUMAN_HEADROOM: usize = 8;
 
 pub(super) struct Departure {
     pub profile: Profile,
