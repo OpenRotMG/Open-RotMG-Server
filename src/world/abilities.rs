@@ -300,8 +300,10 @@ impl World {
                     origin
                 };
                 self.xml_preflight_position(target, destination)?;
+                // Thrown traps land anywhere on the map, trees and walls included: https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/realm/entities/player/Player.UseItem.cs#L463-L483
                 ensure!(
-                    self.xml_placeable(target, destination, &[], None)?,
+                    kind == DeploymentKind::Trap
+                        || self.xml_placeable(target, destination, &[], None)?,
                     controller("deployment placement blocked")
                 );
                 deployments.insert(activation, (kind, target, expires));
@@ -332,10 +334,6 @@ impl World {
                         controller("teleport target is out of sight")
                     );
                 }
-                Ability::Trap { .. } => {
-                    ensure!(self.walkable(pos), controller("trap target is blocked"));
-                }
-
                 _ => {}
             }
         }
@@ -954,13 +952,6 @@ impl World {
                 continue;
             }
             if self.now < thrown.at {
-                self.ability_state.thrown.push(thrown);
-                continue;
-            }
-            if let Some(reservation) = &thrown.deployment
-                && (!self.walkable(thrown.position)
-                    || !self.xml_placeable(reservation.target, thrown.position, &[], None)?)
-            {
                 self.ability_state.thrown.push(thrown);
                 continue;
             }
