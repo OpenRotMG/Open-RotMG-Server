@@ -128,9 +128,15 @@ async fn assert_discord_feed_denied(client: &reqwest::Client, url: &str, token: 
 }
 
 #[tokio::test]
-async fn discord_realm_liches_route_requires_private_link_auth() {
+async fn discord_realm_feed_routes_require_private_link_auth() {
+    for (feed, key) in [("realm-liches", "realms"), ("realm-events", "events")] {
+        discord_realm_feed_requires_private_link_auth(feed, key).await;
+    }
+}
+
+async fn discord_realm_feed_requires_private_link_auth(feed: &str, key: &str) {
     let (dir, app) = fixture();
-    let (client, url, server) = discord_feed_client(&app, &dir, "realm-liches").await;
+    let (client, url, server) = discord_feed_client(&app, &dir, feed).await;
     let token = app.discord_link_token.as_ref().unwrap();
     assert_discord_feed_denied(&client, &url, token).await;
     let response = client.post(&url).bearer_auth(token).send().await.unwrap();
@@ -138,7 +144,7 @@ async fn discord_realm_liches_route_requires_private_link_auth() {
     assert_eq!(response.headers()["cache-control"], "no-store");
     assert_eq!(
         response.json::<serde_json::Value>().await.unwrap(),
-        serde_json::json!({"epoch": crate::audit::run_id(), "realms": []})
+        serde_json::json!({"epoch": crate::audit::run_id(), key: []})
     );
     server.abort();
     drop(app);

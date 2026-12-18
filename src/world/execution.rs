@@ -40,6 +40,7 @@ pub(super) struct Snapshot {
     pub bags_empty: bool,
     pub critical: bool,
     pub portal_ids: std::collections::BTreeSet<i32>,
+    pub events: Vec<(i32, u16)>,
     pub portal_displays: BTreeMap<i32, PortalDisplay>,
     pub published: Instant,
 }
@@ -79,6 +80,15 @@ impl Snapshot {
             bags_empty: world.bag_expiry.is_empty(),
             critical: !world.critical_deaths.is_empty() || world.event_waiting.is_some(),
             portal_ids: world.portal_ids.clone(),
+            // Unspawned event roots wait outside `entities`, so live roots are exactly the spawned events.
+            events: (world.quest_ids.iter().map(|id| &world.entities[id]))
+                .filter(|e| {
+                    e.quest == Some(e.id)
+                        && world.xml_game().site_role(e.kind)
+                            == Some(crate::content::game::SiteRole::Event)
+                })
+                .map(|e| (e.id, e.kind))
+                .collect(),
             portal_displays: if world.template_id() == Some("nexus") {
                 world
                     .actors()
