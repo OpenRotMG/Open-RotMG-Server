@@ -565,10 +565,10 @@ fn generations(a: &App, accounts: &[i32]) -> Result<Vec<(i32, Arc<()>)>> {
 }
 
 #[derive(Debug)]
-pub(crate) struct AccountBusy;
+pub(crate) struct AccountBusy(i32);
 impl std::fmt::Display for AccountBusy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("account already has an active session")
+        write!(f, "account {} already has an active session", self.0)
     }
 }
 impl std::error::Error for AccountBusy {}
@@ -581,7 +581,7 @@ impl App {
         let _admission = drain::admission(self)?;
         let mut owners = self.owners.lock().expect("ownership registry poisoned");
         self.world.supervisor.ensure_running()?;
-        ensure!(!owners.contains_key(&id), AccountBusy);
+        ensure!(!owners.contains_key(&id), AccountBusy(id));
         if owners.len() >= self.max_players {
             return Ok(None);
         }

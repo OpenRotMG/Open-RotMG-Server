@@ -551,7 +551,11 @@ async fn account_export_http_snapshot_holds_authentication_and_claim_against_res
     let (snapshot_entered, snapshot_release) = a.store.lifecycle_test_pause_reply();
     auth_release.send(()).unwrap();
     snapshot_entered.await.unwrap();
-    assert!(matches!(a.claim_session(account), Err(error) if error.is::<lifecycle::AccountBusy>()));
+    // Hello rejections are logged before a session has an account, so the error names it.
+    assert!(
+        matches!(a.claim_session(account), Err(error) if error.is::<lifecycle::AccountBusy>()
+        && error.to_string() == format!("account {account} already has an active session"))
+    );
     let target = url.clone();
     let origin = a.origin.clone();
     let recovery_canary = token.clone();
