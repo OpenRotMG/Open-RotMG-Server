@@ -182,25 +182,18 @@ impl Directory {
             })
             .collect()
     }
-    /// Unspawned event roots wait outside `entities` in `event_reserves`, so live roots are exactly the spawned events.
+    /// Reads published snapshots so the Discord poll never borrows a ticking Realm.
     pub(crate) fn realm_events(&self) -> Result<Vec<serde_json::Value>> {
         let mut events = Vec::new();
         for (origin, record) in &self.endgame.realms {
-            let world = self
+            let snapshot = self
                 .worlds
-                .get(origin)
+                .summary(origin)
                 .context("Realm record without world")?;
-            events.extend(
-                (world.actors())
-                    .filter(|e| {
-                        e.quest == Some(e.id)
-                            && world.xml_game().site_role(e.kind) == Some(SiteRole::Event)
-                    })
-                    .map(|e| {
-                        serde_json::json!({"id": e.id, "world": origin, "realm": realm_portal::NAMES[record.name],
-                            "event": world.content.objects[&e.kind].name})
-                    }),
-            );
+            events.extend(snapshot.events.iter().map(|(id, kind)| {
+                serde_json::json!({"id": id, "world": origin, "realm": realm_portal::NAMES[record.name],
+                    "event": self.content.objects[kind].name})
+            }));
         }
         Ok(events)
     }
