@@ -77,6 +77,38 @@ class RestartTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "No safe restart window; no cutover performed: Oryx's Castle"):
                 update.wait_for_safe_restart({}, 'a' * 40, update.time.monotonic())
 
+    def test_live_restart_goes_through_the_gate_countdown_drain_and_readiness(self):
+        for decision, error in [('consumed', None), ('cancelled', (update.RestartCancelled, ACTOR)), (None, (RuntimeError, 'Main differs'))]:
+            with self.subTest(decision=decision), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'backup.lock').touch()
+                live = root / 'live'
+                live.mkdir()
+                (live / 'REVISION').write_text('a' * 40 + '\n')
+                calls = []
+                with patch.object(update, 'LAST_BACKUP', root / 'backup.json'), patch.object(update, 'LIVE', live), \
+                        patch.object(update, 'ROOT', root), \
+                        patch.object(update, 'main_revision', return_value='a' * 40 if decision else 'b' * 40), \
+                        patch.object(update, 'current_hazards', side_effect=[['Realm 1 has 4 heroes left'], [], []]), \
+                        patch.object(update.time, 'sleep'), \
+                        patch.object(update, 'warn_restart', return_value={'process': {}, 'receipt': RECEIPT}), \
+                        patch.object(update, 'restart_request', return_value={'state': decision, 'actor_id': ACTOR}), \
+                        patch.object(update, 'announce', return_value={'players': 2}) as announce, \
+                        patch.object(update, 'stop_prepared', side_effect=lambda *a: calls.append('stop')), \
+                        patch.object(update, 'run', side_effect=lambda *a: calls.append(a)), \
+                        patch.object(update, 'ready', side_effect=lambda *a: calls.append('ready')), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    if error is None:
+                        update.restart_live({'bind': '127.0.0.1:18923'})
+                        self.assertEqual(calls, ['stop', ('systemctl', 'start', 'openrotmg.service'), 'ready'])
+                        lines = [json.loads(line) for line in output.getvalue().splitlines()]
+                        self.assertEqual(lines, [{'restart_deferred': ['Realm 1 has 4 heroes left']}, {'restarted': 'a' * 40}])
+                    else:
+                        with self.assertRaisesRegex(*error):
+                            update.restart_live({'bind': '127.0.0.1:18923'})
+                        self.assertEqual(calls, [])
+                        self.assertEqual(announce.call_count, decision == 'cancelled')
+
     def test_cancel_during_countdown_or_final_consume_never_stops_or_exchanges(self):
         for warning in [update.RestartCancelled(ACTOR), {'process': {}, 'receipt': RECEIPT}]:
             with self.subTest(warning=warning), tempfile.TemporaryDirectory() as directory:

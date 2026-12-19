@@ -550,6 +550,43 @@ class Output(io.TextIOBase):
         return len(text)
 
 
+def safe_restart_lock(config, revision):
+    deadline = time.monotonic() + SAFE_RESTART_WAIT
+    while True:
+        wait_for_safe_restart(config, revision, deadline)
+        lock = LAST_BACKUP.with_name('backup.lock').open('rb')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # A scheduled backup can hold this lock for 25 minutes, long enough for a Realm to near its close.
+        if not current_hazards(config):
+            return lock
+        lock.close()
+
+
+def restart_live(config):
+    """Dated content such as the snowy Nexus is chosen at process start, so the live release restarts through the deploy gate."""
+    revision = (LIVE / 'REVISION').read_text().strip()
+    require(main_revision() == revision, 'Main differs from the live release; its deploy will restart the server')
+    work = ROOT / 'restarts' / str(time.time_ns())
+    work.mkdir(mode=0o700, parents=True)
+    with safe_restart_lock(config, revision):
+        warned = warn_restart(config)
+        require(warned, 'Server is not running; nothing to restart')
+        decision = restart_request(config, warned['process'], 'consume', receipt=warned['receipt'])
+        if decision['state'] == 'cancelled':
+            require(announce(config, 'Server restart cancelled. This countdown will not restart the server.') is not None,
+                    'Restart cancelled but announcement was not acknowledged')
+            raise RestartCancelled(decision['actor_id'])
+        require(decision['state'] == 'consumed', 'Restart cutover was not acknowledged')
+        try:
+            stop_prepared(config, work, warned['process'])
+        except DrainRefused as refused:
+            run('systemctl', 'stop', 'openrotmg.service')
+            print(json.dumps({'stopping_undrained_server': str(refused)}), flush=True)
+        run('systemctl', 'start', 'openrotmg.service')
+        ready(int(config['bind'].rsplit(':', 1)[1]))
+    print(json.dumps({'restarted': revision}), flush=True)
+
+
 class RestartCancelled(RuntimeError):
     pass
 
@@ -733,16 +770,7 @@ def deploy(stage, work, metadata, config):
     install_backups(stage)
     require(files(stage) == metadata['manifest'], 'Rehearsal changed release files')
     require(main_revision() == metadata['revision'], 'Main advanced during rehearsal; no cutover performed')
-    deadline = time.monotonic() + SAFE_RESTART_WAIT
-    while True:
-        wait_for_safe_restart(config, metadata['revision'], deadline)
-        lock = LAST_BACKUP.with_name('backup.lock').open('rb')
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        # A scheduled backup can hold this lock for 25 minutes, long enough for a Realm to near its close.
-        if not current_hazards(config):
-            break
-        lock.close()
-    with lock:
+    with safe_restart_lock(config, metadata['revision']):
         try:
             warned = warn_restart(config)
             current = main_revision() == metadata['revision']
@@ -926,13 +954,14 @@ def main(desired, raw):
 
 if __name__ == '__main__':
     os.umask(0o077)
-    require(len(sys.argv) == 2, 'Expected the server commit SHA')
-    raw = sys.stdin.buffer.read(LIMIT + 1)
+    require(len(sys.argv) == 2, 'Expected the server commit SHA or --restart')
+    restart = sys.argv[1] == '--restart'
+    raw = b'' if restart else sys.stdin.buffer.read(LIMIT + 1)
     with LOCK.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         sys.stdout = Output(sys.stdout, (ROOT / 'deploy.log').open('a'))
         print(json.dumps({'deploy': sys.argv[1], 'started_at': time.time()}), flush=True)
         try:
-            main(sys.argv[1], raw)
+            restart_live(json.loads(CONFIG.read_text())) if restart else main(sys.argv[1], raw)
         except RestartCancelled:
             sys.exit('Update cancelled by Discord; running server unchanged')
