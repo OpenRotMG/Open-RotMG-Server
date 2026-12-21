@@ -928,6 +928,9 @@ pub struct World {
     pub(crate) godland_tiles: Arc<BTreeSet<(i16, i16)>>,
     performance: std::cell::RefCell<crate::performance::Window>,
     realm_tick_mean: Option<(Instant, u64)>,
+    /// Per-kind actor tick (wall, count) for a tick armed by a slow `npc` phase (#1791).
+    npc_profile: Option<BTreeMap<u16, (Duration, u32)>>,
+    slow_npc_logged: Option<Instant>,
     pub entities: entity_store::Entities,
     actor_ids: BTreeSet<i32>,
     // Pool effects and Beach announcements must not scan every actor each tick.
@@ -3411,6 +3414,8 @@ impl World {
             last_npc_step: 0,
             performance: std::cell::RefCell::default(),
             realm_tick_mean: None,
+            npc_profile: None,
+            slow_npc_logged: None,
             attack_epoch: Instant::now(),
             clock: crate::clock::Clock::default(),
             new_tick_at: Instant::now(),
@@ -7089,6 +7094,36 @@ impl World {
         }
         enemy_shots::packets(id, &notices)
     }
+    /// Timing every actor would tax every tick, so a slow phase arms per-actor timing for the next
+    /// tick only; observed episodes last minutes (#1791). At most one report per world per 10 s.
+    fn slow_npc_kinds(
+        &mut self,
+        npc: crate::performance::Measurement,
+    ) -> Option<serde_json::Value> {
+        let slow = npc.wall > Duration::from_millis(50);
+        let Some(profile) = self.npc_profile.take() else {
+            if slow
+                && self
+                    .slow_npc_logged
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+            {
+                self.npc_profile = Some(BTreeMap::new());
+            }
+            return None;
+        };
+        if !slow {
+            return None;
+        }
+        self.slow_npc_logged = Some(Instant::now());
+        let attributed: Duration = profile.values().map(|(wall, _)| *wall).sum();
+        let mut kinds: Vec<_> = profile.into_iter().collect();
+        kinds.sort_by_key(|(_, (wall, _))| std::cmp::Reverse(*wall));
+        let top: Vec<_> = kinds.iter().take(5).map(|(kind, (wall, count))| serde_json::json!({"kind":format!("{kind:#x}"),
+            "name":self.content.objects[kind].name,"actors":count,"wall_ms":wall.as_secs_f64()*1000.})).collect();
+        Some(
+            serde_json::json!({"attributed_ms":attributed.as_secs_f64()*1000.,"kinds":kinds.len(),"top":top}),
+        )
+    }
     pub fn step(&mut self) {
         let started = crate::performance::Measure::start();
         let players_started = crate::performance::Measure::start();
@@ -7306,7 +7341,12 @@ impl World {
         let npc_started = crate::performance::Measure::start();
         self.npc_step();
         self.native_expiry();
-        self.performance.borrow_mut().work("npc", npc_started);
+        let npc = npc_started.finish();
+        self.performance.borrow_mut().completed("npc", npc);
+        if let Some(kinds) = self.slow_npc_kinds(npc) {
+            tracing::warn!(target:"lag",world_id=?crate::supervision::current_world(),world=%self.name,tick=self.tick,
+                wall_ms=npc.wall.as_secs_f64()*1000.,cpu_ms=?npc.cpu.map(|c|c.as_secs_f64()*1000.),kinds=%kinds,"slow npc phase");
+        }
         let combat_started = crate::performance::Measure::start();
         for id in &ids {
             if let Err(e) = self.updates(*id, false) {
