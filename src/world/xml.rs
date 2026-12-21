@@ -900,7 +900,8 @@ impl World {
                 continue;
             }
             let Some(e) = e else { continue };
-            let (pos, has_parent, activated) = (e.pos, e.parent.is_some(), e.activated.is_some());
+            let (kind, pos, has_parent, activated) =
+                (e.kind, e.pos, e.parent.is_some(), e.activated.is_some());
             let flags = e.conditions(self.now);
             let mut actor = self.xml_actor(id)?;
             let dormant = !roaming_gods.contains(&id)
@@ -913,6 +914,7 @@ impl World {
                 // Population reinforcement clocks, Oryx family counts and diagnostics read first non-dormant tick as activation.
                 self.entities.get_mut(&id).unwrap().activated = Some(self.now);
             }
+            let profiled = self.npc_profile.is_some().then(std::time::Instant::now);
             let result = actor.tick(
                 Frame {
                     delta_ms: delta,
@@ -922,6 +924,11 @@ impl World {
                 },
                 self,
             );
+            if let (Some(started), Some(profile)) = (profiled, &mut self.npc_profile) {
+                let (wall, count) = profile.entry(kind).or_default();
+                *wall += started.elapsed();
+                *count += 1;
+            }
             if dormant && actor.idle_when_dormant() {
                 self.xml.awake.remove(&id);
             } else {

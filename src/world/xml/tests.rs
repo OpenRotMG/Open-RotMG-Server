@@ -1376,3 +1376,31 @@ fn batched_xml_forget_withdraws_nested_orders_and_keeps_surviving_effects() -> R
     assert_eq!(w.players[&player].xml_conditions, bit(SLOWED));
     Ok(())
 }
+
+#[test]
+fn slow_npc_phase_reports_the_next_tick_by_actor_kind() {
+    let (mut world, _) = crate::world::movement_tests::fixture(0x18, false);
+    spawn(&mut world, 0x20e, 19.5, 8.5);
+    let slow = crate::performance::Measurement {
+        wall: std::time::Duration::from_millis(51),
+        cpu: None,
+    };
+    assert!(world.slow_npc_kinds(slow).is_none());
+    // Stands in for an expensive kind's actors already timed this tick.
+    let expensive = (std::time::Duration::from_secs(1), 3);
+    world.npc_profile.as_mut().unwrap().insert(0x91b, expensive);
+    world.npc_step();
+    let report = world.slow_npc_kinds(slow).unwrap();
+    assert_eq!(report["kinds"], 2);
+    assert_eq!(report["top"][0]["kind"], "0x91b");
+    assert_eq!(report["top"][0]["actors"], 3);
+    assert_eq!(report["top"][1]["kind"], "0x20e");
+    assert_eq!(report["top"][1]["actors"], 1);
+    let name = &world.content.objects[&0x91b].name;
+    assert_eq!(report["top"][0]["name"], name.as_str());
+    assert!(world.slow_npc_kinds(slow).is_none());
+    assert!(
+        world.npc_profile.is_none(),
+        "rate limit must not re-arm timing"
+    );
+}
