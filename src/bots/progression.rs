@@ -388,6 +388,17 @@ pub(super) fn priority(
     if item.unsupported_equipment || (!held && v.character.items.contains(&kind)) {
         return Ok(0);
     }
+    // Just under the Vault-withdrawal threshold (100), so a stored keepsake stays stored.
+    if holiday::prize(content, kind) {
+        // One effusion or firecracker in reserve; four would crowd out the potions a bot lives on.
+        let stocked = !held
+            && item.consumable
+            && v.character
+                .items
+                .iter()
+                .any(|k| holiday::prize(content, *k) && content.objects[&(*k as u16)].consumable);
+        return Ok(if stocked { 0 } else { 99 });
+    }
     if let Some(slot) = content
         .get(v.character.class)?
         .slots

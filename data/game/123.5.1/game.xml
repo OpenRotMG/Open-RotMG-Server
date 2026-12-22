@@ -1144,25 +1144,50 @@
   <PortalRoute object="Guild Hall Portal" destination="guild-hall" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050" reason="Admit only to the requesting character's guild hall." />
   <PortalRoute object="Tomb Portal of Cowardice" destination="origin-realm" earnedExit="false" provenance="authored" origin="2edfa131:src/world.rs:1841-1896,2020-2050; https://github.com/Zolmex/kithio-as3-source/blob/d15f321edcce0ef890001890c6991c25a1b0f718/Server%20Source/wServer/networking/handlers/UsePortalPacketHandler.cs#L32-L38" reason="Tomb retreat returns to the originating Realm, like every Portal of Cowardice." />
   <Holiday id="winter-in-the-realm" provenance="authored" origin="Owner-approved Winter in the Realm event, December 2026" reason="Dated seasonal additions on the server's UTC date: start inclusive, end exclusive. Next year's event is a date edit here.">
+    <Sources id="events">Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine</Sources>
+    <Sources id="dungeons">Bonegrind the Butcher,Dreadstump the Pirate King,Arachna the Spider Queen,Stheno the Snake Queen,Limon the Sprite God,Mixcoatl the Masked God,Archdemon Malphas,Septavius the Ghost God,Lord Ruthven,Davy Jones,Thessal the Mermaid Goddess</Sources>
+    <Sources id="heroes">Scorpion Queen,Bandit Leader,Giant Crab,Sandsman King,Hobbit Mage,Undead Hobbit Mage,Elf Wizard,Goblin Mage,Desert Werewolf,Great Lizard,Wasp Queen,Shambling Sludge,Swarm,Dwarf King,Horned Drake,Deathmage,Great Coil Snake,Actual Lich,Actual Ent Ancient,Actual Ghost King,Oasis Giant,Cyclops God,Phoenix Reborn,Red Demon</Sources>
+    <Sources id="gods">White Demon,Sprite God,Medusa,Ent God,Beholder,Flying Brain,Slime God,Ghost God,Djinn,Leviathan</Sources>
     <Window id="effusions" start="2026-12-21" end="2027-01-06">
-      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.1">Effusion of Mana,Effusion of Life,Effusion of Defense,Effusion of Dexterity</SoulboundLoot>
+      <SoulboundLoot sources="events" prob="0.25">Effusion of Mana,Effusion of Life,Effusion of Defense,Effusion of Dexterity</SoulboundLoot>
+      <SoulboundLoot sources="dungeons" prob="0.1">Effusion of Mana,Effusion of Life,Effusion of Defense,Effusion of Dexterity</SoulboundLoot>
+      <SoulboundLoot sources="gods" prob="0.01">Effusion of Mana,Effusion of Life,Effusion of Defense,Effusion of Dexterity</SoulboundLoot>
     </Window>
     <Window id="elves" start="2026-12-21" end="2026-12-26">
-      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.05">Elf Generator</SoulboundLoot>
+      <SoulboundLoot sources="events" prob="0.25">Elf Generator</SoulboundLoot>
+      <SoulboundLoot sources="dungeons" prob="0.15">Elf Generator</SoulboundLoot>
+      <SoulboundLoot sources="heroes" prob="0.05">Elf Generator</SoulboundLoot>
+      <SoulboundLoot sources="gods" prob="0.015">Elf Generator</SoulboundLoot>
     </Window>
     <Window id="snowmen" start="2026-12-25" end="2026-12-31">
-      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.05">Snowman Generator</SoulboundLoot>
+      <SoulboundLoot sources="events" prob="0.25">Snowman Generator</SoulboundLoot>
+      <SoulboundLoot sources="dungeons" prob="0.15">Snowman Generator</SoulboundLoot>
+      <SoulboundLoot sources="heroes" prob="0.05">Snowman Generator</SoulboundLoot>
+      <SoulboundLoot sources="gods" prob="0.015">Snowman Generator</SoulboundLoot>
     </Window>
     <Window id="new-year" start="2026-12-31" end="2027-01-06">
-      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.05">Baby Generator</SoulboundLoot>
-      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.15">Small Firecracker</SoulboundLoot>
-      <SoulboundLoot sources="Cube God,Ghost Ship,Grand Sphinx,Hermit God,Lord of the Lost Lands,Pentaract,Skull Shrine" prob="0.05">Large Firecracker</SoulboundLoot>
+      <SoulboundLoot sources="events" prob="0.25">Baby Generator</SoulboundLoot>
+      <SoulboundLoot sources="dungeons" prob="0.15">Baby Generator</SoulboundLoot>
+      <SoulboundLoot sources="heroes" prob="0.05">Baby Generator</SoulboundLoot>
+      <SoulboundLoot sources="gods" prob="0.015">Baby Generator</SoulboundLoot>
+      <SoulboundLoot sources="events" prob="0.15">Large Firecracker</SoulboundLoot>
+      <SoulboundLoot sources="events" prob="0.3">Small Firecracker</SoulboundLoot>
+      <SoulboundLoot sources="dungeons" prob="0.2">Small Firecracker</SoulboundLoot>
+      <SoulboundLoot sources="heroes" prob="0.1">Small Firecracker</SoulboundLoot>
+      <SoulboundLoot sources="gods" prob="0.02">Small Firecracker</SoulboundLoot>
     </Window>
     <Window id="oryx-collectibles" start="2026-12-24" end="2026-12-27">
-      <SoulboundLoot sources="Oryx the Mad God 1" prob="0.2">Chicken Leg of Doom,Anatis Staff,Gold Medal,Silver Medal,Bronze Medal,America Ring</SoulboundLoot>
+      <SoulboundLoot sources="Oryx the Mad God 1" prob="0.5">Chicken Leg of Doom,Anatis Staff,Gold Medal,Silver Medal,Bronze Medal,America Ring</SoulboundLoot>
     </Window>
     <Window id="snowy-nexus" start="2026-12-19" end="2027-01-06">
       <Ground world="nexus" from="Grass" to="Snow" />
+      <Ground world="nexus" from="White Floor 2" to="Snow White" />
+      <Ground world="nexus" from="White Floor 4" to="Snow White" />
+      <Swap world="nexus" from="Tree A" to="Fir Tree 2" />
+      <Swap world="nexus" from="Landscaped Tree" to="Fir Tree 2" />
+      <Place world="nexus" object="Fir Tree 2" at="73,70 82,70 75,72 80,72 75,60 80,60 72,35 83,35 69,37 86,37 69,45 86,45 72,48 83,48" />
+      <Place world="nexus" object="Snowman" at="73,72 82,72 74,70 81,70 75,61 80,61 70,38 85,38 70,46 85,46 73,49 82,49" />
+      <Place world="nexus" object="Elf" at="75,76 80,76 74,48 81,48" />
     </Window>
   </Holiday>
   <World id="tutorial" map="tutorial" />

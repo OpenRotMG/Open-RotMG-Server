@@ -351,6 +351,13 @@ pub struct HolidayWindow {
     pub loot: BTreeMap<u16, Vec<LootRow>>,
     /// World template -> (from, to) ground swaps, applied only when that world is created.
     pub grounds: BTreeMap<String, Vec<(u8, u8)>>,
+    /// World template -> map scenery changes, applied with the ground swaps.
+    pub scenery: BTreeMap<String, Vec<Scenery>>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub enum Scenery {
+    Swap { from: u16, to: u16 },
+    Place { object: u16, at: Vec<(i32, i32)> },
 }
 impl HolidayWindow {
     pub fn open(&self, utc_date: u32) -> bool {
@@ -628,6 +635,8 @@ pub struct GameData {
     pub deployment_activations: BTreeMap<u16, Vec<DeploymentActivation>>,
     pub landmark_chests: BTreeMap<u16, LandmarkChest>,
     pub holidays: Vec<HolidayWindow>,
+    /// Every item any holiday window drops, for per-tick bot checks.
+    pub holiday_prizes: BTreeSet<u16>,
     /// Exact selected-client definitions; server files have no property override syntax.
     pub properties: BTreeMap<u16, Object>,
 }
@@ -657,6 +666,13 @@ impl GameData {
                     .flatten()
                     .map(|row| (window.id.as_str(), row))
             })
+    }
+    /// A pet standing in a holiday display is scenery, not somebody's companion.
+    pub fn holiday_display(&self, kind: u16) -> bool {
+        self.holidays
+            .iter()
+            .flat_map(|window| window.scenery.values().flatten())
+            .any(|rule| matches!(rule, Scenery::Place { object, .. } if *object == kind))
     }
     pub fn world_template(&self, id: &str) -> Option<&World> {
         self.worlds.iter().find(|world| world.id == id)
