@@ -12,8 +12,18 @@ pub(super) fn compile(e: &Element, link: &Link<'_>) -> Result<Vec<HolidayWindow>
         origin: e.required("origin")?.to_owned(),
         reason: e.required("reason")?.to_owned(),
     };
+    let mut groups = BTreeMap::new();
+    for g in e.children.iter().filter(|c| c.tag == "Sources") {
+        g.attributes(&["id"])?;
+        g.leaf()?;
+        ensure!(
+            groups.insert(g.required("id")?, names(&g.text)?).is_none(),
+            "duplicate holiday source group"
+        );
+    }
     e.children
         .iter()
+        .filter(|c| c.tag != "Sources")
         .map(|w| {
             (|| {
                 ensure!(w.tag == "Window", "unknown Holiday child {}", w.tag);
@@ -24,6 +34,7 @@ pub(super) fn compile(e: &Element, link: &Link<'_>) -> Result<Vec<HolidayWindow>
                     end: date(w.required("end")?)?,
                     loot: BTreeMap::new(),
                     grounds: BTreeMap::new(),
+                    scenery: BTreeMap::new(),
                 };
                 ensure!(window.start < window.end, "window must end after it starts");
                 ensure!(!w.children.is_empty(), "empty holiday window");
@@ -41,6 +52,37 @@ pub(super) fn compile(e: &Element, link: &Link<'_>) -> Result<Vec<HolidayWindow>
                                 .push((from, to));
                             return Ok(());
                         }
+                        let scenery = match c.tag.as_str() {
+                            "Swap" => {
+                                c.attributes(&["world", "from", "to"])?;
+                                let (from, to) = (
+                                    link.object(c.required("from")?)?,
+                                    link.object(c.required("to")?)?,
+                                );
+                                ensure!(from != to, "scenery swap must change the object");
+                                Some(Scenery::Swap { from, to })
+                            }
+                            "Place" => {
+                                c.attributes(&["world", "object", "at"])?;
+                                Some(Scenery::Place {
+                                    object: link.object(c.required("object")?)?,
+                                    at: c
+                                        .required("at")?
+                                        .split_whitespace()
+                                        .map(cell)
+                                        .collect::<Result<_>>()?,
+                                })
+                            }
+                            _ => None,
+                        };
+                        if let Some(rule) = scenery {
+                            window
+                                .scenery
+                                .entry(c.required("world")?.to_owned())
+                                .or_default()
+                                .push(rule);
+                            return Ok(());
+                        }
                         ensure!(
                             c.tag == "SoulboundLoot" || c.tag == "Loot",
                             "unknown holiday rule {}",
@@ -56,7 +98,12 @@ pub(super) fn compile(e: &Element, link: &Link<'_>) -> Result<Vec<HolidayWindow>
                             pool.windows(2).all(|pair| pair[0] < pair[1]),
                             "duplicate holiday item"
                         );
-                        for name in names(c.required("sources")?)? {
+                        let sources = c.required("sources")?;
+                        let sources = match groups.get(sources) {
+                            Some(group) => group.clone(),
+                            None => names(sources)?,
+                        };
+                        for name in sources {
                             let row = LootRow {
                                 row_origin: Some(origin.clone()),
                                 ownership: if c.tag == "Loot" {
@@ -95,6 +142,13 @@ fn ground(e: &Element, key: &str, link: &Link<'_>) -> Result<u8> {
         bail!("{key} requires one ground");
     };
     Ok(id)
+}
+
+fn cell(s: &str) -> Result<(i32, i32)> {
+    let (x, y) = s
+        .split_once(',')
+        .with_context(|| format!("invalid map cell {s:?}; expected x,y"))?;
+    Ok((x.parse()?, y.parse()?))
 }
 
 /// Strict `YYYY-MM-DD` to YYYYMMDD, so a typo fails content load instead of silently never opening.

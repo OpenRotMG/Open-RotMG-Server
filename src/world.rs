@@ -1171,40 +1171,68 @@ pub struct Directory {
     max_players: usize,
     prepared_seed: Option<u64>,
 }
-/// Seasonal ground swaps apply only at world creation; a running world keeps its tiles.
-fn holiday_grounds(
+/// Seasonal grounds and scenery apply only at world creation; a running world keeps its map.
+fn holiday_map(
     game: &crate::content::game::GameData,
     template: &str,
     utc_date: u32,
     map: Arc<Map>,
-) -> Arc<Map> {
-    let rules: Vec<_> = game
-        .holidays
-        .iter()
-        .filter_map(|w| Some((w, w.grounds.get(template)?)))
-        .collect();
-    if rules.is_empty() {
-        return map;
+) -> Result<Arc<Map>> {
+    use crate::content::game::Scenery;
+    let windows = || {
+        game.holidays
+            .iter()
+            .filter(|w| w.grounds.contains_key(template) || w.scenery.contains_key(template))
+    };
+    if windows().next().is_none() {
+        return Ok(map);
     }
-    let mut swapped = (*map).clone();
-    let mut applied = false;
-    for (window, swaps) in rules.into_iter().filter(|(w, _)| w.open(utc_date)) {
-        for &(from, to) in swaps {
-            let cells = swapped.cells.iter_mut().filter(|c| c.ground == from);
-            let tiles = cells.map(|c| c.ground = to).count();
-            tracing::info!(world = template, window = %window.id, utc_date, from, to, tiles, "snowy nexus applied");
-        }
-        applied = true;
-    }
-    if !applied {
+    if !windows().any(|w| w.open(utc_date)) {
         tracing::info!(
             world = template,
             utc_date,
             "snowy nexus window closed; ordinary grounds kept"
         );
-        return map;
+        return Ok(map);
     }
-    Arc::new(swapped)
+    let mut swapped = (*map).clone();
+    for window in windows().filter(|w| w.open(utc_date)) {
+        for &(from, to) in window.grounds.get(template).into_iter().flatten() {
+            let cells = swapped.cells.iter_mut().filter(|c| c.ground == from);
+            let tiles = cells.map(|c| c.ground = to).count();
+            tracing::info!(world = template, window = %window.id, utc_date, from, to, tiles, "snowy nexus applied");
+        }
+        for rule in window.scenery.get(template).into_iter().flatten() {
+            match rule {
+                Scenery::Swap { from, to } => swapped
+                    .cells
+                    .iter_mut()
+                    .filter(|c| c.object == Some(*from))
+                    .for_each(|c| c.object = Some(*to)),
+                Scenery::Place { object, at } => {
+                    for &(x, y) in at {
+                        let width = swapped.width;
+                        let cell = (0..width)
+                            .contains(&x)
+                            .then(|| usize::try_from(y * width + x).ok())
+                            .flatten()
+                            .and_then(|i| swapped.cells.get_mut(i))
+                            .with_context(|| {
+                                format!("holiday scenery {x},{y} is outside {template}")
+                            })?;
+                        // Spawns, Realm portals and stalls are regions; decorations must never cover them.
+                        ensure!(
+                            cell.object.is_none() && cell.region == 0,
+                            "holiday scenery {x},{y} covers something in {template}"
+                        );
+                        cell.object = Some(*object);
+                    }
+                }
+            }
+            tracing::info!(world = template, window = %window.id, ?rule, "holiday scenery applied");
+        }
+    }
+    Ok(Arc::new(swapped))
 }
 impl Directory {
     pub fn bug_context(&self, player: i32) -> Result<serde_json::Value> {
@@ -1598,7 +1626,7 @@ impl Directory {
                 _ => bail!("map is not playable world geometry"),
             })()
             .with_context(|| format!("World {template} map={}", binding.name))?;
-            let map = holiday_grounds(game, &template, clock.utc_date(), map);
+            let map = holiday_map(game, &template, clock.utc_date(), map)?;
             let mut world = World::with_ids_context(content.clone(), map, ids, Some(domain))?;
             world.inventory_capacity = inventory_capacity;
             world.xml.terminal_allocations = terminal_allocations;

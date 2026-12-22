@@ -27,12 +27,15 @@ impl Clock {
         let at = state.paused.expect("only a paused clock is advanced");
         state.paused = Some(at + by);
     }
-    /// The UTC calendar date as YYYYMMDD; dated game schedules compare it numerically.
+    /// Tests run on an ordinary day unless they choose one; replays must not change with the calendar.
+    #[cfg(test)]
     pub fn utc_date(&self) -> u32 {
-        #[cfg(test)]
-        if let Some(date) = self.0.lock().expect("game clock poisoned").utc_date {
-            return date;
-        }
+        let state = self.0.lock().expect("game clock poisoned");
+        state.utc_date.unwrap_or(20260701)
+    }
+    /// The UTC calendar date as YYYYMMDD; dated game schedules compare it numerically.
+    #[cfg(not(test))]
+    pub fn utc_date(&self) -> u32 {
         let days = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after 1970")

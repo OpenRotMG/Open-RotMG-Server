@@ -209,3 +209,25 @@ fn firecrackers_go_off_at_midnight_or_at_a_new_year_boss() {
     assert!(lit(20270103, 600, &mut v));
     assert!(!lit(20261222, 600, &mut v), "outside the New Year window");
 }
+
+#[test]
+fn a_bot_takes_a_holiday_pet_from_its_bag_and_only_one_effusion() {
+    let (c, mut v) = super::super::quest_tests::fixture();
+    let mut bag = v.objects.remove(0);
+    bag.kind = 0x500;
+    v.character.items[4..].fill(-1);
+    let mut takes = |v: &PlayerView, item: u16| {
+        bag.contents = vec![i32::from(item)];
+        progression::pickup(v, &c, &bag, None, None)
+            .unwrap()
+            .is_some()
+    };
+    let effusion = |name: &str| c.objects.values().find(|o| o.name == name).unwrap().kind;
+    let (mana, life) = (effusion("Effusion of Mana"), effusion("Effusion of Life"));
+    assert!(takes(&v, ELF) && takes(&v, mana));
+    assert!(takes(&v, effusion("Anatis Staff")));
+    v.character.items[4] = i32::from(ELF);
+    v.character.items[5] = i32::from(mana);
+    assert!(!takes(&v, ELF), "already has one");
+    assert!(!takes(&v, life), "one effusion in reserve is enough");
+}

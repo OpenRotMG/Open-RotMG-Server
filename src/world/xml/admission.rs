@@ -189,7 +189,8 @@ impl World {
             let role = d.admission_role()?;
             game.entity_admission(kind, role, &context)?;
             ensure!(
-                role != AdmissionRole::Native(NativeService::Companion),
+                role != AdmissionRole::Native(NativeService::Companion)
+                    || game.holiday_display(kind),
                 "{context}: companion requires actual owner/item reservation, not map placement"
             );
             let property = content.get(kind)?;

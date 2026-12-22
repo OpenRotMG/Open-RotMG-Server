@@ -677,3 +677,28 @@ fn purple_drake_egg_hatches_from_accessible_bag_only() {
             .any(|pet| pet.owner == id && pet.kind == 0x1400)
     );
 }
+#[test]
+fn every_holiday_pet_comes_out_beside_its_owner_and_stays_in_the_pack() {
+    for (generator, kind) in [(0x152d, 0x162d), (0x1541, 0x1641), (0x1539, 0x1639)] {
+        let (mut w, id) = super::movement_tests::fixture(0x18, false);
+        let pos = w.players[&id].pos;
+        w.players.get_mut(&id).unwrap().character.items[5] = generator;
+        let slot = Slot {
+            object: id,
+            slot: 5,
+            kind: generator,
+        };
+        let plan = w.use_item(id, slot, pos).unwrap().unwrap();
+        let revision = plan.revision;
+        w.finish_inventory(plan, Ok(revision + 1)).unwrap();
+        assert_eq!(w.players[&id].character.pet_kind, Some(kind));
+        assert_eq!(w.players[&id].character.items[5], generator);
+        let (pet, _) = w
+            .companions
+            .active
+            .iter()
+            .find(|(_, pet)| pet.owner == id && pet.kind == kind)
+            .unwrap();
+        assert!(w.entities[pet].published && w.entities[pet].pos.distance(pos) < 1.);
+    }
+}

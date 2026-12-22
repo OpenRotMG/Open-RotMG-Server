@@ -209,6 +209,30 @@ fn event_boss_holiday_drops_follow_the_dated_windows() {
 }
 
 #[test]
+fn elves_drop_from_what_every_level_of_player_fights() {
+    let content = crate::world::test_content();
+    let game = content.game.as_ref().unwrap();
+    for (source, least) in [
+        ("Bandit Leader", 0.05),
+        ("Red Demon", 0.05),
+        ("Stheno the Snake Queen", 0.15),
+        ("Sprite God", 0.015),
+        ("Cube God", 0.25),
+    ] {
+        let kind = game.properties.values().find(|o| o.name == source).unwrap();
+        let elf = game
+            .holiday_loot(kind.kind, 20261223)
+            .find(|(window, _)| *window == "elves");
+        assert_eq!(elf.unwrap().1.probability, least, "{source}");
+        assert_eq!(
+            game.holiday_loot(kind.kind, 20270106).count(),
+            0,
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn oryx_holiday_collectible_table_is_soulbound_and_dated() {
     let content = crate::world::test_content();
     let game = content.game.as_ref().unwrap();
@@ -232,7 +256,7 @@ fn oryx_holiday_collectible_table_is_soulbound_and_dated() {
     assert!(holiday_items(game, oryx, Some(20261227)).is_empty());
     let rows: Vec<_> = game.holiday_loot(oryx, 20261224).collect();
     assert!(
-        matches!(rows[..], [("oryx-collectibles", row)] if row.probability == 0.2 && matches!(row.ownership, game::LootOwnership::Private))
+        matches!(rows[..], [("oryx-collectibles", row)] if row.probability == 0.5 && matches!(row.ownership, game::LootOwnership::Private))
     );
 }
 

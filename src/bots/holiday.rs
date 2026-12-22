@@ -32,6 +32,8 @@ pub(super) struct Holiday {
     /// The keepsake behind the current Realm quest choice, for CCTV.
     pub hunting: Option<u16>,
     pub line: Option<String>,
+    /// `drops` for the date it was computed on.
+    drops: (u32, BTreeMap<u16, u16>),
     held: Option<(i32, Vec<i32>)>,
     pet_tried: bool,
     next_chatter: Option<u64>,
@@ -54,19 +56,20 @@ pub(super) fn wanted(c: &Content, date: u32, kind: u16, owns: impl Fn(u16) -> bo
         .find(|item| !c.objects[item].consumable && !owns(*item))
 }
 
-/// Realm event bosses and Oryx: the kinds the holiday schedule adds loot to.
+/// Anything the holiday schedule drops; collected for itself, since most of it has no tier or price.
+pub(super) fn prize(c: &Content, kind: i32) -> bool {
+    u16::try_from(kind).is_ok_and(|k| game(c).holiday_prizes.contains(&k))
+}
+
+/// Godly quest targets: Realm events, dungeon bosses and Oryx, not every monster with holiday loot.
 fn boss(c: &Content, kind: u16) -> bool {
-    game(c).holidays.iter().any(|w| w.loot.contains_key(&kind))
+    let o = &c.objects[&kind];
+    o.quest && o.god
 }
 
 /// Oryx keepsakes that change hands; soulbound pool items (pets, effusions, firecrackers) cannot.
 pub(in crate::bots) fn collectible(c: &Content, kind: i32) -> bool {
-    game(c)
-        .holidays
-        .iter()
-        .flat_map(|w| w.loot.values().flatten())
-        .flat_map(|row| &row.pool)
-        .any(|item| i32::from(*item) == kind && !c.objects[item].soulbound)
+    prize(c, kind) && !c.objects[&(kind as u16)].soulbound
 }
 
 fn effusion_range(item: &crate::content::Object) -> Option<f32> {
@@ -231,13 +234,19 @@ impl Holiday {
 
     /// Announces a holiday item only once it is actually held, and occasionally greets nearby people.
     pub(super) fn observe(&mut self, v: &PlayerView, c: &Content, seed: u64) {
-        let drops = drops(c, self.date);
+        if self.drops.0 != self.date {
+            self.drops = (self.date, drops(c, self.date));
+        }
+        let drops = &self.drops.1;
+        // Effusions and firecrackers are common enough that announcing each one would be spam.
         let held: Vec<i32> = v
             .character
             .items
             .iter()
             .copied()
-            .filter(|k| *k >= 0 && drops.contains_key(&(*k as u16)))
+            .filter(|k| {
+                *k >= 0 && drops.contains_key(&(*k as u16)) && !c.objects[&(*k as u16)].consumable
+            })
             .collect();
         if let Some((character, before)) = self.held.as_mut()
             && *character == v.session.character

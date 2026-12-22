@@ -2698,6 +2698,11 @@ pub(super) fn compile_at(
         property_dependencies: property_deps,
         deployment_activations,
         landmark_chests,
+        holiday_prizes: holidays
+            .iter()
+            .flat_map(|w: &HolidayWindow| w.loot.values().flatten())
+            .flat_map(|row| row.pool.iter().copied())
+            .collect(),
         holidays,
         properties: content.objects.clone(),
     };
@@ -2709,7 +2714,7 @@ pub(super) fn compile_at(
     for window in &game.holidays {
         (|| {
             ensure!(window_ids.insert(&window.id), "duplicate holiday window id");
-            for world in window.grounds.keys() {
+            for world in window.grounds.keys().chain(window.scenery.keys()) {
                 ensure!(
                     world_ids.contains(world.as_str()),
                     "unknown holiday world {world}"

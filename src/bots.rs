@@ -2183,6 +2183,13 @@ impl Brain {
                             .any(|kind| content.objects[&(*kind as u16)].activate == "Magic");
                     let score = if replenishing {
                         98.
+                    } else if bag
+                        .contents
+                        .iter()
+                        .any(|k| holiday::prize(content, *k) && !v.character.items.contains(k))
+                    {
+                        // Nobody walks away from a pet lying across the arena.
+                        96.
                     } else {
                         (40. + 16. * self.profile.resources
                             / (1. + v.position.distance(bag.position)))
