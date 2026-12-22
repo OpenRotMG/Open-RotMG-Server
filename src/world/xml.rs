@@ -81,6 +81,8 @@ pub(super) struct Runtime {
     game: Arc<crate::content::game::GameData>,
     domain: Option<WorldDomain>,
     elevation_blocks: Option<environment::ElevationBlocks>,
+    /// Actor kind behaviors whose last whole-map environment search found nothing, and when to search again.
+    barren: std::cell::RefCell<BTreeMap<(u16, crate::content::game::LocalId), u64>>,
     pub(super) world: u64,
     pub(super) instance: String,
     pub(super) template: Option<String>,
@@ -148,6 +150,7 @@ impl Runtime {
             game: content.game.as_ref().expect("validated GameData").clone(),
             domain,
             elevation_blocks: environment::ElevationBlocks::new(map)?,
+            barren: std::cell::RefCell::default(),
             world,
             instance: crate::store::world_events::new_id(),
             template: None,

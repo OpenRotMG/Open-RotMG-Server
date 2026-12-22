@@ -97,6 +97,17 @@ impl World {
         if altitude.is_none() && b.kind != K::Walk && matches(pos)? {
             return Ok(None);
         }
+        // Snow leaves Nexus sheep no grass at all: rescanning the map every tick took most of its CPU.
+        let search = (kind, b.local);
+        if self
+            .xml
+            .barren
+            .borrow()
+            .get(&search)
+            .is_some_and(|retry| self.now < *retry)
+        {
+            return Ok(None);
+        }
         // Whole reconstructed altitude bands can be ineligible. Skip their blocks, but keep
         // exact tile distances and current collision checks in every qualifying block.
         let side = if altitude.is_some() {
@@ -177,6 +188,9 @@ impl World {
             {
                 break;
             }
+        }
+        if best.is_none() {
+            self.xml.barren.borrow_mut().insert(search, self.now + 1000);
         }
         Ok(best.map(|(_, y, x)| Pos {
             x: x as f32 + 0.5,
