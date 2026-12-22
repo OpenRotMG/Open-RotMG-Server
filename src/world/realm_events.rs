@@ -693,6 +693,35 @@ mod tests {
     }
 
     #[test]
+    fn event_footprints_stay_inland_on_every_layout() -> Result<()> {
+        let content = Arc::new(crate::world::test_content());
+        for source in crate::terrain::realms::linked_sources(&content)? {
+            let name = source.name().to_owned();
+            let directory =
+                Directory::configured(content.clone(), 16, 1793, Some(1793), vec![source], 1)?;
+            let world = &directory.worlds[&-3];
+            for event in &world.event_reserves {
+                let rule = world.xml_game().named_site(event.root.kind).unwrap();
+                // The Hermit's island is authored water, placed by its own rule.
+                if rule.island.is_some() {
+                    continue;
+                }
+                let a = event.site.area;
+                for (x, y) in
+                    (a.x..a.x + a.width).flat_map(|x| (a.y..a.y + a.height).map(move |y| (x, y)))
+                {
+                    let terrain = world.map.cell(x as f32, y as f32).unwrap().terrain;
+                    assert!(
+                        terrain == 0 || rule.terrains.contains(&terrain),
+                        "{name}: {:#x} covers terrain {terrain} at {x},{y}",
+                        event.root.kind
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn event_sites_accept_inland_biomes_and_reject_lowlands_and_shore() {
         let content = Arc::new(crate::world::test_content());
         let mut map = Map {

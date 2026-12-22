@@ -1151,10 +1151,14 @@ fn godlands_redistributes_offscreen_gods_from_a_crowded_area() -> Result<()> {
     world.population_regions[1].target = counted;
     world.population_next = 0;
     world.repopulate()?;
-    assert_eq!(
-        world.oryx_counted(1).len(),
-        counted,
-        "redistribution, not a cap"
+    let after = world.oryx_counted(1).len();
+    let game = world.xml_game();
+    let group = |k: &u16| game.definitions[k].population.group.map_or(1, |g| g.max);
+    let largest = world.population_regions[1].kinds.iter().map(group).max();
+    // Refills place whole groups, so only the last one may pass the target.
+    assert!(
+        (counted..counted + largest.unwrap()).contains(&after),
+        "redistribution, not a cap: {counted} -> {after}"
     );
     let moved = before
         .iter()
