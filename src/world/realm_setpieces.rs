@@ -1134,6 +1134,10 @@ impl World {
                                 0xdc2 | crate::dungeon::beach::BUM | crate::dungeon::tomb::SPHINX
                             ) && mark == 0;
                             self.setpiece_cell_available(c, untouched, retain_authored_lava)
+                                // A sampled inland center alone let 41-tile Pentaracts spill onto the beach (#1793); terrain 0 is unzoned.
+                                && (rule.role != crate::content::game::SiteRole::Event
+                                    || c.terrain == 0
+                                    || terrains.contains(&c.terrain))
                                 && (kind != 0x928 || self.setpiece_scenery_clear(index))
                                 && (!matches!((kind, mark), (0x67d, 5 | 6) | (0x91b | 0x925, 3))
                                     || self.walkable(Pos { x: x as f32 + 0.5, y: y as f32 + 0.5 })
