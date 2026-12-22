@@ -1404,3 +1404,36 @@ fn slow_npc_phase_reports_the_next_tick_by_actor_kind() {
         "rate limit must not re-arm timing"
     );
 }
+
+#[test]
+fn sheep_without_grass_search_the_map_once_a_second() -> Result<()> {
+    const SHEEP: u16 = 0x1ff;
+    let mut w = flat_nonrealm(Arc::new(crate::world::test_content()));
+    for cell in &mut Arc::make_mut(&mut w.map).cells {
+        cell.ground = 0xb9; // Snow
+    }
+    let id = spawn(&mut w, SHEEP, 8.5, 8.5);
+    let scope = Scope {
+        identity: w.xml_identity(id)?,
+        issuer: id,
+        order: None,
+        listener: None,
+        generation: 0,
+    };
+    let game = w.content.game.clone().unwrap();
+    let walk = (game.definitions[&SHEEP].states.iter())
+        .flat_map(|s| &s.behaviors)
+        .find(|b| b.kind == K::Walk)
+        .unwrap();
+    let goal = |w: &World| w.xml_environment_goal(walk, Pos { x: 8.5, y: 8.5 }, SHEEP, scope);
+    assert!(goal(&w)?.is_none());
+    let grass = 12 * w.map.width as usize + 12;
+    Arc::make_mut(&mut w.map).cells[grass].ground = 0x48;
+    w.now += 999;
+    assert!(goal(&w)?.is_none(), "an empty map is not rescanned yet");
+    w.now += 1;
+    assert_eq!(goal(&w)?.map(|p| (p.x, p.y)), Some((12.5, 12.5)));
+    w.now += 1;
+    assert!(goal(&w)?.is_some(), "successful searches stay live");
+    Ok(())
+}
