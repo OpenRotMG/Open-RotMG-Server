@@ -670,6 +670,7 @@ async fn health(State(a): State<App>) -> Response {
     match a.world.directory(move |d| Ok(d.health(started))).await {
         Ok(mut v) => {
             v["bot_dialogue"] = crate::bots::dialogue::health(a.dialogue.as_deref());
+            v["client_load_failures"] = a.diagnostics.client_load_failures().into();
             v["native_game"] = a
                 .native
                 .as_ref()
@@ -3799,6 +3800,10 @@ fn routes(a: &App, client: PathBuf) -> Router {
         .route(
             "/api/diagnostics/{key}",
             post(diagnostics::browser_sample).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/client-load",
+            post(diagnostics::client_load).layer(DefaultBodyLimit::max(1024)),
         )
         .route(
             "/api/bug-reports/{id}/diagnostics.json",

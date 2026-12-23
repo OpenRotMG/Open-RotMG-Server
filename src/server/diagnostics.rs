@@ -15,6 +15,12 @@ pub struct Diagnostics {
     files: Mutex<Reports>,
     drops: Mutex<HashMap<i32, Value>>,
     anonymous_reports: Mutex<HashMap<IpAddr, Instant>>,
+    client_loads: Mutex<ClientLoads>,
+}
+#[derive(Default)]
+struct ClientLoads {
+    total: u64,
+    recent: VecDeque<Instant>,
 }
 // Players report after reconnecting, so a dropped connection must outlive it and any deploy restart: https://github.com/OpenRotMG/Open-RotMG-Server/issues/469
 const DROP_WINDOW_MS: u64 = 600_000;
@@ -158,7 +164,14 @@ impl Diagnostics {
             files: Mutex::new(pending),
             drops: Mutex::new(drops),
             anonymous_reports: Mutex::default(),
+            client_loads: Mutex::default(),
         })
+    }
+    pub(super) fn client_load_failures(&self) -> u64 {
+        self.client_loads
+            .lock()
+            .expect("client loads poisoned")
+            .total
     }
     pub(super) fn previous_drop(&self, account: i32) -> Value {
         let drops = self.drops.lock().expect("drop diagnostics poisoned");
@@ -542,6 +555,33 @@ fn lag_diagnostics(value: &Value, browser: &[&Value]) -> Value {
     lag["bucket_seconds"] = json!(5);
     lag
 }
+fn environment(ua: &str) -> Value {
+    let browser_family = if ua.contains("Firefox/") {
+        Some("Firefox")
+    } else if ua.contains("Edg/") {
+        Some("Edge")
+    } else if ua.contains("Chrome/") {
+        Some("Chrome")
+    } else if ua.contains("Safari/") {
+        Some("Safari")
+    } else {
+        None
+    };
+    let os_family = if ua.contains("Android") {
+        Some("Android")
+    } else if ua.contains("iPhone") || ua.contains("iPad") {
+        Some("iOS")
+    } else if ua.contains("Windows") {
+        Some("Windows")
+    } else if ua.contains("Macintosh") {
+        Some("macOS")
+    } else if ua.contains("Linux") {
+        Some("Linux")
+    } else {
+        None
+    };
+    json!({"browser": browser_family, "os": os_family})
+}
 fn public_diagnostics(report: &Value) -> Value {
     let connection = &report["connection"];
     let rtt = connection["rtt_samples"].as_array().expect("RTT samples");
@@ -584,35 +624,10 @@ fn public_diagnostics(report: &Value) -> Value {
             "animation_frames": s["frames"], "max_frame_gap_ms": s["max_frame_gap_ms"], "long_tasks": s["long_tasks"], "long_task_ms": s["long_task_ms"],
             "canvas_width": s["width"], "canvas_height": s["height"], "pixel_ratio": s["pixel_ratio"]})
     }).collect();
-    let ua = connection["user_agent"].as_str().unwrap_or("");
-    let browser_family = if ua.contains("Firefox/") {
-        Some("Firefox")
-    } else if ua.contains("Edg/") {
-        Some("Edge")
-    } else if ua.contains("Chrome/") {
-        Some("Chrome")
-    } else if ua.contains("Safari/") {
-        Some("Safari")
-    } else {
-        None
-    };
-    let os_family = if ua.contains("Android") {
-        Some("Android")
-    } else if ua.contains("iPhone") || ua.contains("iPad") {
-        Some("iOS")
-    } else if ua.contains("Windows") {
-        Some("Windows")
-    } else if ua.contains("Macintosh") {
-        Some("macOS")
-    } else if ua.contains("Linux") {
-        Some("Linux")
-    } else {
-        None
-    };
     json!({"schema": 2, "reported_at_unix_ms": report["created_at_unix_ms"],
         "versions": {"server": report["server_source_revision"], "server_binary_sha256": report["server_binary_sha256"], "protocol": report["protocol_build"],
             "website": revision("website", 40), "client": revision("client", 40), "runtime": revision("runtime", 16)},
-        "environment": {"browser": browser_family, "os": os_family},
+        "environment": environment(connection["user_agent"].as_str().unwrap_or("")),
         "game_rtt_ms": summary(rtt.iter().filter_map(|v| v["rtt_ms"].as_f64())),
         "world_context_status":if ticks.is_some() {"available"}else if report["context"].is_null() {"unavailable"}else{"invalid"},
         "tick_ms": ticks.map(|t|summary(t.iter().filter_map(|v| v["execution_us"].as_f64().map(|n| n / 1000.0)))),
@@ -1128,6 +1143,67 @@ pub async fn browser_sample(
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ClientLoad {
+    stage: String,
+    detail: String,
+}
+pub async fn client_load(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Json(report): Json<ClientLoad>,
+) -> Response {
+    let result: Result<bool> = (|| {
+        ensure!(
+            headers.get("origin").and_then(|v| v.to_str().ok()) == Some(a.origin.as_str()),
+            "unapproved diagnostic origin"
+        );
+        ensure!(
+            matches!(
+                report.stage.as_str(),
+                "failed" | "stuck" | "no_account_request"
+            ),
+            "unknown client load stage"
+        );
+        ensure!(
+            report.detail.chars().count() <= 300 && !report.detail.chars().any(char::is_control),
+            "invalid client load detail"
+        );
+        let mut loads = a
+            .diagnostics
+            .client_loads
+            .lock()
+            .expect("client loads poisoned");
+        while loads
+            .recent
+            .front()
+            .is_some_and(|t| t.elapsed().as_secs() >= 60)
+        {
+            loads.recent.pop_front();
+        }
+        if loads.recent.len() >= 30 {
+            return Ok(false);
+        }
+        loads.recent.push_back(Instant::now());
+        loads.total += 1;
+        Ok(true)
+    })();
+    match result {
+        Ok(true) => {
+            let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
+            tracing::warn!(stage=%report.stage, detail=%report.detail, environment=%environment(ua.unwrap_or("")), "client failed to load");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "60")],
+            "client load report rate exceeded",
+        )
+            .into_response(),
+        Err(e) => error(e),
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Receipt {
     target: String,
     id: String,
@@ -1286,5 +1362,65 @@ mod native_lag_tests {
             "unavailable"
         );
         assert!(lag_diagnostics(&Value::Null, &[]).is_null());
+    }
+}
+#[cfg(test)]
+mod client_load_tests {
+    use super::*;
+    #[tokio::test]
+    async fn client_load_reports_count_in_health_and_reject_bad_or_excess_input() {
+        let (dir, app) = super::super::test_app();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let router = routes(&app, dir.join("client"));
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::new();
+        let post = |origin: &str, body: Value| {
+            client
+                .post(format!("{url}/api/client-load"))
+                .header("origin", origin)
+                .json(&body)
+                .send()
+        };
+        let failures = || async {
+            let health: Value = client
+                .get(format!("{url}/health"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            health["client_load_failures"].as_u64().unwrap()
+        };
+        let origin = app.origin.as_str();
+        let report = json!({"stage":"stuck","detail":"loadeddata not fired after 120 s"});
+        assert_eq!(failures().await, 0);
+        assert_eq!(
+            post(origin, report.clone()).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(failures().await, 1);
+        for (origin, body) in [
+            ("https://evil.example", report.clone()),
+            (origin, json!({"stage":"bored","detail":""})),
+            (origin, json!({"stage":"failed","detail":"x".repeat(301)})),
+            (origin, json!({"stage":"failed","detail":"line\nbreak"})),
+            (origin, json!({"stage":"failed","detail":"","account":1})),
+        ] {
+            assert!(post(origin, body).await.unwrap().status().is_client_error());
+        }
+        assert_eq!(failures().await, 1);
+        for _ in 1..30 {
+            assert_eq!(
+                post(origin, report.clone()).await.unwrap().status(),
+                StatusCode::NO_CONTENT
+            );
+        }
+        assert_eq!(
+            post(origin, report).await.unwrap().status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(failures().await, 30);
     }
 }
