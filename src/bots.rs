@@ -2089,7 +2089,10 @@ impl Brain {
                 } else {
                     0.
                 };
-            choices.push((score, Goal::Fight(enemy.id), enemy.position));
+            // combat::attack never aims at an invulnerable enemy, so choosing it held bots in place for hours.
+            if !protected {
+                choices.push((score, Goal::Fight(enemy.id), enemy.position));
+            }
             // Live: Greater snakes stand just past a sword's reach and deal most of a grate room's damage; they die before the push goes on.
             if dungeon
                 && v.map.template.as_deref() == Some("snake-pit")

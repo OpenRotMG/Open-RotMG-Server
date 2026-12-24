@@ -2430,3 +2430,26 @@ fn stationary_enemy_shots_are_avoided_not_fatal() {
     brain.decide(&v, &c).unwrap();
     assert!(combat::predicted(&v.projectiles[0], 4.).is_some_and(|p| p.distance(hazard) == 0.));
 }
+
+#[test]
+fn bots_do_not_fight_an_invincible_tentacle_spawner() {
+    let (c, mut v) = fixture();
+    v.quest = None;
+    v.objects.push(VisibleObject {
+        id: 3,
+        account: None,
+        kind: 0xd65,
+        name: "Hermit God Tentacle Spawner".into(),
+        position: Pos { x: 13.5, y: 12.5 },
+        hp: 10000,
+        max_hp: 10000,
+        level: None,
+        equipped: vec![],
+        contents: vec![],
+        blocks: false,
+        usable: false,
+        condition_mask: Some(crate::condition::bit(crate::condition::INVINCIBLE)),
+    });
+    let d = Brain::new(ARCHETYPES[1], &v).decide(&v, &c).unwrap();
+    assert_ne!(d.goal, Goal::Fight(3));
+}
