@@ -369,7 +369,9 @@ impl Market {
     }
     fn keep(v: &PlayerView, c: &Content, future: Option<u16>, kind: i32) -> Result<usize> {
         let item = c.get(u16::try_from(kind)?)?;
-        Ok(if crate::bots::holiday::collectible(c, kind) {
+        Ok(if withheld(c, kind) {
+            usize::from(u8::MAX)
+        } else if crate::bots::holiday::collectible(c, kind) {
             usize::from(collector(v, kind))
         } else if matches!(kind, SPEED | DEFENSE | LIFE) {
             0
@@ -554,7 +556,8 @@ impl Market {
         let reservations: Vec<_> = stock.iter().map(|g| serde_json::json!({"kind":g.kind,
             "surplus":g.quantity,"reserved":p.as_ref().map_or(0, |p|p.reserved(g.kind)),
             "spendable":if self.locked() {0} else {p.as_ref().map_or(usize::from(g.quantity), |p|p.spendable(g.kind, usize::from(g.quantity)))}})).collect();
-        let observation = serde_json::json!({"target":target,"reason":reason,"quote":quote,
+        let withheld: BTreeSet<_> = self.owned(v).filter(|k| withheld(c, *k)).collect();
+        let observation = serde_json::json!({"target":target,"reason":reason,"quote":quote,"withheld_underpriced":withheld,
             "blocked":p.as_ref().and_then(|p| if let AcquisitionState::Ineligible(reason)=&p.state {Some(reason)} else {None}),
             "carried":&v.character.items[4..],"live_vault":Self::live_vault(v),
             "resources":reservations,"trade_locked":self.locked()});
@@ -876,6 +879,13 @@ impl Market {
                 .account
                 .is_some_and(|a| v.recent_market_peers.contains(&a))
         {
+            return Ok(true);
+        }
+        if let Advertisement::Quote([_, asked]) | Advertisement::Buying(asked) = &ad
+            && withheld(c, asked.kind)
+            && self.count(v, asked.kind) > 0
+        {
+            tracing::info!(account = v.session.account, peer = peer.account, ?asked, value = ?c.item_values.get(asked.kind), reason = "underpriced_gear_withheld", "market request for own gear refused");
             return Ok(true);
         }
         let objective = self.quote(v, c, future)?;
@@ -1764,11 +1774,20 @@ pub(crate) fn pays(c: &Content, want: &Goods, items: &[i32], offer: &[bool; 12])
             (Ok(p), Ok(w)) if p.min * count >= w.max * u64::from(want.quantity)
         )
 }
-/// What 2012 traders paid with: permanent stat potions, plus Paramount Defense rings and Wine
-/// Cellar Incantations, the only gear quoted like money in the trade footage. Resurrection amulets
-/// are left out until they have a corrected price.
+/// What 2012 traders paid with: permanent stat potions and Paramount Defense rings. The footage also
+/// shows Incantations and Resurrection amulets, left out until they have corrected prices.
 fn money(c: &Content, kind: i32) -> bool {
-    matches!(kind, 0xac0 | 0x722) || stat_potion(c, kind)
+    kind == 0xac0 || stat_potion(c, kind)
+}
+/// The guide dates from the duplication crash, so its prices for gear worth two Defense or more are
+/// far too low: bots may buy such gear but never part with it.
+fn withheld(c: &Content, kind: i32) -> bool {
+    !money(c, kind)
+        && !crate::bots::holiday::collectible(c, kind)
+        && c.item_values
+            .get(kind)
+            .and_then(|value| value.range)
+            .is_some_and(|range| range.max >= 24)
 }
 fn stat_potion(c: &Content, kind: i32) -> bool {
     c.objects

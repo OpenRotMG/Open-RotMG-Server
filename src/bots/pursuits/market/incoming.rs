@@ -113,6 +113,14 @@ impl Market {
             return Ok(Some(TradeAction::Cancel));
         }
         if self.spare(v, c, future, q[0].kind)? < q[0].quantity {
+            tracing::info!(
+                account = v.session.account,
+                peer = g.account,
+                ?q,
+                withheld = withheld(c, q[0].kind),
+                reason = "goods_not_spare",
+                "market incoming exchange refused"
+            );
             return Ok(Some(TradeAction::Cancel));
         }
         if Self::needs_room(v, &q) && v.objects.iter().any(|p| p.kind == 0x720 && p.usable) {

@@ -187,3 +187,75 @@ fn an_amulet_is_never_quoted_bought_or_taken_as_payment() {
         "a window with an amulet added is refused"
     );
 }
+
+#[test]
+fn a_demon_blade_is_never_advertised_sold_or_paid() {
+    let blade = 3073;
+    let (c, mut v) = crate::bots::quest_tests::fixture();
+    v.map.template = Some("nexus".into());
+    let person = &mut v.objects[0];
+    (person.id, person.account, person.name) = (9, Some(2), "Person".into());
+    (person.equipped, person.position) = (vec![-1; 4], v.position);
+    v.character.items[4] = blade;
+    let mut market = Market {
+        name: "Holder".into(),
+        trader: true,
+        ..Market::default()
+    };
+    let (grid, mut rng) = (Grid::terrain(&v), rand::rngs::StdRng::seed_from_u64(1));
+    assert_eq!(
+        market.quotes(&v, &c, None).unwrap(),
+        Vec::<[Goods; 2]>::new()
+    );
+    assert!(
+        market
+            .decide(&v, &c, None, &grid, &mut rng)
+            .unwrap()
+            .is_none()
+    );
+    // The guide values the blade at 14 def or 2 life, so the second offer is fair by its price.
+    for offer in [
+        "buying demon blade 14 def",
+        "buying demon blade 2 life",
+        "wtb demon blade",
+    ] {
+        let mut text = crate::wire::Writer::new();
+        text.utf("Person")
+            .i32(9)
+            .i32(0)
+            .u8(5)
+            .utf("")
+            .utf(offer)
+            .utf("");
+        let packet = Packet {
+            id: wire::TEXT,
+            body: text.0,
+        };
+        market.receive(&packet, &v, &c, None).unwrap();
+        assert!(
+            market.incoming.is_none() && market.outgoing.is_none(),
+            "{offer}"
+        );
+    }
+    let life = Goods {
+        kind: LIFE,
+        quantity: 2,
+    };
+    let sale = [
+        Goods {
+            kind: blade,
+            quantity: 1,
+        },
+        life,
+    ];
+    assert!(
+        fair(&sale, &c),
+        "only the withholding rule refuses this price"
+    );
+    market.incoming = Some(Incoming::outbound(&v, 9, 2, "Person".into(), sale));
+    assert!(matches!(
+        market.incoming_action(&v, &c, None).unwrap(),
+        Some(crate::world::TradeAction::Cancel)
+    ));
+    assert_eq!(Market::verified_surplus(&v, &c, None, blade).unwrap(), 0);
+}
