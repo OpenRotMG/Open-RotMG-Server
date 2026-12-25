@@ -126,6 +126,10 @@ async fn decide_before_social(
         held = current.lifecycle.busy
             || current.character.inventory_revision != view.character.inventory_revision;
     }
+    if held {
+        // Waiting for a trade answer is not a blocked route; soaks logged seven false stalls a minute per trader.
+        brain.destination = None;
+    }
     if brain.mind != before {
         let saving = std::time::Instant::now();
         let revision = app.store.save_bot_mind(brain.mind.clone()).await;
