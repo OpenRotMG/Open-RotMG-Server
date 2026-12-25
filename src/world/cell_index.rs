@@ -54,8 +54,11 @@ impl CellIndex {
             .flat_map(|head| self.occupants(head).iter().copied())
     }
     pub fn obstructions(&self, cell: usize) -> impl Iterator<Item = i32> + '_ {
-        self.obstructions
-            .range((cell, 0)..=(cell, i32::MAX))
+        // Most tiles are empty; reading the head avoids searching every obstruction on the map.
+        (self.heads[cell] != EMPTY)
+            .then(|| self.obstructions.range((cell, 0)..=(cell, i32::MAX)))
+            .into_iter()
+            .flatten()
             .map(|&(_, id)| id)
     }
     pub fn update_obstruction(&mut self, cell: usize, id: i32, was: bool, blocks: bool) {
