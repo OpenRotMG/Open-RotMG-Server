@@ -184,7 +184,7 @@ impl Market {
         {
             q[1] = paid;
         }
-        let compatible = pays(c, &q[1], &t.items[1], &t.offers[1])
+        let compatible = settles(c, &q, &t.items[1], &t.offers[1])
             && free + usize::from(q[0].quantity) >= t.offers[1].iter().filter(|b| **b).count();
         if !compatible && v.time_ms >= t.ready && v.clock_at >= t.ready_at {
             tracing::info!(

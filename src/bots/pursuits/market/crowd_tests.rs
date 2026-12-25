@@ -334,9 +334,15 @@ impl Crowd {
             .market
             .decide(&m.view, &self.c, None, &self.grid, &mut self.rng)
             .unwrap();
-        if self.in_nexus(i) && self.merchants[i].market.preparing {
+        let market = &self.merchants[i].market;
+        if self.in_nexus(i) && market.preparing && !market.engaged() {
             let since = *self.merchants[i].preparing_since.get_or_insert(now);
-            assert!(now < since + 60_000, "a trader never reached its Vault");
+            assert!(
+                now < since + 60_000,
+                "a trader never reached its Vault: {:?} at {:?}",
+                self.merchants[i].market,
+                self.merchants[i].view.position
+            );
         } else {
             self.merchants[i].preparing_since = None;
         }

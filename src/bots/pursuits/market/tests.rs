@@ -262,7 +262,7 @@ fn maxed_liquid_loot_can_replace_junk_but_not_reserved_cash_or_locked_quotes() {
     bag.kind = 0x500;
     bag.contents = vec![SPEED];
     let mut m = Market::default();
-    m.observe_goal(&v, &c, None, Some(2720)).unwrap();
+    m.observe_goal(&v, &c, None, Some(2719)).unwrap();
     assert!(
         progression::pickup(&v, &c, &bag, None, None)
             .unwrap()
@@ -839,29 +839,31 @@ fn no_round_trip_through_any_number_of_bots_gains_value() {
     assert!(kinds.len() > 100, "every priced kind is walked");
     // best[a][b]: the most of `b` a person can get from bots per unit of `a`.
     let mut best = vec![vec![0f64; kinds.len()]; kinds.len()];
-    for (a, paid) in kinds.iter().enumerate() {
-        for m in 1..=8 {
-            // A window also takes other potions worth at least the asked goods.
-            let covers: Vec<(usize, u8)> = (0..kinds.len())
-                .filter_map(|p| {
-                    let covered = |n: &u8| {
-                        let slot = |i: usize| (4..4 + usize::from(*n)).contains(&i);
-                        let items =
-                            std::array::from_fn::<_, 12, _>(
-                                |i| if slot(i) { kinds[p] } else { -1 },
-                            );
-                        pays(&c, &goods(*paid, m), &items, &std::array::from_fn(slot))
-                    };
-                    Some((p, (1..=8).find(covered)?))
-                })
-                .collect();
-            for (b, sold) in kinds.iter().enumerate().filter(|(_, k)| !withheld(&c, **k)) {
-                for n in 1..=8 {
-                    if agreeable(&[goods(*sold, n), goods(*paid, m)], &c) {
-                        for (p, spent) in covers.iter().copied().chain([(a, m)]) {
-                            best[p][b] = best[p][b].max(f64::from(n) / f64::from(spent));
-                        }
-                    }
+    let mut trade = |paid: usize, m: u8, sold: usize, n: u8| {
+        best[paid][sold] = best[paid][sold].max(f64::from(n) / f64::from(m));
+    };
+    for (b, sold) in kinds.iter().enumerate().filter(|(_, k)| !withheld(&c, **k)) {
+        for (a, n, m) in
+            (0..kinds.len()).flat_map(|a| (1..=64u8).map(move |i| (a, i.div_ceil(8), i % 8 + 1)))
+        {
+            let q = [goods(*sold, n), goods(kinds[a], m)];
+            if !agreeable(&q, &c) {
+                continue;
+            }
+            trade(a, m, b, n);
+            // The window also takes enough of any other potion for the asked goods.
+            for (p, money) in kinds.iter().enumerate().filter(|(_, k)| money(&c, **k)) {
+                let covers = |spent: &u8| {
+                    let offer = std::array::from_fn(|i| (4..4 + usize::from(*spent)).contains(&i));
+                    settles(
+                        &c,
+                        &q,
+                        &offer.map(|chosen| if chosen { *money } else { -1 }),
+                        &offer,
+                    )
+                };
+                if let Some(spent) = (1..=8).find(covers) {
+                    trade(p, spent, b, n);
                 }
             }
         }

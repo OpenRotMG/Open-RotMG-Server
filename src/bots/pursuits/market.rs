@@ -1955,7 +1955,7 @@ fn worth(goods: &Goods, c: &Content) -> Option<u64> {
 /// Fair terms on which a bot gives `q[0]` for `q[1]` without losing value. Overlapping guide ranges alone let a
 /// person buy four Speed for a Defense and sell three back. Gear bots never sell cannot come round again.
 fn agreeable(q: &[Goods; 2], c: &Content) -> bool {
-    fair(q, c) && (withheld(c, q[1].kind) || worth(&q[1], c) >= worth(&q[0], c))
+    fair(q, c) && (worth(&q[1], c) >= worth(&q[0], c) || withheld(c, q[1].kind))
 }
 fn compatible(q: &[Goods; 2], c: &Content) -> bool {
     matches!(
@@ -2010,6 +2010,13 @@ pub(crate) fn pays(c: &Content, want: &Goods, items: &[i32], offer: &[bool; 12])
             (c.item_values.quote_range(paid[0]), c.item_values.quote_range(want.kind)),
             (Ok(p), Ok(w)) if p.min * count >= w.max * u64::from(want.quantity)
         )
+}
+/// `pays` for what the bot hands over too: the price of gear may itself have been rounded up, so four Defense
+/// in place of the gear must not take the Life potion it was worth.
+fn settles(c: &Content, q: &[Goods; 2], items: &[i32], offer: &[bool; 12]) -> bool {
+    pays(c, &q[1], items, offer)
+        && single_payment(c, items, offer)
+            .is_none_or(|paid| paid.kind == q[1].kind || worth(&paid, c) >= worth(&q[0], c))
 }
 /// What a peer WINDOW holds when that is money of a single kind.
 fn single_payment(c: &Content, items: &[i32], offer: &[bool; 12]) -> Option<Goods> {
