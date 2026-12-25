@@ -395,6 +395,7 @@ impl Crowd {
             let next = next.choose(&mut self.rng).expect("enough rested merchants");
             let arrival = self.arrival();
             self.merchants[next].enter("nexus", arrival, false);
+            self.merchants[next].preparing_since = None;
             self.merchants[next].logout = Some(now + self.rng.gen_range(1800..=5400) * 1000);
         }
     }
