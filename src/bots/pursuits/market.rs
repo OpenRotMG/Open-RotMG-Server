@@ -1774,6 +1774,15 @@ pub(crate) fn pays(c: &Content, want: &Goods, items: &[i32], offer: &[bool; 12])
             (Ok(p), Ok(w)) if p.min * count >= w.max * u64::from(want.quantity)
         )
 }
+/// What a peer WINDOW holds when that is money of a single kind.
+fn single_payment(c: &Content, items: &[i32], offer: &[bool; 12]) -> Option<Goods> {
+    let paid: Vec<i32> = (0..12).filter(|i| offer[*i]).map(|i| items[i]).collect();
+    let kind = *paid.first()?;
+    (money(c, kind) && paid.iter().all(|k| *k == kind)).then_some(Goods {
+        kind,
+        quantity: paid.len() as u8,
+    })
+}
 /// What 2012 traders paid with: permanent stat potions and Paramount Defense rings. The footage also
 /// shows Incantations and Resurrection amulets, left out until they have corrected prices.
 fn money(c: &Content, kind: i32) -> bool {

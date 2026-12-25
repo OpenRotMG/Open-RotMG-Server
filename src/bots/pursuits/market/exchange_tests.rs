@@ -3,12 +3,13 @@ use crate::bots::runtime;
 use crate::store::Character;
 
 const ATTACK: i32 = 0xa1f;
+const DEXTERITY: i32 = 2636;
 const STAFF: i32 = 2719;
 const RING: i32 = 2749;
 const AMULET: i32 = 0xb3e;
 
 /// A real buyer controller hears one ad, then has to end up holding the advertised Staff.
-/// The seller stands still, and by the time the buyer is back only its last ad says what it sells.
+/// The seller asks for a potion the buyer lacks, and by the time the buyer is back only its last ad says what it sells.
 async fn buys_the_staff(name: &'static str, chests: Vec<[i32; 8]>, backpack: [i32; 8]) -> Vec<i32> {
     let (dir, app) = crate::server::test_app();
     app.world.clock.set_paused(true);
@@ -21,7 +22,7 @@ async fn buys_the_staff(name: &'static str, chests: Vec<[i32; 8]>, backpack: [i3
     )
     .await;
     let goods = |kind| Goods { kind, quantity: 1 };
-    brain.mind.market.last_queued_ad = Some(([goods(STAFF), goods(SPEED)], 0));
+    brain.mind.market.last_queued_ad = Some(([goods(STAFF), goods(DEXTERITY)], 0));
 
     let class = app.content.get(crate::content::WIZARD).unwrap();
     let mut character = Character::fresh(class).unwrap();
@@ -58,7 +59,13 @@ async fn buys_the_staff(name: &'static str, chests: Vec<[i32; 8]>, backpack: [i3
     app.world.clock.set_paused(false);
     let clock_at = app.world.clock.now();
     app.world
-        .directory(move |d| d.chat(seller, "wts Staff of Horror for 1 spd".into(), clock_at))
+        .directory(move |d| {
+            d.chat(
+                seller,
+                "wts Staff of Horror for 1 Potion of Dexterity".into(),
+                clock_at,
+            )
+        })
         .await
         .unwrap();
     let bought = tokio::time::timeout(Duration::from_secs(120), async {

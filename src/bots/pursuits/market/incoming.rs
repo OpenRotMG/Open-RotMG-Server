@@ -97,7 +97,7 @@ impl Market {
             self.incoming.as_mut().unwrap().quote = self.quote(v, c, future)?;
         }
         let g = self.incoming.as_ref().unwrap();
-        let Some(q) = g.quote.clone() else {
+        let Some(mut q) = g.quote.clone() else {
             return Ok(Some(TradeAction::Cancel));
         };
         if !fair(&q, c) {
@@ -176,6 +176,14 @@ impl Market {
         if empty && v.clock_at < t.empty_offer_until {
             return Ok(None);
         }
+        // Potions are money: any fair amount of one kind buys gear, not only the advertised potion.
+        if !pays(c, &q[1], &t.items[1], &t.offers[1])
+            && !money(c, q[0].kind)
+            && let Some(paid) = single_payment(c, &t.items[1], &t.offers[1])
+            && fair(&[q[0].clone(), paid.clone()], c)
+        {
+            q[1] = paid;
+        }
         let compatible = pays(c, &q[1], &t.items[1], &t.offers[1])
             && free + usize::from(q[0].quantity) >= t.offers[1].iter().filter(|b| **b).count();
         if !compatible && v.time_ms >= t.ready && v.clock_at >= t.ready_at {
@@ -198,6 +206,7 @@ impl Market {
             }
             return Ok(Some(TradeAction::Cancel));
         }
+        self.incoming.as_mut().unwrap().quote = Some(q);
         Ok(
             (compatible && v.time_ms >= t.ready && v.clock_at >= t.ready_at).then_some(
                 TradeAction::Accept {
