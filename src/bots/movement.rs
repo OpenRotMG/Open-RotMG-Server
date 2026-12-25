@@ -397,6 +397,24 @@ impl Grid {
         let wall = path.iter().find(|p| cover.contains(p)).copied();
         Some((path, wall))
     }
+    /// The nearest walkable place within reach of a target on ground nobody can walk; otherwise the target itself.
+    pub(super) fn beside(&self, from: Pos, target: Pos, reach: f32) -> Pos {
+        let (x, y) = tile(target);
+        if self
+            .known
+            .tile((x, y))
+            .is_none_or(|t| t.ground == 255 || t.ground_speed > 0.)
+        {
+            return target;
+        }
+        let r = reach as i16;
+        (x - r..=x + r)
+            .flat_map(|x| (y - r..=y + r).map(move |y| (x, y)))
+            .filter(|p| self.walkable.contains(p) && center(*p).distance(target) <= reach)
+            .map(center)
+            .min_by(|a, b| a.distance(from).total_cmp(&b.distance(from)))
+            .unwrap_or(target)
+    }
     pub(super) fn next(&self, from: Pos, to: Pos) -> Option<Pos> {
         let start = tile(from);
         let finish = tile(to);

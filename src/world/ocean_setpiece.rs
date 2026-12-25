@@ -3,7 +3,7 @@ use super::realm_setpieces::Area;
 use super::*;
 use rand::seq::SliceRandom;
 
-use crate::content::game::{IslandOwnership, IslandPlacement, NamedSite, SiteRole};
+use crate::content::game::{IslandPlacement, NamedSite, SiteRole};
 
 fn hermit_radius(x: i32, y: i32) -> f32 {
     ((x as f32 - 16.).powi(2) + ((y as f32 - 14.) * 1.1).powi(2)).sqrt()
@@ -117,7 +117,7 @@ impl World {
                 cell.config.clear();
             }
         }
-        let root = self.spawn_site_actor(
+        self.spawn_site_actor(
             rule.kind,
             Pos {
                 x: area.x as f32 + 16.,
@@ -126,33 +126,21 @@ impl World {
             rule.role,
             false,
         )?;
-        for &IslandPlacement {
-            kind,
-            x,
-            y,
-            ownership,
-        } in placements
-        {
+        for &IslandPlacement { kind, x, y } in placements {
             let pos = Pos {
                 x: (area.x + x) as f32 + 0.5,
                 y: (area.y + y) as f32 + 0.5,
             };
             // Pillars are optional dressing on the preserved shoreline, not quest dependents.
-            if ownership == IslandOwnership::IndependentScenery && !self.walkable(pos) {
+            if !self.walkable(pos) {
                 continue;
             }
-            let id = self.spawn_entity(kind, pos, vec![]).with_context(|| {
+            self.spawn_entity(kind, pos, vec![]).with_context(|| {
                 format!("Island actor {kind:#x} placement failed at offset {x},{y}")
             })?;
-            if ownership == IslandOwnership::Defender {
-                self.set_parent(id, Some(root));
-                let e = self.entities.get_mut(&id).unwrap();
-                e.quest.set(Some(root), id, &mut self.quest_ids);
-            }
         }
         self.setpieces.push(area);
         tracing::info!(
-            root,
             layout = ?self.realm_layout,
             retain_authored_lava,
             x = area.x,

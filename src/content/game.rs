@@ -605,18 +605,11 @@ pub struct NamedSite {
     pub interactive_tiles: BTreeMap<u8, u16>,
     pub evidence: RowOrigin,
 }
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum IslandOwnership {
-    Defender,
-    IndependentScenery,
-}
 #[derive(Clone, Debug, Serialize)]
 pub struct IslandPlacement {
     pub kind: u16,
     pub x: i32,
     pub y: i32,
-    pub ownership: IslandOwnership,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct GameData {
