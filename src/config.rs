@@ -29,6 +29,9 @@ pub struct Config {
     /// Slots within bot_population reserved for level-20 personas, outside the rank mix.
     #[serde(default)]
     pub bot_veterans: usize,
+    /// Nexus trader seats on top of bot_population; see `trader_seats` for the default.
+    #[serde(default)]
+    pub bot_traders: Option<usize>,
     #[serde(default = "default_bot_session_seconds")]
     pub bot_session_seconds: [u64; 2],
     #[serde(default = "rand::random")]
@@ -57,6 +60,18 @@ fn default_shore_bots() -> bool {
 }
 
 impl Config {
+    /// An omitted count means 8 wherever bots run and 8 fit beside the population and the human headroom, otherwise 0.
+    pub fn trader_seats(&self) -> usize {
+        self.bot_traders.unwrap_or(
+            if self.shore_bots
+                && self.max_players >= self.bot_population + 8 + crate::bots::HUMAN_HEADROOM
+            {
+                8
+            } else {
+                0
+            },
+        )
+    }
     pub fn load(args: &[String]) -> Result<(Self, bool)> {
         let mut file = None;
         let mut port = None;
@@ -163,6 +178,7 @@ impl Config {
                 bot_llm: false,
                 bot_population: default_bot_population(),
                 bot_veterans: 0,
+                bot_traders: None,
                 bot_session_seconds: default_bot_session_seconds(),
                 realm_seed: rand::random(),
                 realm_count: default_realm_count(),
@@ -283,9 +299,10 @@ impl Config {
             "development control cannot be enabled behind a public proxy"
         );
         ensure!(
-            !self.shore_bots || self.max_players > self.bot_population,
-            "adventuring bots require capacity for {} bots plus a human",
-            self.bot_population
+            !self.shore_bots || self.max_players > self.bot_population + self.trader_seats(),
+            "bots require capacity for {} adventurers and {} traders plus a human",
+            self.bot_population,
+            self.trader_seats()
         );
         ensure!(
             (30..=86400).contains(&self.bot_session_seconds[0])
@@ -298,8 +315,8 @@ impl Config {
             "bot_veterans cannot exceed bot_population"
         );
         ensure!(
-            self.bot_population <= crate::bots::persona_count(),
-            "bot_population exceeds the {} catalogued personas",
+            self.bot_population + self.trader_seats() <= crate::bots::persona_count(),
+            "bot_population plus bot_traders exceeds the {} catalogued personas",
             crate::bots::persona_count()
         );
         ensure!(
@@ -368,6 +385,28 @@ mod bot_view_tests {
                     .contains("initial realm_count")
             );
         }
+    }
+
+    #[test]
+    fn trader_seats_default_only_where_they_fit_and_an_explicit_count_must_fit() {
+        let (mut config, _) = Config::load(&[]).unwrap();
+        for (max_players, population, seats) in [(80, 50, 8), (66, 50, 8), (65, 50, 0), (16, 4, 0)]
+        {
+            (config.max_players, config.bot_population) = (max_players, population);
+            assert_eq!(config.trader_seats(), seats, "{max_players}/{population}");
+            config.validate(false).unwrap();
+        }
+        (config.max_players, config.bot_population) = (58, 50);
+        config.bot_traders = Some(8);
+        assert!(config.validate(false).is_err(), "no room for a human");
+        config.max_players = 59;
+        config.validate(false).unwrap();
+        config.bot_traders = Some(crate::bots::persona_count());
+        config.max_players = 85;
+        config.shore_bots = false;
+        assert!(config.validate(false).is_err(), "more bots than personas");
+        config.bot_traders = None;
+        assert_eq!(config.trader_seats(), 0, "no bots, no traders");
     }
 
     #[test]

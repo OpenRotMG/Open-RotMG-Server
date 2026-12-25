@@ -126,6 +126,10 @@ async fn decide_before_social(
         held = current.lifecycle.busy
             || current.character.inventory_revision != view.character.inventory_revision;
     }
+    if held {
+        // Waiting for a trade answer is not a blocked route; soaks logged seven false stalls a minute per trader.
+        brain.destination = None;
+    }
     if brain.mind != before {
         let saving = std::time::Instant::now();
         let revision = app.store.save_bot_mind(brain.mind.clone()).await;
@@ -575,6 +579,10 @@ async fn enter_admitted(
     }
     brain.mind.market.name = own_name;
     brain.mind.market.trader = profile.role == persona::Role::Trader;
+    brain.mind.market.seat = profile.seated.then(|| tile(view.position));
+    let vaults = app.store.vaults(view.session.account).await?;
+    let stored = vaults.into_iter().flat_map(|chest| chest.items).collect();
+    brain.mind.market.remember_vault(stored);
     brain.mind.market.observe(&view);
     if let Some(b) = &brain.mind.market.bargain {
         let receipts = app
@@ -586,7 +594,7 @@ async fn enter_admitted(
     brain.mind.future_class = Some(view.character.class);
     brain.mind.bind(&view)?;
     // Live Oct 2026: event deaths used up veterans' level 20s; each persona gets its roster's level 20 back once.
-    if !brain.mind.veteran_alt && !profile.is_guest() {
+    if !brain.mind.veteran_alt && !profile.is_guest() && !profile.seated {
         brain.mind.veteran_alt = true;
         let mut rng = rand::rngs::StdRng::seed_from_u64(persona::seed(profile.identity));
         let (roster, _) = persona::life(&profile, &app.content, &mut rng)?;
@@ -962,10 +970,14 @@ pub(super) async fn launch(
     )
     .await?;
     let ((mut id, mut output, mut sender, mut brain), lists) = result?;
-    app.society
-        .lock()
-        .expect("adventure registry poisoned")
-        .register(account, lists);
+    {
+        let mut society = app.society.lock().expect("adventure registry poisoned");
+        society.register(account, lists);
+        if profile.seated {
+            // Nobody invites a trader on an outing, and it invites nobody.
+            society.cooldown.insert(account, u64::MAX);
+        }
+    }
     let app = app.clone();
     app.thinking.clone().spawn(async move {
         let _entry = entry;
@@ -1207,10 +1219,12 @@ pub(super) async fn launch(
                     }
                     brain.proposing=pending.as_ref().is_some_and(|p|matches!(p.request.plan,Some(adventures::Plan::Invite{..})))
                         || ready_reply.as_ref().is_some_and(|(r,_,_)|matches!(r.plan,Some(adventures::Plan::Invite{..})));
-                    let ending = director::session_due(&app, until, account)
+                    let sold_out = profile.seated && brain.mind.market.sold_out(&view);
+                    let ending = (sold_out || director::session_due(&app, until, account))
                         && pending.is_none() && ready_reply.is_none() && brain.draft.is_none() && director::may_finish(&app, &mut brain, &view);
                     if ending && view.map.template.as_deref() == Some("nexus") {
                         retired = true;
+                        if profile.seated { tracing::info!(account, name = name.as_str(), sold_out, "trader leaving its Nexus seat"); }
                         break;
                     }
                     if view.lifecycle.busy { continue; }

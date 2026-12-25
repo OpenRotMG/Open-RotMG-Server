@@ -1622,17 +1622,17 @@ fn unsellable_gear_leaves_the_vault_for_a_nexus_bag() {
 #[test]
 fn full_bag_does_not_leave_the_realm_to_bank_into_a_full_vault() {
     // Live: 59 of 70 level-20 banking trips came back with the same full bag, every five minutes.
-    let sword = 0xa47;
+    let dagger = 2585;
     for full in [false, true] {
         let (c, mut v) = fixture();
         v.quest = None;
         v.objects.clear();
-        v.character.items[4..].copy_from_slice(&[sword; 8]);
+        v.character.items[4..].copy_from_slice(&[dagger; 8]);
         let (_, mut vault) = fixture();
         vault.map.name = "Vault".into();
         vault.map.template = Some("vault".into());
         vault.objects[0].kind = 0x504;
-        vault.objects[0].contents = vec![if full { sword } else { -1 }; 8];
+        vault.objects[0].contents = vec![if full { dagger } else { -1 }; 8];
         let mut brain = Brain::new(ARCHETYPES[0], &v);
         brain.mind.market.observe(&vault);
         let d = brain.decide(&v, &c).unwrap();
@@ -2452,4 +2452,65 @@ fn bots_do_not_fight_an_invincible_tentacle_spawner() {
     });
     let d = Brain::new(ARCHETYPES[1], &v).decide(&v, &c).unwrap();
     assert_ne!(d.goal, Goal::Fight(3));
+}
+
+#[test]
+fn a_seated_trader_stays_in_the_nexus_and_changes_an_offer_nobody_takes() {
+    let (c, mut v) = fixture();
+    v.map.name = "Nexus".into();
+    v.map.template = Some("nexus".into());
+    v.quest = None;
+    v.character.level = 20;
+    v.character.items[4..7].copy_from_slice(&[2749, 2749, 2585]);
+    v.objects[0].kind = 0x712;
+    v.objects[0].name = "NexusPortal.Medusa (3/72)".into();
+    v.objects[0].position = Pos { x: 12.5, y: 10.5 };
+    v.objects[0].usable = true;
+    let brain = |v: &PlayerView, seated| {
+        let mut brain = Brain::new(
+            Profile {
+                seated,
+                ..ARCHETYPES[0]
+            },
+            v,
+        );
+        brain.mind.market.seat = seated.then(|| tile(v.position));
+        brain
+    };
+    let mut trader = brain(&v, true);
+    let mut offers = BTreeSet::new();
+    let arrival = v.position;
+    for _ in 0..1000 {
+        v.tick += 20;
+        v.time_ms += 1000;
+        v.elapsed_ms += 1000;
+        let d = trader.decide(&v, &c).unwrap();
+        assert!(d.journey.is_none(), "{:?}", d.journey);
+        assert!(!trader.mind.market.sold_out(&v));
+        offers.extend(trader.mind.market.reserved_kind());
+        if let Some(step) = d.movement {
+            v.position = step;
+        }
+        assert!(v.position.distance(arrival) < 10.);
+    }
+    assert_eq!(offers, BTreeSet::from([2585, 2749]));
+    v.character.items[4..].fill(-1);
+    for wait in [1, 61] {
+        assert!(!trader.mind.market.sold_out(&v));
+        v.tick += 20 * wait;
+        v.time_ms += 1000 * wait;
+        v.elapsed_ms += 1000 * wait;
+        assert!(trader.decide(&v, &c).unwrap().journey.is_none());
+    }
+    assert!(trader.mind.market.sold_out(&v));
+    v.position = arrival;
+    let mut adventurer = brain(&v, false);
+    let left = (0..30).any(|_| {
+        v.tick += 20;
+        v.time_ms += 1000;
+        v.elapsed_ms += 1000;
+        assert!(trader.decide(&v, &c).unwrap().journey.is_none());
+        adventurer.decide(&v, &c).unwrap().journey.is_some()
+    });
+    assert!(left, "an adventurer takes the same Realm portal");
 }

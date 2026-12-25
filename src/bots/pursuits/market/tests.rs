@@ -37,7 +37,7 @@ fn quotes_and_fairness_share_ranges_and_native_whole_item_bounds() {
         bounded_quote(&goods(1826, 1), &goods(LIFE, 8), &c),
         Some([goods(1826, 1), goods(LIFE, 2)])
     );
-    for kind in [2612, 2721, 2727, 2806, 2784, 2878, 65535, -1] {
+    for kind in [2721, 2727, 2806, 2784, 2878, 65535, -1] {
         assert!(bounded_quote(&goods(kind, 8), &goods(DEFENSE, 8), &c).is_none());
         assert!(!fair(&[goods(DEFENSE, 1), goods(kind, 1)], &c));
     }
@@ -406,6 +406,36 @@ fn nexus_peer(stock: [i32; 8]) -> (Content, PlayerView) {
     (c, v)
 }
 
+#[test]
+fn a_trader_out_of_sight_of_the_vault_portal_walks_back_to_where_it_arrived() {
+    let (c, mut v) = nexus_peer([-1; 8]);
+    let grid = Grid::terrain(&v);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(73);
+    let arrival = v.position;
+    let mut market = Market {
+        name: "Trader".into(),
+        seat: Some(tile(arrival)),
+        vault: Some(vec![2749; 8]),
+        ..Market::default()
+    };
+    v.position.x += 5.;
+    for _ in 0..20 {
+        // Live-like soak: a trader stood frozen for 39 minutes, opening a session on every decision.
+        let d = market.decide(&v, &c, None, &grid, &mut rng).unwrap();
+        assert!(market.preparing && market.session.is_some());
+        v.position = d.unwrap().movement.expect("walks back");
+        if v.position.distance(center(tile(arrival))) <= 1. {
+            break;
+        }
+    }
+    let portal = &mut v.objects[0];
+    (portal.kind, portal.account, portal.usable) = (0x720, None, true);
+    portal.equipped.clear();
+    portal.position.x += 3.;
+    let d = market.decide(&v, &c, None, &grid, &mut rng).unwrap();
+    assert_eq!(d.unwrap().goal, Goal::Portal(9));
+}
+
 fn peer_said(text: &str) -> Packet {
     let mut w = crate::wire::Writer::new();
     w.utf("Peer").i32(9).i32(0).u8(5).utf("").utf(text).utf("");
@@ -697,7 +727,8 @@ fn a_buyer_fetches_saved_potions_from_its_vault_for_a_wanted_item() {
     );
     let offer = buyer.quote.clone().expect("a purchase paid from the Vault");
     assert_eq!((offer[0].kind, offer[1].kind), (SPEED, bow));
-    assert!(buyer.sought && buyer.outgoing.is_none());
+    assert!(buyer.sought);
+    assert_eq!(buyer.outgoing.as_ref().unwrap().text, "brb vault");
     assert_eq!(
         buyer.quote(&v, &c, None).unwrap(),
         Some(offer),

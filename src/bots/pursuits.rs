@@ -120,6 +120,13 @@ impl Mind {
         );
         Ok(())
     }
+    /// A trader sells whatever it owns instead of saving for one item.
+    pub(super) fn item_target(&self) -> Option<i32> {
+        self.intentions
+            .as_ref()
+            .filter(|_| self.market.seat.is_none())
+            .and_then(|i| i.item_target())
+    }
     pub(super) fn end(&mut self, reason: &str) {
         if let Some(intentions) = &mut self.intentions {
             intentions.end(reason);
@@ -140,8 +147,7 @@ impl Mind {
             .expect("validated intentions")
             .bind(v);
         self.market.bind();
-        self.market
-            .set_target(self.intentions.as_ref().and_then(|i| i.item_target()));
+        self.market.set_target(self.item_target());
         self.social.bind();
         self.events.bind();
         self.character = Some(v.session.character);

@@ -196,7 +196,7 @@ impl Market {
                     && v.objects.iter().any(|p| p.kind == 0x720 && p.usable)
             }
             ReplyKind::Fetch(q) => {
-                self.sought
+                self.errand.is_some()
                     && self.quote(v, c, future)?.as_ref() == Some(q)
                     && v.objects.iter().any(|p| p.kind == 0x720 && p.usable)
             }

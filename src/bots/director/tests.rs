@@ -108,9 +108,16 @@ async fn population_skips_a_persona_whose_earlier_session_still_holds_the_accoun
         .map(|p| (p.identity, app.world.clock.now() + Duration::from_secs(60)))
         .collect();
     // Live: "account already has an active session" here terminated the bot-population worker.
-    fill(&app, &done, &mut online, &mut BTreeSet::new(), &resting)
-        .await
-        .unwrap();
+    fill(
+        &app,
+        &done,
+        &mut online,
+        &mut BTreeSet::new(),
+        &Traders::default(),
+        &resting,
+    )
+    .await
+    .unwrap();
     assert!(online.is_empty());
     drop(held);
 }
@@ -138,6 +145,7 @@ async fn drain_blocks_population_writes_and_shutdown_is_not_a_critical_exit() {
         &mut departed,
         &mut online,
         &mut BTreeSet::new(),
+        &mut Traders::default(),
         &mut resting,
     )
     .await
@@ -266,6 +274,7 @@ async fn ordinary_session_logout_and_reopen_preserve_career_and_selected_living_
             &mut departed,
             &mut online,
             &mut BTreeSet::new(),
+            &mut Traders::default(),
             &mut resting,
         )
         .await
@@ -504,9 +513,16 @@ async fn veteran_slots_admit_only_level_20s_beyond_the_rank_mix() {
     (app.bot_population, app.bot_veterans) = (3, 2);
     let (done, _departed) = mpsc::channel(3);
     let (mut online, mut veterans) = (BTreeMap::new(), BTreeSet::new());
-    fill(&app, &done, &mut online, &mut veterans, &BTreeMap::new())
-        .await
-        .unwrap();
+    fill(
+        &app,
+        &done,
+        &mut online,
+        &mut veterans,
+        &Traders::default(),
+        &BTreeMap::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!((online.len(), veterans.len()), (3, 2));
     for profile in persona::PERSONAS
         .iter()
@@ -536,9 +552,16 @@ async fn missing_level_20s_do_not_starve_the_rank_bands() {
     }
     let (done, _departed) = mpsc::channel(3);
     let (mut online, mut veterans) = (BTreeMap::new(), BTreeSet::new());
-    fill(&app, &done, &mut online, &mut veterans, &resting)
-        .await
-        .unwrap();
+    fill(
+        &app,
+        &done,
+        &mut online,
+        &mut veterans,
+        &Traders::default(),
+        &resting,
+    )
+    .await
+    .unwrap();
     assert!(veterans.is_empty());
     assert_eq!(online.len(), targets(1).iter().sum::<usize>());
     app.shutdown.send_replace(true);
@@ -555,6 +578,7 @@ async fn bots_leave_admission_headroom_for_humans() {
         &done,
         &mut online,
         &mut BTreeSet::new(),
+        &Traders::default(),
         &BTreeMap::new(),
     )
     .await
@@ -574,16 +598,33 @@ async fn bots_leave_admission_headroom_for_humans() {
 #[test]
 fn bots_yield_exactly_the_human_headroom_deficit() {
     let online = BTreeMap::from([("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
+    let mut traders = Traders::default();
     let none = BTreeSet::new();
-    assert!(yielders(72 - HUMAN_HEADROOM, 72, &online, &none).is_empty());
-    assert!(yielders(60, 72, &online, &none).is_empty());
+    assert!(yielders(72 - HUMAN_HEADROOM, 72, 0, &online, &traders, &none).is_empty());
+    assert!(yielders(60, 72, 0, &online, &traders, &none).is_empty());
     let full = 72 - HUMAN_HEADROOM;
-    assert_eq!(yielders(full + 4, 72, &online, &none), [1, 2, 3, 4]);
-    assert_eq!(yielders(full + 2, 72, &online, &none), [1, 2]);
     assert_eq!(
-        yielders(full + 2, 72, &online, &BTreeSet::from([1])),
+        yielders(full + 4, 72, 0, &online, &traders, &none),
+        [1, 2, 3, 4]
+    );
+    assert_eq!(yielders(full + 2, 72, 0, &online, &traders, &none), [1, 2]);
+    assert_eq!(
+        yielders(full + 2, 72, 0, &online, &traders, &BTreeSet::from([1])),
         [2],
         "bots already yielding count toward the deficit"
+    );
+    traders
+        .seated
+        .extend([("e", (5, BTreeSet::new())), ("f", (6, BTreeSet::new()))]);
+    assert_eq!(
+        yielders(full + 3, 72, 0, &online, &traders, &none),
+        [5, 6, 1],
+        "traders leave before adventurers"
+    );
+    assert_eq!(
+        yielders(full, 72, 1, &online, &traders, &none),
+        [5],
+        "a trader makes room for an adventurer who cannot log in, an adventurer does not"
     );
 }
 
@@ -594,11 +635,102 @@ async fn yielding_bot_session_becomes_due_before_its_deadline() {
     let _claim = app.try_claim(5).unwrap().unwrap();
     let later = Some(app.world.clock.now() + Duration::from_secs(3600));
     assert!(!session_due(&app, later, 5));
-    yield_capacity(&app, &BTreeMap::from([("a", 5)]));
+    yield_capacity(&app, &BTreeMap::from([("a", 5)]), &Traders::default());
     assert!(session_due(&app, later, 5));
     assert!(
         !session_due(&app, None, 5),
         "human sessions have no deadline"
     );
+    app.shutdown.send_replace(true);
+}
+
+/// Every catalogued persona has played before, as on the live server.
+async fn played(app: &App) {
+    for profile in persona::PERSONAS.iter() {
+        let character = runtime::persona_character(app, *profile).await.unwrap();
+        let mut mind = pursuits::Mind::new(character.account);
+        mind.character = Some(character.id);
+        app.store.save_bot_mind(mind).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_goods() {
+    let (dir, mut app) = crate::server::test_app();
+    app.world.clock.set_paused(true);
+    (app.bot_population, app.bot_veterans) = (50, 10);
+    (app.bot_traders, app.max_players) = (8, 80);
+    app.world
+        .in_world(-2)
+        .call(|w| {
+            w.max_players = 80;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    played(&app).await;
+    let (done, _departed) = mpsc::channel(58);
+    let (mut online, mut veterans) = (BTreeMap::new(), BTreeSet::new());
+    let (mut traders, resting) = (Traders::default(), BTreeMap::new());
+    fill(&app, &done, &mut online, &mut veterans, &traders, &resting)
+        .await
+        .unwrap();
+    seat_traders(&app, &done, &online, &mut traders, &resting)
+        .await
+        .unwrap();
+    assert_eq!(
+        (online.len(), veterans.len(), traders.seated.len()),
+        (50, 10, 8)
+    );
+    assert_eq!(app.owners.lock().unwrap().len(), 58);
+    let kinds: BTreeSet<_> = traders
+        .seated
+        .values()
+        .flat_map(|(_, kinds)| kinds)
+        .collect();
+    assert!(kinds.len() >= 3, "traders sell a mix: {kinds:?}");
+    let mut free = Vec::new();
+    for profile in persona::PERSONAS.iter() {
+        if let Some((character, _)) = tradeable(&app, *profile).await.unwrap() {
+            assert!(
+                !online.contains_key(profile.identity)
+                    && !traders.seated.contains_key(profile.identity)
+            );
+            free.push((*profile, character));
+        }
+    }
+    let (profile, character) = free.pop().expect("an offline owner of goods");
+    let mut items = character.items.clone();
+    items[4..].fill(-1);
+    let db = rusqlite::Connection::open(dir.join("game.db")).unwrap();
+    db.execute(
+        "UPDATE vaults SET items='[-1,-1,-1,-1,-1,-1,-1,-1]' WHERE account=?1",
+        [character.account],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE characters SET items=?2 WHERE id=?1",
+        rusqlite::params![character.id, serde_json::to_string(&items).unwrap()],
+    )
+    .unwrap();
+    assert!(
+        tradeable(&app, profile).await.unwrap().is_none(),
+        "worn gear is not stock"
+    );
+    // Nobody left to seat: the next attempts skip the scan until someone could have changed that.
+    app.bot_traders = persona::PERSONAS.len();
+    app.max_players = 85;
+    let waiting = persona::PERSONAS
+        .iter()
+        .map(|p| (p.identity, app.world.clock.now() + Duration::from_secs(60)))
+        .collect();
+    seat_traders(&app, &done, &online, &mut traders, &waiting)
+        .await
+        .unwrap();
+    assert!(traders.exhausted.is_some());
+    seat_traders(&app, &done, &online, &mut traders, &resting)
+        .await
+        .unwrap();
+    assert_eq!(traders.seated.len(), 8);
     app.shutdown.send_replace(true);
 }

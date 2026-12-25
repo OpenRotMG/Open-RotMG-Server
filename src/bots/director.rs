@@ -1,5 +1,6 @@
 use super::*;
 use crate::server::{App, lifecycle};
+use crate::store::Character;
 use rand::seq::SliceRandom;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -9,7 +10,15 @@ mod tests;
 
 // Dec 7 2026: 22 humans + 50 bots filled max_players=72 and humans were refused "development world full".
 // Dec 18 2026: yielding bots took 4.5 min median (9.5 min p90) to leave via Nexus; 4 slots let 32 logins in 4 h hit "world full".
-const HUMAN_HEADROOM: usize = 8;
+pub(crate) const HUMAN_HEADROOM: usize = 8;
+
+#[derive(Default)]
+struct Traders {
+    /// By identity: the account and the kinds it could offer when it logged in.
+    seated: BTreeMap<&'static str, (i32, BTreeSet<i32>)>,
+    /// When a full scan last found nobody for the remaining seats.
+    exhausted: Option<Instant>,
+}
 
 pub(super) struct Departure {
     pub profile: Profile,
@@ -49,6 +58,7 @@ async fn fill(
     done: &mpsc::Sender<Departure>,
     online: &mut BTreeMap<&'static str, i32>,
     veterans: &mut BTreeSet<&'static str>,
+    traders: &Traders,
     resting: &BTreeMap<&'static str, Instant>,
 ) -> Result<()> {
     if online.len() >= app.bot_population {
@@ -69,6 +79,7 @@ async fn fill(
     let mut candidates = Vec::new();
     for profile in profiles {
         if online.contains_key(profile.identity)
+            || traders.seated.contains_key(profile.identity)
             || resting
                 .get(profile.identity)
                 .is_some_and(|until| *until > app.world.clock.now())
@@ -179,54 +190,10 @@ async fn fill(
             );
             continue;
         }
-        // Bots only use admission capacity beyond a few slots kept free for human logins.
-        let claimed = app
-            .owners
-            .lock()
-            .expect("ownership registry poisoned")
-            .len();
-        if claimed + HUMAN_HEADROOM >= app.max_players {
-            tracing::warn!(
-                online = online.len(),
-                target = app.bot_population,
-                claimed,
-                capacity = app.max_players,
-                headroom = HUMAN_HEADROOM,
-                "population below target: keeping slots free for human logins"
-            );
-            break;
-        }
-        let Some(owner) = app.try_claim(account)? else {
-            tracing::warn!(
-                online = online.len(),
-                target = app.bot_population,
-                "population below target: player admission capacity occupied"
-            );
-            break;
-        };
-        // Logins begin in Nexus; the bot must choose and enter a published Realm portal.
-        if let Err(error) = runtime::launch(
-            app,
-            profile,
-            character,
-            (-2, None),
-            None,
-            owner,
-            Some(done.clone()),
-        )
-        .await
-        {
-            if error
-                .downcast_ref::<crate::store::Rejected>()
-                .is_some_and(|r| r.0 == "persona name is already in use")
-            {
-                tracing::info!(
-                    name = profile.name,
-                    "persona name claimed during admission; remaining offline"
-                );
-                continue;
-            }
-            return Err(error);
+        match login(app, done, profile, character, 0).await? {
+            Login::Entered => {}
+            Login::NameTaken => continue,
+            Login::Full => break,
         }
         online.insert(profile.identity, account);
         if veteran {
@@ -257,12 +224,210 @@ async fn fill(
     Ok(())
 }
 
+enum Login {
+    Entered,
+    NameTaken,
+    Full,
+}
+
+async fn login(
+    app: &App,
+    done: &mpsc::Sender<Departure>,
+    profile: Profile,
+    character: Character,
+    reserved: usize,
+) -> Result<Login> {
+    // Bots only use admission capacity beyond a few slots kept free for human logins.
+    let claimed = app
+        .owners
+        .lock()
+        .expect("ownership registry poisoned")
+        .len();
+    if claimed + HUMAN_HEADROOM + reserved >= app.max_players {
+        tracing::warn!(
+            claimed,
+            capacity = app.max_players,
+            headroom = HUMAN_HEADROOM,
+            reserved,
+            trader = profile.seated,
+            "population below target: keeping slots free for human logins"
+        );
+        return Ok(Login::Full);
+    }
+    let Some(owner) = app.try_claim(character.account)? else {
+        tracing::warn!(
+            claimed,
+            trader = profile.seated,
+            "population below target: player admission capacity occupied"
+        );
+        return Ok(Login::Full);
+    };
+    // Logins begin in Nexus; the bot must choose and enter a published Realm portal.
+    let entered = runtime::launch(
+        app,
+        profile,
+        character,
+        (-2, None),
+        None,
+        owner,
+        Some(done.clone()),
+    )
+    .await;
+    match entered {
+        Ok(()) => Ok(Login::Entered),
+        Err(error)
+            if error
+                .downcast_ref::<crate::store::Rejected>()
+                .is_some_and(|r| r.0 == "persona name is already in use") =>
+        {
+            tracing::info!(
+                name = profile.name,
+                "persona name claimed during admission; remaining offline"
+            );
+            Ok(Login::NameTaken)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The living character an offline persona last played and the units of each kind it could offer.
+async fn tradeable(app: &App, profile: Profile) -> Result<Option<(Character, BTreeMap<i32, u8>)>> {
+    let Some(account) = app.store.shore_account(profile.identity.into()).await? else {
+        return Ok(None);
+    };
+    let held = app
+        .owners
+        .lock()
+        .expect("ownership registry poisoned")
+        .contains_key(&account);
+    if held {
+        return Ok(None);
+    }
+    let mind = app.store.bot_mind(account).await?;
+    let Some(id) = mind.and_then(|mind| mind.character) else {
+        return Ok(None);
+    };
+    if !app.store.source_character_alive(account, id).await? {
+        return Ok(None);
+    }
+    let character = app.store.load(account, id).await?;
+    let vaults = app.store.vaults(account).await?;
+    let stock = vaults.into_iter().flat_map(|chest| chest.items).collect();
+    let view = PlayerView::offline(&character, &app.content, app.world.clock.now())?;
+    let offers = pursuits::market::Market::offers(&view, &app.content, stock)?;
+    Ok((!offers.is_empty()).then_some((character, offers)))
+}
+
+/// Traders sit on top of the adventuring population and take only what it left.
+async fn seat_traders(
+    app: &App,
+    done: &mpsc::Sender<Departure>,
+    online: &BTreeMap<&'static str, i32>,
+    traders: &mut Traders,
+    resting: &BTreeMap<&'static str, Instant>,
+) -> Result<()> {
+    let now = app.world.clock.now();
+    // Slots still owed to adventurers stay free; `fill` has already had first pick of the personas.
+    let missing = app.bot_population.saturating_sub(online.len());
+    let claimed = app
+        .owners
+        .lock()
+        .expect("ownership registry poisoned")
+        .len();
+    if traders.seated.len() >= app.bot_traders
+        || claimed + HUMAN_HEADROOM + missing >= app.max_players
+        || traders.exhausted.is_some_and(|at| {
+            now < at + Duration::from_secs(5 * 60)
+                && !resting.values().any(|until| (at..=now).contains(until))
+        })
+    {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let mut profiles = persona::PERSONAS.clone();
+    profiles.retain(|p| {
+        !online.contains_key(p.identity)
+            && !traders.seated.contains_key(p.identity)
+            && resting.get(p.identity).is_none_or(|until| *until <= now)
+    });
+    profiles.shuffle(&mut rand::thread_rng());
+    let mut stocked = Vec::new();
+    for &profile in &profiles {
+        if let Some((character, offers)) = tradeable(app, profile).await? {
+            stocked.push((profile, character, offers));
+        }
+    }
+    tracing::info!(
+        open = app.bot_traders - traders.seated.len(),
+        offline = profiles.len(),
+        stocked = stocked.len(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "trader candidates checked"
+    );
+    traders.exhausted = None;
+    while traders.seated.len() < app.bot_traders {
+        let seated: BTreeSet<i32> = traders
+            .seated
+            .values()
+            .flat_map(|(_, kinds)| kinds)
+            .copied()
+            .collect();
+        // Kinds nobody seated has count double, so the stands differ; one lone item only fills an empty seat.
+        let Some(index) = (0..stocked.len()).max_by_key(|index| {
+            let offers = &stocked[*index].2;
+            let units: usize = offers.values().map(|units| usize::from(*units)).sum();
+            let fresh = offers.keys().filter(|kind| !seated.contains(kind)).count();
+            (units >= 2, 2 * fresh + units.min(8))
+        }) else {
+            tracing::warn!(
+                traders = traders.seated.len(),
+                target = app.bot_traders,
+                "trader seats unfilled: no other offline persona owns goods it can trade"
+            );
+            traders.exhausted = Some(now);
+            break;
+        };
+        let (profile, character, offers) = stocked.swap_remove(index);
+        let (account, name, level) = (character.account, character.name.clone(), character.level);
+        let seat = Profile {
+            seated: true,
+            ..profile
+        };
+        match login(app, done, seat, character, missing).await? {
+            Login::Entered => {}
+            Login::NameTaken => continue,
+            Login::Full => break,
+        }
+        let sells = offers
+            .iter()
+            .map(|(kind, units)| {
+                let name = &app.content.get(u16::try_from(*kind)?)?.name;
+                Ok(format!("{units} {name}"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        tracing::info!(
+            account,
+            name,
+            level,
+            profile = profile.identity,
+            ?sells,
+            traders = traders.seated.len() + 1,
+            target = app.bot_traders,
+            "trader took a Nexus seat"
+        );
+        let kinds = offers.into_keys().collect();
+        traders.seated.insert(profile.identity, (account, kinds));
+    }
+    Ok(())
+}
+
 async fn maintain(
     app: &App,
     done: &mpsc::Sender<Departure>,
     departed: &mut mpsc::Receiver<Departure>,
     online: &mut BTreeMap<&'static str, i32>,
     veterans: &mut BTreeSet<&'static str>,
+    traders: &mut Traders,
     resting: &mut BTreeMap<&'static str, Instant>,
 ) -> Result<()> {
     let stopping = lifecycle::drain::stopping(app);
@@ -288,6 +453,9 @@ async fn maintain(
                     }
                     online.remove(exit.profile.identity);
                     veterans.remove(exit.profile.identity);
+                    if traders.seated.remove(exit.profile.identity).is_some() {
+                        traders.exhausted = None;
+                    }
                     resting.insert(
                         exit.profile.identity,
                         app.world.clock.now() + Duration::from_secs(20 * 60),
@@ -297,11 +465,13 @@ async fn maintain(
                         account = exit.account,
                         retired = exit.retire,
                         online = online.len(),
+                        traders = traders.seated.len(),
                         "inhabitant session ended"
                     );
                 }
-                yield_capacity(app, online);
-                fill(app, done, online, veterans, resting).await
+                yield_capacity(app, online, traders);
+                fill(app, done, online, veterans, traders, resting).await?;
+                seat_traders(app, done, online, traders, resting).await
             })
             .await
     }
@@ -329,30 +499,48 @@ async fn maintain(
 fn yielders(
     claimed: usize,
     capacity: usize,
+    missing: usize,
     online: &BTreeMap<&'static str, i32>,
+    traders: &Traders,
     yielding: &BTreeSet<i32>,
 ) -> Vec<i32> {
     // Yielding bots still hold their claim until they leave from Nexus; ask only for the remainder.
-    let deficit = (claimed + HUMAN_HEADROOM)
-        .saturating_sub(capacity)
-        .saturating_sub(yielding.len());
-    online
+    let deficit = |wanted: usize| {
+        (claimed + HUMAN_HEADROOM + wanted)
+            .saturating_sub(capacity)
+            .saturating_sub(yielding.len())
+    };
+    let staying = |account: &i32| !yielding.contains(account);
+    // Traders leave before any adventurer, and also for adventurers who found no slot to log back in.
+    let mut asked: Vec<i32> = traders
+        .seated
         .values()
-        .copied()
-        .filter(|account| !yielding.contains(account))
-        .take(deficit)
-        .collect()
+        .map(|(account, _)| *account)
+        .filter(staying)
+        .take(deficit(missing))
+        .collect();
+    let rest = deficit(0).saturating_sub(asked.len());
+    asked.extend(online.values().copied().filter(staying).take(rest));
+    asked
 }
 
 // Dec 17 2026: bots refilled after a restart before humans returned; 78 human logins were refused "world full".
-fn yield_capacity(app: &App, online: &BTreeMap<&'static str, i32>) {
+fn yield_capacity(app: &App, online: &BTreeMap<&'static str, i32>, traders: &Traders) {
     let claimed = app
         .owners
         .lock()
         .expect("ownership registry poisoned")
         .len();
     let mut society = app.society.lock().expect("adventure registry poisoned");
-    let accounts = yielders(claimed, app.max_players, online, &society.yielding);
+    let missing = app.bot_population.saturating_sub(online.len());
+    let accounts = yielders(
+        claimed,
+        app.max_players,
+        missing,
+        online,
+        traders,
+        &society.yielding,
+    );
     if accounts.is_empty() {
         return;
     }
@@ -360,6 +548,7 @@ fn yield_capacity(app: &App, online: &BTreeMap<&'static str, i32>) {
         claimed,
         capacity = app.max_players,
         headroom = HUMAN_HEADROOM,
+        missing,
         yielding = accounts.len(),
         "bots yielding capacity to human logins"
     );
@@ -385,9 +574,17 @@ pub(super) fn session_due(app: &App, until: Option<Instant>, account: i32) -> bo
 }
 
 pub(super) async fn start(app: &App) -> Result<()> {
-    let (done, mut departed) = mpsc::channel(app.bot_population.max(1));
+    tracing::info!(
+        population = app.bot_population,
+        veterans = app.bot_veterans,
+        traders = app.bot_traders,
+        capacity = app.max_players,
+        "bot population configured"
+    );
+    let (done, mut departed) = mpsc::channel((app.bot_population + app.bot_traders).max(1));
     let mut online = BTreeMap::new();
     let mut veterans = BTreeSet::new();
+    let mut traders = Traders::default();
     let mut resting = BTreeMap::new();
     maintain(
         app,
@@ -395,6 +592,7 @@ pub(super) async fn start(app: &App) -> Result<()> {
         &mut departed,
         &mut online,
         &mut veterans,
+        &mut traders,
         &mut resting,
     )
     .await?;
@@ -420,6 +618,7 @@ pub(super) async fn start(app: &App) -> Result<()> {
                     &mut departed,
                     &mut online,
                     &mut veterans,
+                    &mut traders,
                     &mut resting,
                 )
                 .await?;
@@ -443,14 +642,7 @@ pub(super) fn may_finish(app: &App, brain: &mut Brain, v: &PlayerView) -> bool {
 fn can_finish(brain: &Brain, v: &PlayerView) -> bool {
     !v.lifecycle.busy
         && !brain.mind.social.gift_active()
-        && brain.mind.market.incoming.is_none()
-        && brain.mind.market.trade.is_none()
-        && brain
-            .mind
-            .market
-            .bargain
-            .as_ref()
-            .is_none_or(|b| b.resolution.is_some())
+        && !brain.mind.market.engaged()
         && brain.agreement.is_none()
         && (brain.companion.is_none() || brain.invitation_until <= v.time_ms)
         && brain

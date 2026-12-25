@@ -113,7 +113,7 @@ pub struct PlayerView {
     pub throws: Vec<VisibleThrow>,
     pub dungeon_entries: Vec<ObservedDungeonEntry>,
 }
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct MapInfo {
     pub name: String,
     #[serde(skip)]
@@ -131,7 +131,7 @@ pub struct MapInfo {
     #[serde(skip)]
     pub godland_tiles: Arc<BTreeSet<(i16, i16)>>,
 }
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct OwnCharacter {
     pub conditions: i32,
     pub class: u16,
@@ -149,7 +149,7 @@ pub struct OwnCharacter {
     pub ability_ready_ms: u64,
     pub pet_kind: Option<u16>,
 }
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct Lifecycle {
     pub alive: bool,
     pub death_pending: bool,
@@ -158,9 +158,10 @@ pub struct Lifecycle {
     pub quarantined: bool,
     pub output: OutputState,
 }
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputState {
+    #[default]
     Detached,
     Live,
     Lost,
@@ -227,6 +228,45 @@ pub struct VisibleProjectile {
     pub armor_piercing: bool,
 }
 
+impl PlayerView {
+    /// A saved character between sessions, for judging what it owns by live rules.
+    pub(crate) fn offline(ch: &Character, content: &Content, clock_at: Instant) -> Result<Self> {
+        Ok(Self {
+            inputs: None,
+            session: Session {
+                world: 0,
+                player: 0,
+                account: ch.account,
+                character: ch.id,
+            },
+            tick: 0,
+            time_ms: 0,
+            clock_at,
+            bot_damage_3s: 0,
+            volley_margin_ms: Arc::default(),
+            recent_market_peers: vec![],
+            elapsed_ms: 0,
+            position: Pos { x: 0., y: 0. },
+            quest: None,
+            map: MapInfo::default(),
+            character: OwnCharacter {
+                class: ch.class,
+                level: ch.level,
+                stats: ch.effective(content)?,
+                base_stats: ch.base,
+                items: ch.items.clone(),
+                ..OwnCharacter::default()
+            },
+            lifecycle: Lifecycle::default(),
+            tiles: Arc::default(),
+            objects: vec![],
+            player_markers: vec![],
+            projectiles: vec![],
+            throws: vec![],
+            dungeon_entries: vec![],
+        })
+    }
+}
 impl Directory {
     pub fn player_view(&self, id: i32) -> Result<PlayerView> {
         let scope = self.location(id)?;
