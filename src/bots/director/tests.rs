@@ -778,8 +778,8 @@ async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_
     app.shutdown.send_replace(true);
 }
 
-#[test]
-fn trader_seats_follow_the_config_file_and_survive_a_bad_one() {
+#[tokio::test]
+async fn trader_seats_follow_the_config_file_and_survive_a_bad_one() {
     let (dir, mut app) = crate::server::test_app();
     (app.bot_population, app.max_players, app.bot_traders) = (60, 120, 8);
     let file = dir.join("config.json");
@@ -807,4 +807,5 @@ fn trader_seats_follow_the_config_file_and_survive_a_bad_one() {
         (app.bot_traders, app.max_players, app.bot_population),
         (0, 120, 60)
     );
+    app.shutdown.send_replace(true);
 }
