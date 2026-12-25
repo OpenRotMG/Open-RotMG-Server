@@ -124,6 +124,8 @@ pub(super) struct Runtime {
     poisons: Vec<combat::Poison>,
     births: Vec<spawn::Birth>,
     motions: BTreeMap<Token, Motion>,
+    /// Where each strayed actor is heading home, and when it may look again.
+    returns: std::cell::RefCell<BTreeMap<Token, (Pos, u64)>>,
     deadlines: BTreeMap<Token, (u64, Deadline)>,
     orders: BTreeMap<(i32, u32), Published>,
     tags: BTreeSet<u32>,
@@ -185,6 +187,7 @@ impl Runtime {
             poisons: vec![],
             births: vec![],
             motions: BTreeMap::new(),
+            returns: std::cell::RefCell::default(),
             deadlines: BTreeMap::new(),
             orders: BTreeMap::new(),
             tags: BTreeSet::new(),
@@ -1604,6 +1607,7 @@ impl behavior::World for World {
             Effect::ForgetLocal(token) => {
                 self.xml.protectors.remove(&token);
                 self.xml.motions.remove(&token);
+                self.xml.returns.get_mut().remove(&token);
                 self.xml.deadlines.remove(&token);
                 self.xml.auras.retain(|(t, _, _)| *t != token);
                 self.xml_refresh_auras();

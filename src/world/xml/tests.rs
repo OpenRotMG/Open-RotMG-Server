@@ -1406,6 +1406,64 @@ fn slow_npc_phase_reports_the_next_tick_by_actor_kind() {
 }
 
 #[test]
+fn strayed_god_keeps_one_way_home_for_twenty_seconds() -> Result<()> {
+    const DEMON: u16 = 0x651;
+    let mut map = flat_map(128);
+    let mut elevation = vec![0u8; map.cells.len()];
+    elevation[64 * 128 + 100] = 254;
+    map.elevation = Some(elevation.clone().into());
+    let mut w = World::in_domain(
+        Arc::new(crate::world::test_content()),
+        Arc::new(map),
+        WorldDomain::Realm,
+    )?;
+    let id = spawn(&mut w, DEMON, 64.5, 64.5);
+    let game = w.content.game.clone().unwrap();
+    let climb = (game.definitions[&DEMON].states.iter())
+        .flat_map(|s| &s.behaviors)
+        .find(|b| b.kind == K::StayAbove)
+        .unwrap();
+    let token = Token {
+        scope: Scope {
+            identity: w.xml_identity(id)?,
+            issuer: id,
+            order: None,
+            listener: None,
+            generation: 0,
+        },
+        local: climb.local,
+    };
+    let goal = |w: &World, x: f32| {
+        w.xml_return_goal(climb, Pos { x, y: 64.5 }, DEMON, token)
+            .map(|p| p.map(|p| (p.x, p.y)))
+    };
+    let raise = |w: &mut World, elevation: &[u8]| -> Result<()> {
+        let map = Arc::make_mut(&mut w.map);
+        map.elevation = Some(elevation.to_vec().into());
+        w.xml.elevation_blocks = environment::ElevationBlocks::new(&w.map)?;
+        Ok(())
+    };
+    assert_eq!(goal(&w, 64.5)?, Some((100.5, 64.5)));
+    elevation[64 * 128 + 70] = 254;
+    raise(&mut w, &elevation)?;
+    w.now += 19_999;
+    assert_eq!(goal(&w, 64.5)?, Some((100.5, 64.5)), "no search yet");
+    w.now += 1;
+    assert_eq!(goal(&w, 64.5)?, Some((70.5, 64.5)));
+    assert_eq!(goal(&w, 70.5)?, None, "home again");
+    assert!(w.xml.returns.borrow().is_empty());
+    // Arriving somewhere that is no longer high enough looks again at once.
+    assert_eq!(goal(&w, 64.5)?, Some((70.5, 64.5)));
+    elevation[64 * 128 + 70] = 0;
+    raise(&mut w, &elevation)?;
+    assert_eq!(goal(&w, 70.5)?, Some((100.5, 64.5)));
+    w.remove_entity(id);
+    w.xml_step()?;
+    assert!(w.xml.returns.borrow().is_empty(), "the dead keep no memory");
+    Ok(())
+}
+
+#[test]
 fn sheep_without_grass_search_the_map_once_a_second() -> Result<()> {
     const SHEEP: u16 = 0x1ff;
     let mut w = flat_nonrealm(Arc::new(crate::world::test_content()));
