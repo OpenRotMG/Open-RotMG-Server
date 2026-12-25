@@ -548,6 +548,9 @@ impl World {
             .map(|(_, (at, _))| *at)
             .min()
     }
+    pub(super) fn xml_deadlines(&self) -> impl Iterator<Item = (i32, u64)> {
+        (self.xml.deadlines.iter()).map(|(token, (at, _))| (token.scope.identity.actor, *at))
+    }
     pub(super) fn xml_terminal_pending(&self, id: i32) -> bool {
         self.xml.retry_terminals.contains(&id)
     }

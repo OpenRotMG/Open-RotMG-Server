@@ -25,6 +25,7 @@ pub(crate) mod spectator;
 
 mod cell_index;
 pub(crate) mod chat;
+mod closing;
 #[cfg(test)]
 mod community_postclear_audit;
 
@@ -340,6 +341,8 @@ pub struct Player {
     account_lists: AccountLists,
     pub(crate) presentation: AccountPresentation,
     legendary: bool,
+    /// Self-declared Easy Client session; conveniences only, never authority.
+    pub(crate) easy: bool,
     paused: bool,
     pub(crate) controller: Controller,
     pub(crate) native_update_acked: bool,
@@ -1004,6 +1007,8 @@ pub struct World {
     #[cfg(test)]
     pub(crate) hits_by_source: std::collections::BTreeMap<u16, (u32, i32)>,
     bag_expiry: BTreeMap<i32, u64>,
+    /// When each vanishing bag or portal starts its next warning flash.
+    closing: BTreeMap<i32, u64>,
     cleared: bool,
     clear_exit: Option<i32>,
     vaults: BTreeMap<i32, Vault>,
@@ -3484,6 +3489,7 @@ impl World {
             #[cfg(test)]
             hits_by_source: Default::default(),
             bag_expiry: BTreeMap::new(),
+            closing: BTreeMap::new(),
             cleared: false,
             clear_exit: None,
             vaults: BTreeMap::new(),
@@ -4161,6 +4167,7 @@ impl World {
                 account_lists: AccountLists::default(),
                 presentation,
                 legendary,
+                easy: false,
                 paused: false,
                 native_update_acked: false,
                 controller,
@@ -7355,6 +7362,7 @@ impl World {
             self.remove_entity(id);
             tracing::debug!(entity = id, "expired transient or empty container removed");
         }
+        self.closing_step();
         self.performance
             .borrow_mut()
             .work("transients", transient_started);
