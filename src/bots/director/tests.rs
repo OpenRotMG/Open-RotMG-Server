@@ -656,7 +656,7 @@ async fn played(app: &App) {
 
 #[tokio::test]
 async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_goods() {
-    let (_dir, mut app) = crate::server::test_app();
+    let (dir, mut app) = crate::server::test_app();
     app.world.clock.set_paused(true);
     (app.bot_population, app.bot_veterans) = (50, 10);
     (app.bot_traders, app.max_players) = (8, 80);
@@ -700,24 +700,19 @@ async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_
         }
     }
     let (profile, character) = free.pop().expect("an offline owner of goods");
-    let mut vaults = app.store.vaults(character.account).await.unwrap();
-    for vault in &mut vaults {
-        vault.items.fill(-1);
-    }
     let mut items = character.items.clone();
     items[4..].fill(-1);
-    app.store
-        .exchange(
-            vec![crate::store::InventoryWrite {
-                id: character.id,
-                account: character.account,
-                revision: character.revision,
-                items,
-            }],
-            vaults,
-        )
-        .await
-        .unwrap();
+    let db = rusqlite::Connection::open(dir.join("game.db")).unwrap();
+    db.execute(
+        "UPDATE vaults SET items='[-1,-1,-1,-1,-1,-1,-1,-1]' WHERE account=?1",
+        [character.account],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE characters SET items=?2 WHERE id=?1",
+        rusqlite::params![character.id, serde_json::to_string(&items).unwrap()],
+    )
+    .unwrap();
     assert!(
         tradeable(&app, profile).await.unwrap().is_none(),
         "worn gear is not stock"

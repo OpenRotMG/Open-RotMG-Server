@@ -2461,7 +2461,7 @@ fn a_seated_trader_stays_in_the_nexus_and_changes_an_offer_nobody_takes() {
     v.map.template = Some("nexus".into());
     v.quest = None;
     v.character.level = 20;
-    v.character.items[4..7].copy_from_slice(&[2749, 2585, -1]);
+    v.character.items[4..7].copy_from_slice(&[2749, 2749, 2585]);
     v.objects[0].kind = 0x712;
     v.objects[0].name = "NexusPortal.Medusa (3/72)".into();
     v.objects[0].position = Pos { x: 12.5, y: 10.5 };
