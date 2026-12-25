@@ -1581,13 +1581,13 @@ impl Market {
                 rng.gen_range(60..=240)
             } * 1000u64;
             let around = self.seat.map_or(v.position, center);
-            // Half tiles to the nearest other player; from three tiles on, any spot is as good.
+            // Half tiles to the nearest other player; from four on, one-tile steps cannot meet and any spot is as good.
             let room = |p: TilePoint| {
                 v.player_markers
                     .iter()
                     .filter(|peer| peer.id != v.session.player)
                     .map(|peer| (peer.position.distance(center(p)) * 2.) as u32)
-                    .fold(6, u32::min)
+                    .fold(8, u32::min)
             };
             self.session = Some(MarketSession {
                 anchor: grid
