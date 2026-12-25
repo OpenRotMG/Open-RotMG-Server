@@ -904,6 +904,12 @@ async fn save_report(
     report["diagnostics"]["previous_drop"] = owner.map_or(Value::Null, |(account, _)| {
         a.diagnostics.previous_drop(account)
     });
+    // Map bugs need the spot, and the Realm is often gone before anyone looks (#1807).
+    report["diagnostics"]["location"] = owner.map_or(Value::Null, |_| {
+        let context = &report["context"];
+        json!({"world": context["world_name"], "realm_layout": context["realm_layout"],
+            "x": context["position"]["x"], "y": context["position"]["y"]})
+    });
     report["diagnostics_url"] = json!(format!(
         "{}/api/bug-reports/{id}/diagnostics.json",
         a.origin
@@ -1362,6 +1368,56 @@ mod native_lag_tests {
             "unavailable"
         );
         assert!(lag_diagnostics(&Value::Null, &[]).is_null());
+    }
+}
+#[cfg(test)]
+mod report_location_tests {
+    use super::super::lifecycle_finalize_tests::{NativeSocket, socket_load, socket_server};
+    use super::super::*;
+    use super::*;
+
+    #[tokio::test]
+    async fn bug_reports_publish_where_a_connected_reporter_stood() {
+        let (dir, app) = account_actions::tests::fixture();
+        app.world.clock.set_paused(true);
+        let guid = "report-location-owner";
+        let account = app.store.list(guid.into()).await.unwrap().id;
+        let character = app
+            .store
+            .create(account, app.content.get(WIZARD).unwrap())
+            .await
+            .unwrap();
+        let (port, server) = socket_server(&app).await;
+        let mut socket = NativeSocket::connect(port, &app.origin).await;
+        let player = socket_load(&mut socket, &dir, guid, character.id).await;
+        let pos = app
+            .world
+            .directory(move |d| {
+                let world = d.worlds.get_mut(&-2).unwrap();
+                world.realm_layout = Some("test-layout".into());
+                Ok(world.players[&player].pos)
+            })
+            .await
+            .unwrap();
+        let saved = |id: String| -> Value {
+            let path = app.diagnostics.root.join(format!("{id}.json"));
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let connection = ConnectionDiagnostics::default();
+        let id = report(&app, account, player, "wall", &connection, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            saved(id)["diagnostics"]["location"],
+            json!({"world": "Nexus", "realm_layout": "test-layout", "x": pos.x, "y": pos.y})
+        );
+        let id = save_report(&app, None, "site", connection.snapshot(), None)
+            .await
+            .unwrap();
+        assert!(saved(id)["diagnostics"]["location"].is_null());
+        drop(socket);
+        server.abort();
+        drop(app);
     }
 }
 #[cfg(test)]
