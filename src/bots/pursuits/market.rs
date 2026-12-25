@@ -1297,7 +1297,7 @@ impl Market {
     ) -> Result<Option<Decision>> {
         self.observe(v);
         if self.seat.is_some() {
-            // Twenty minutes on average: 38 seats close about three deals a minute and never run out of partners.
+            // Twenty minutes on average: 38 seats close about four deals a minute and never run out of partners.
             self.next_deal_ms
                 .get_or_insert_with(|| v.elapsed_ms + rng.gen_range(0..=40 * 60_000));
         }
