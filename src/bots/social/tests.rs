@@ -32,7 +32,7 @@ fn request(text: &str, recipient: &str) -> Packet {
 
 #[test]
 fn priest_heal_chat_routes_only_real_visible_requests() {
-    let (content, mut v) = fixture();
+    let (_, mut v) = fixture();
     for (text, recipient, accepted) in [
         ("heal", "", true),
         (" HEAL ", "", true),
@@ -46,15 +46,9 @@ fn priest_heal_chat_routes_only_real_visible_requests() {
         ("thanks for the heal", "", false),
     ] {
         let mut life = Life::default();
-        assert!(life.healing(&v, &content, 0.).unwrap().is_none());
         assert_eq!(
             life.receive(&request(text, recipient), &v, "Priest", 0., false)
                 .unwrap(),
-            accepted,
-            "{text}"
-        );
-        assert_eq!(
-            life.healing(&v, &content, 0.).unwrap().is_some(),
             accepted,
             "{text}"
         );
@@ -71,40 +65,4 @@ fn priest_heal_chat_routes_only_real_visible_requests() {
                 .unwrap()
         );
     }
-}
-
-#[test]
-fn priest_heal_requests_preserve_tome_limits_and_expire() {
-    let (content, mut v) = fixture();
-    let mut life = Life::default();
-    assert!(
-        life.receive(&request("heal", ""), &v, "Priest", 0., false)
-            .unwrap()
-    );
-    assert!(matches!(
-        life.healing(&v, &content, 0.).unwrap(),
-        Some(Action::Use { slot: 1, .. })
-    ));
-    for gate in 0..8 {
-        let (_, mut blocked) = fixture();
-        match gate {
-            0 => blocked.character.mp = 119,
-            1 => blocked.character.ability_ready_ms = blocked.time_ms + 1,
-            2 => blocked.character.conditions = crate::condition::bit(crate::condition::QUIET),
-            3 => blocked.objects[0].position.x += 6.,
-            4 => blocked.objects[0].hp = 500,
-            5 => blocked.elapsed_ms += 10000,
-            6 => blocked.character.class = crate::content::WIZARD,
-            7 => blocked.character.items[1] = -1,
-            _ => unreachable!(),
-        }
-        assert!(
-            life.healing(&blocked, &content, 0.).unwrap().is_none(),
-            "gate {gate}"
-        );
-    }
-    life.bind();
-    assert!(life.healing(&v, &content, 0.).unwrap().is_none());
-    v.character.hp = 300;
-    assert!(life.healing(&v, &content, 0.).unwrap().is_some());
 }

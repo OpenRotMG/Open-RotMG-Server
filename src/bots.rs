@@ -1031,10 +1031,7 @@ impl Brain {
         } else {
             self.group_lost_since = None;
         }
-        decision.item = self
-            .mind
-            .social
-            .healing(v, content, self.profile.companions)?;
+        decision.item = social::healing(v, content)?;
         if decision.item.is_none()
             && !self.mind.market.reserves_stock()
             && v.character.hp as f32 / v.character.stats[0] as f32 >= self.profile.recovery
