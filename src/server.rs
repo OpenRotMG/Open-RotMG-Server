@@ -1834,6 +1834,7 @@ async fn handle_inner(
             let transfer_arrival = arrival.take();
             let entry_hold = initial_entry.take();
             let destination = diagnostics.world.context("LOAD destination missing")?;
+            let easy = *easy;
             lifecycle::stage(Stage::Publication);
             *player = Some(
                 a.world
@@ -1861,6 +1862,10 @@ async fn handle_inner(
                             ticket,
                             crate::world::Controller::Human,
                         )?;
+                        w.players
+                            .get_mut(&id)
+                            .context("entered player missing")?
+                            .easy = easy;
                         bind(id)?;
                         w.sync_account_lists(id, Some(lists))?;
                         if let Some(key) = entry_key {
