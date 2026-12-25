@@ -244,9 +244,7 @@ impl Market {
             return Ok(());
         }
         self.pending_trade = None;
-        if let Some(session) = &mut self.session {
-            session.unsold_quote = None;
-        }
+        self.settled();
         tracing::info!(
             account = v.session.account,
             peer = p.contact.account,

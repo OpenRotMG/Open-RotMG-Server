@@ -1430,7 +1430,7 @@ impl Brain {
         if self.agreement.is_none()
             && !self.profile.seated
             && peaceful(&s.enemies, v.position)
-            && let Some(social) = self.mind.social.decide(v)
+            && let Some(social) = self.mind.social.decide(v, &self.holiday.humans)
             && (!matches!(social.goal, Goal::Follow(_)) || s.quarry.is_none())
         {
             return Ok((Activity::Social, social));
@@ -3060,9 +3060,27 @@ use movement::Grid;
 
 pub(crate) mod runtime;
 pub(crate) const OUTPUT_CAPACITY: usize = 512;
+/// Bots see terrain, shots, blasts and damage in their view: UPDATE, SHOOT, ALLYSHOOT, SHOOT2, DAMAGE, AOE and PLAY_SOUND.
+pub(crate) const UNREAD_PACKETS: [u8; 7] = [
+    wire::UPDATE,
+    19,
+    13,
+    74,
+    wire::DAMAGE,
+    wire::AOE,
+    wire::PLAY_SOUND,
+];
 pub use runtime::start;
-pub fn persona_count() -> usize {
-    persona::PERSONAS.len()
+/// Personas for adventurers, guests included, and the merchants who fill trader seats.
+pub fn persona_counts() -> [usize; 2] {
+    let merchants = persona::PERSONAS
+        .iter()
+        .filter(|p| p.role == persona::Role::Merchant)
+        .count();
+    [
+        persona::PERSONAS.len() - merchants + persona::GUESTS.len(),
+        merchants,
+    ]
 }
 pub fn profiles() -> Vec<&'static str> {
     persona::PERSONAS

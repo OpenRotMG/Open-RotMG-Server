@@ -1891,7 +1891,7 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
 
     async fn write_progress(&self, characters: Vec<(Character, Vec<LevelAssist>)>) -> Result<()> {
         ensure!(
-            (1..=85).contains(&characters.len()),
+            (1..=crate::world::WORLD_PLAYERS).contains(&characters.len()),
             "invalid progress batch size"
         );
         let mut accounts = std::collections::BTreeSet::new();

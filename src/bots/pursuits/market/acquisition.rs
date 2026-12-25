@@ -151,7 +151,6 @@ fn quote_order(q: &[Goods; 2]) -> (u8, i32, i32) {
 mod tests {
     use super::*;
     use crate::bots::pursuits::market::fair;
-    use std::path::Path;
 
     fn goods(kind: i32, quantity: u8) -> Goods {
         Goods { kind, quantity }
@@ -159,7 +158,7 @@ mod tests {
 
     #[test]
     fn affordable_exact_target_uses_shared_fair_native_terms() {
-        let c = Content::load(Path::new("data")).unwrap();
+        let c = crate::world::test_content();
         let p = plan(&c, 2794, &[goods(2592, 16)]).unwrap();
         let AcquisitionState::Funded { buy } = &p.state else {
             panic!("expected native funded buy: {p:?}");
@@ -176,7 +175,7 @@ mod tests {
 
     #[test]
     fn insufficient_unpriced_or_unsafe_stock_never_fabricates_funds() {
-        let c = Content::load(Path::new("data")).unwrap();
+        let c = crate::world::test_content();
         for stock in [
             vec![],
             vec![goods(2592, 2)],
@@ -205,7 +204,7 @@ mod tests {
 
     #[test]
     fn saving_reserves_only_real_cash_and_selected_sale_leaving_other_surplus_free() {
-        let c = Content::load(Path::new("data")).unwrap();
+        let c = crate::world::test_content();
         let stock = [goods(2592, 2), goods(2719, 4), goods(2585, 1)];
         let p = plan(&c, 2794, &stock).unwrap();
         let AcquisitionState::Saving { sale: Some(sale) } = &p.state else {
@@ -230,7 +229,7 @@ mod tests {
 
     #[test]
     fn malformed_stock_and_target_fail_explicitly() {
-        let c = Content::load(Path::new("data")).unwrap();
+        let c = crate::world::test_content();
         for (stock, message) in [
             (vec![goods(2592, 0)], "invalid acquisition spare"),
             (vec![goods(-1, 1)], "invalid acquisition spare"),
@@ -257,7 +256,7 @@ mod tests {
 
     #[test]
     fn loot_only_consumer_can_release_unusable_cash_terms_without_retargeting() {
-        let c = Content::load(Path::new("data")).unwrap();
+        let c = crate::world::test_content();
         let mut p = plan(&c, 2794, &[goods(DEFENSE, 2)]).unwrap();
         // Exercise the consumer's explicit choice even if every current eligible catalog target has cash terms.
         p.state = AcquisitionState::NoWholeTerms;

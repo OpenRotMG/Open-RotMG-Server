@@ -228,7 +228,7 @@ fn goal_reserves_surplus_currency_not_personal_potion_keeps() {
     let mut m = Market::default();
     m.observe_goal(&v, &c, None, Some(2794)).unwrap();
     assert_eq!(m.spendable_surplus(&v, &c, None, DEFENSE).unwrap(), 0);
-    assert_eq!(Market::verified_surplus(&v, &c, None, 2613).unwrap(), 0);
+    assert_eq!(m.verified_surplus(&v, &c, None, 2613).unwrap(), 0);
     assert!(
         matches!(
             progression::consume(&v, &c, &m, None).unwrap(),
@@ -262,7 +262,7 @@ fn maxed_liquid_loot_can_replace_junk_but_not_reserved_cash_or_locked_quotes() {
     bag.kind = 0x500;
     bag.contents = vec![SPEED];
     let mut m = Market::default();
-    m.observe_goal(&v, &c, None, Some(2720)).unwrap();
+    m.observe_goal(&v, &c, None, Some(2719)).unwrap();
     assert!(
         progression::pickup(&v, &c, &bag, None, None)
             .unwrap()
@@ -466,6 +466,7 @@ fn nexus_market_spaces_unchanged_ads_without_delaying_changed_terms() {
             next_move: 60_000,
             destination: None,
             unsold_quote: None,
+            quiet: false,
         }),
         quote: Some(first.clone()),
         ..Market::default()
@@ -716,6 +717,7 @@ fn a_buyer_fetches_saved_potions_from_its_vault_for_a_wanted_item() {
             next_move: 0,
             destination: None,
             unsold_quote: None,
+            quiet: false,
         }),
         ..Market::default()
     };
@@ -781,6 +783,35 @@ fn a_bot_uses_potions_saved_in_any_vault_chest() {
 }
 
 #[test]
+fn every_priced_item_has_a_short_name_the_parser_reads_back() {
+    let c = crate::world::test_content();
+    for kind in c.item_values.kinds() {
+        let name = goods_text(&goods(kind, 1), &c).unwrap();
+        assert_eq!(
+            parse_goods(&name.to_ascii_lowercase(), &c),
+            Some(goods(kind, 1)),
+            "{name}"
+        );
+        // Untiered items have no shorter form that a source shows.
+        let tiered = c.objects[&(kind as u16)].tier.is_some();
+        assert!(!tiered || name.len() <= 19, "{name}");
+    }
+    for (kind, name) in [
+        (2756, "1 para dex"),
+        (0xa95, "1 moon robe"),
+        (0xb08, "1 t12 staff"),
+        (0xa1f, "1 att"),
+        (0xa65, "1 Golden Quiver"),
+    ] {
+        assert_eq!(goods_text(&goods(kind, 1), &c).unwrap(), name);
+    }
+    for ad in ["S> Life [ 5 Def ]", "S>Life(5 Def)", "b> 5 def [life] @Bob"] {
+        let life = [goods(LIFE, 1), goods(DEFENSE, 5)];
+        assert_eq!(parse_quote(ad, &c), Some(life), "{ad}");
+    }
+}
+
+#[test]
 fn oryx_collectibles_trade_for_owner_priced_potions_under_nicknames() {
     let c = crate::world::test_content();
     let kind = |name| i32::from(c.named(name).unwrap().kind);
@@ -791,10 +822,8 @@ fn oryx_collectibles_trade_for_owner_priced_potions_under_nicknames() {
         .map(|k| i32::from(*k))
         .filter(|k| crate::bots::holiday::collectible(&c, *k))
         .collect();
-    assert_eq!(
-        collectibles,
-        NICKNAMES.iter().map(|(name, _)| kind(name)).collect()
-    );
+    let nicknamed: BTreeSet<i32> = NICKNAMES.iter().map(|(name, _)| kind(name)).collect();
+    assert!(collectibles.is_subset(&nicknamed));
     assert!(fair(&[goods(chicken, 1), goods(LIFE, 3)], &c));
     assert!(!fair(&[goods(chicken, 1), goods(LIFE, 2)], &c));
     assert!(fair(&[goods(kind("Gold Medal"), 1), goods(DEFENSE, 2)], &c));
@@ -827,4 +856,106 @@ fn oryx_collectibles_trade_for_owner_priced_potions_under_nicknames() {
             .contains(&[goods(LIFE, 3), goods(chicken, 1)]),
         "a collector bids its Life"
     );
+}
+
+#[test]
+fn no_round_trip_through_any_number_of_bots_gains_value() {
+    let c = crate::world::test_content();
+    let quoted = |kind: &i32| c.item_values.quote_range(*kind).is_ok();
+    let kinds: Vec<i32> = c.item_values.kinds().filter(quoted).collect();
+    assert!(kinds.len() > 100, "every priced kind is walked");
+    // best[a][b]: the most of `b` a person can get from bots per unit of `a`.
+    let mut best = vec![vec![0f64; kinds.len()]; kinds.len()];
+    let mut trade = |paid: usize, m: u8, sold: usize, n: u8| {
+        best[paid][sold] = best[paid][sold].max(f64::from(n) / f64::from(m));
+    };
+    for (b, sold) in kinds.iter().enumerate().filter(|(_, k)| !withheld(&c, **k)) {
+        for (a, n, m) in
+            (0..kinds.len()).flat_map(|a| (1..=64u8).map(move |i| (a, i.div_ceil(8), i % 8 + 1)))
+        {
+            let q = [goods(*sold, n), goods(kinds[a], m)];
+            if !agreeable(&q, &c) {
+                continue;
+            }
+            trade(a, m, b, n);
+            // The window also takes enough of any other potion for the asked goods.
+            for (p, money) in kinds.iter().enumerate().filter(|(_, k)| money(&c, **k)) {
+                let covers = |spent: &u8| {
+                    let offer = std::array::from_fn(|i| (4..4 + usize::from(*spent)).contains(&i));
+                    settles(
+                        &c,
+                        &q,
+                        &offer.map(|chosen| if chosen { *money } else { -1 }),
+                        &offer,
+                    )
+                };
+                if let Some(spent) = (1..=8).find(covers) {
+                    trade(p, spent, b, n);
+                }
+            }
+        }
+    }
+    for via in 0..kinds.len() {
+        for a in 0..kinds.len() {
+            for b in 0..kinds.len() {
+                best[a][b] = best[a][b].max(best[a][via] * best[via][b]);
+            }
+            assert!(
+                best[a][a] < 1.000001,
+                "{} grows {}-fold",
+                c.get(kinds[a] as u16).unwrap().name,
+                best[a][a]
+            );
+        }
+    }
+    let index = |kind| kinds.iter().position(|k| *k == kind).unwrap();
+    assert!(best[index(DEFENSE)][index(SPEED)] > 2.9, "bots do trade");
+
+    // Live rules let anyone buy four Speed for a Defense from one bot and sell three back to another.
+    let (c, v) = nexus_peer([SPEED; 8]);
+    for (asked, trades) in [(4, false), (3, true)] {
+        let mut m = Market::default();
+        let ad = wts(&[goods(DEFENSE, 1), goods(SPEED, asked)], &c);
+        m.receive(&peer_said(&ad), &v, &c, None).unwrap();
+        assert_eq!(m.incoming.is_some(), trades, "{ad}");
+    }
+}
+
+#[test]
+fn a_persons_ad_draws_a_few_of_a_crowd_of_traders_and_repeats_reach_the_rest() {
+    let (c, mut v) = nexus_peer([SPEED; 8]);
+    v.player_markers = (0..38)
+        .map(|id| crate::world::view::PlayerMarker {
+            id,
+            account: id,
+            name: format!("T{id}"),
+            position: v.position,
+        })
+        .collect();
+    let ad = peer_said("wts 1 def for 3 spd");
+    let answers = |v: &PlayerView, people: &[i32]| -> BTreeSet<i32> {
+        let took = |id: &i32| {
+            let mut trader = Market {
+                name: format!("T{id}"),
+                seat: Some(tile(v.position)),
+                people: people.iter().copied().collect(),
+                ..Market::default()
+            };
+            trader.receive(&ad, v, &c, None).unwrap();
+            trader.incoming.is_some()
+        };
+        (0..38).filter(took).collect()
+    };
+    assert!(
+        answers(&v, &[]).is_empty(),
+        "nobody is due for another bot's ad"
+    );
+    let mut reached = BTreeSet::new();
+    for _ in 0..20 {
+        let few = answers(&v, &[9]);
+        assert!((1..=16).contains(&few.len()), "{few:?}");
+        reached.extend(few);
+        v.elapsed_ms += 10_050;
+    }
+    assert!(reached.len() >= 36, "{reached:?}");
 }

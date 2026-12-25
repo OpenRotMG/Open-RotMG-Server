@@ -9,6 +9,11 @@ use std::sync::LazyLock;
 const THRESHOLDS: [i32; 5] = [20, 150, 400, 800, 2000];
 // Potions raise attack and dexterity first, as players usually did.
 const MAX_ORDER: [usize; 8] = [2, 5, 4, 3, 6, 7, 0, 1];
+/// Tier 8-9 gear, tier 4 abilities and rings that 2012 chats sold for one or two cheap potions.
+pub(super) const COMMON_GEAR: [i32; 26] = [
+    2585, 2571, 2611, 2629, 2644, 2649, 2656, 2660, 2666, 2691, 2693, 2694, 2696, 2699, 2702, 2705,
+    2708, 2719, 2720, 2734, 2744, 2749, 2752, 2757, 2771, 2774,
+];
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -17,6 +22,8 @@ pub(crate) enum Role {
     Grinder,
     Trader,
     Rusher,
+    /// Only ever fills a Nexus trader seat, so adventurers and train champions never compete for it.
+    Merchant,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,7 +68,7 @@ fn profile(e: Entry) -> Profile {
     let (recovery, resources, companions) = match e.role {
         Role::Newbie => (0.5, 3., 7.),
         Role::Grinder => (0.48, 4., 6.),
-        Role::Trader => (0.55, 8., 3.),
+        Role::Trader | Role::Merchant => (0.55, 8., 3.),
         Role::Rusher => (0.36, 6., 5.),
     };
     Profile {
@@ -168,7 +175,33 @@ pub(super) fn life(
         archived.items.fill(-1);
         roster.push(archived);
     }
-    Ok((roster, vault(p, content, rng)?))
+    if p.role != Role::Merchant {
+        return Ok((roster, vault(p, content, rng)?));
+    }
+    let mut goods = merchandise(content, rng)?;
+    // Two free backpack slots let the first trades happen without a Vault trip.
+    let carried = goods.split_off(goods.len() - 6);
+    roster[0].items[4..].fill(-1);
+    roster[0].items[4..10].copy_from_slice(&carried);
+    Ok((roster, chests(&goods)))
+}
+
+/// A Nexus regular's stock: a pile of one potion, some of a second, singles of the rest and a little gear.
+fn merchandise(content: &Content, rng: &mut impl Rng) -> Result<Vec<i32>> {
+    let mut potions = ["Speed", "Defense", "Attack", "Dexterity", "Wisdom"];
+    potions.shuffle(rng);
+    let units = [rng.gen_range(5..=7), rng.gen_range(3..=4), 2, 1, 1];
+    let rare = [
+        ("Vitality", rng.gen_range(0..=1)),
+        ("Life", usize::from(rng.gen_ratio(1, 4))),
+    ];
+    let mut goods: Vec<i32> = COMMON_GEAR.choose_multiple(rng, 3).copied().collect();
+    for (stat, units) in potions.into_iter().zip(units).chain(rare) {
+        let kind = named(content, &format!("Potion of {stat}"))?;
+        goods.extend(std::iter::repeat_n(kind, units));
+    }
+    goods.shuffle(rng);
+    Ok(goods)
 }
 
 pub(super) fn starting_stock(p: &Profile, content: &Content) -> Result<Option<i32>> {
@@ -325,21 +358,19 @@ fn vault(p: &Profile, content: &Content, rng: &mut impl Rng) -> Result<Vec<[i32;
             ));
         }
     }
-    let mut chests: Vec<[i32; 8]> = items
-        .chunks(8)
-        .map(|chunk| {
-            let mut chest = [-1; 8];
-            chest[..chunk.len()].copy_from_slice(chunk);
-            chest
-        })
-        .collect();
-    if chests.is_empty() {
-        chests.push([-1; 8]);
-    }
+    let chests = chests(&items);
     ensure!(
         chests.len() <= 20,
         "{} owns more than the 20 purchasable vault chests",
         p.name
     );
     Ok(chests)
+}
+
+fn chests(items: &[i32]) -> Vec<[i32; 8]> {
+    let mut chests = vec![[-1; 8]; items.len().div_ceil(8).max(1)];
+    for (slot, kind) in chests.iter_mut().flatten().zip(items) {
+        *slot = *kind;
+    }
+    chests
 }

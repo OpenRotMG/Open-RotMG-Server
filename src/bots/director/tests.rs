@@ -635,16 +635,19 @@ fn bots_yield_exactly_the_human_headroom_deficit() {
     let online = BTreeMap::from([("a", 1), ("b", 2), ("c", 3), ("d", 4)]);
     let mut traders = Traders::default();
     let none = BTreeSet::new();
-    assert!(yielders(72 - HUMAN_HEADROOM, 72, 0, &online, &traders, &none).is_empty());
-    assert!(yielders(60, 72, 0, &online, &traders, &none).is_empty());
+    assert!(yielders(72 - HUMAN_HEADROOM, 72, 0, &online, &traders, 8, &none).is_empty());
+    assert!(yielders(60, 72, 0, &online, &traders, 8, &none).is_empty());
     let full = 72 - HUMAN_HEADROOM;
     assert_eq!(
-        yielders(full + 4, 72, 0, &online, &traders, &none),
+        yielders(full + 4, 72, 0, &online, &traders, 8, &none),
         [1, 2, 3, 4]
     );
-    assert_eq!(yielders(full + 2, 72, 0, &online, &traders, &none), [1, 2]);
     assert_eq!(
-        yielders(full + 2, 72, 0, &online, &traders, &BTreeSet::from([1])),
+        yielders(full + 2, 72, 0, &online, &traders, 8, &none),
+        [1, 2]
+    );
+    assert_eq!(
+        yielders(full + 2, 72, 0, &online, &traders, 8, &BTreeSet::from([1])),
         [2],
         "bots already yielding count toward the deficit"
     );
@@ -652,14 +655,19 @@ fn bots_yield_exactly_the_human_headroom_deficit() {
         .seated
         .extend([("e", (5, BTreeSet::new())), ("f", (6, BTreeSet::new()))]);
     assert_eq!(
-        yielders(full + 3, 72, 0, &online, &traders, &none),
+        yielders(full + 3, 72, 0, &online, &traders, 8, &none),
         [5, 6, 1],
         "traders leave before adventurers"
     );
     assert_eq!(
-        yielders(full, 72, 1, &online, &traders, &none),
+        yielders(full, 72, 1, &online, &traders, 8, &none),
         [5],
         "a trader makes room for an adventurer who cannot log in, an adventurer does not"
+    );
+    assert_eq!(yielders(9, 72, 0, &online, &traders, 1, &none), [5]);
+    assert!(
+        yielders(9, 72, 0, &online, &traders, 1, &BTreeSet::from([5])).is_empty(),
+        "a cut asks each extra trader once, with slots to spare"
     );
 }
 
@@ -679,18 +687,8 @@ async fn yielding_bot_session_becomes_due_before_its_deadline() {
     app.shutdown.send_replace(true);
 }
 
-/// Every catalogued persona has played before, as on the live server.
-async fn played(app: &App) {
-    for profile in persona::PERSONAS.iter() {
-        let character = runtime::persona_character(app, *profile).await.unwrap();
-        let mut mind = pursuits::Mind::new(character.account);
-        mind.character = Some(character.id);
-        app.store.save_bot_mind(mind).await.unwrap();
-    }
-}
-
 #[tokio::test]
-async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_goods() {
+async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_merchants_with_goods() {
     let (dir, mut app) = crate::server::test_app();
     app.world.clock.set_paused(true);
     (app.bot_population, app.bot_veterans) = (50, 10);
@@ -703,7 +701,6 @@ async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_
         })
         .await
         .unwrap();
-    played(&app).await;
     let (done, _departed) = mpsc::channel(58);
     let (mut online, mut veterans) = (BTreeMap::new(), Veterans::new());
     let (mut traders, resting) = (Traders::default(), BTreeMap::new());
@@ -726,11 +723,14 @@ async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_
     assert!(kinds.len() >= 3, "traders sell a mix: {kinds:?}");
     let mut free = Vec::new();
     for profile in persona::PERSONAS.iter() {
+        let merchant = profile.role == persona::Role::Merchant;
+        assert!(!merchant || !online.contains_key(profile.identity));
+        assert!(merchant || !traders.seated.contains_key(profile.identity));
+        if !merchant {
+            continue;
+        }
         if let Some((character, _)) = tradeable(&app, *profile).await.unwrap() {
-            assert!(
-                !online.contains_key(profile.identity)
-                    && !traders.seated.contains_key(profile.identity)
-            );
+            assert!(!traders.seated.contains_key(profile.identity));
             free.push((*profile, character));
         }
     }
@@ -767,5 +767,37 @@ async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_
         .await
         .unwrap();
     assert_eq!(traders.seated.len(), 8);
+    app.shutdown.send_replace(true);
+}
+
+#[tokio::test]
+async fn trader_seats_follow_the_config_file_and_survive_a_bad_one() {
+    let (dir, mut app) = crate::server::test_app();
+    (app.bot_population, app.max_players, app.bot_traders) = (60, 120, 8);
+    let file = dir.join("config.json");
+    app.config_file = Some(file.clone());
+    let write = |seats: serde_json::Value, max_players: usize| {
+        let config = serde_json::json!({
+            "bind": "127.0.0.1:18923", "origin": "http://127.0.0.1:18923", "data": dir, "client": dir, "state": dir,
+            "max_players": max_players, "behind_proxy": false, "bot_population": 50, "bot_traders": seats
+        });
+        std::fs::write(&file, config.to_string()).unwrap();
+    };
+    for (seats, max_players, expected) in [
+        (38.into(), 72, 38),
+        (60.into(), 128, 38),
+        ("9".into(), 72, 38),
+        (0.into(), 72, 0),
+    ] {
+        write(seats, max_players);
+        reread_trader_seats(&mut app);
+        assert_eq!(app.bot_traders, expected);
+    }
+    std::fs::write(&file, "{").unwrap();
+    reread_trader_seats(&mut app);
+    assert_eq!(
+        (app.bot_traders, app.max_players, app.bot_population),
+        (0, 120, 60)
+    );
     app.shutdown.send_replace(true);
 }

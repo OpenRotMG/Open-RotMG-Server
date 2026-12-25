@@ -163,6 +163,7 @@ async fn fill(
         .iter()
         .chain(persona::GUESTS.iter())
         .copied()
+        .filter(|p| p.role != persona::Role::Merchant)
         .collect();
     profiles.shuffle(&mut rand::thread_rng());
     let mut candidates = Vec::new();
@@ -398,35 +399,28 @@ async fn login(
     }
 }
 
-/// The living character an offline persona last played and the units of each kind it could offer.
+/// An offline merchant's character, provisioned on first use, and the units of each kind it could offer.
 async fn tradeable(app: &App, profile: Profile) -> Result<Option<(Character, BTreeMap<i32, u8>)>> {
-    let Some(account) = app.store.shore_account(profile.identity.into()).await? else {
-        return Ok(None);
-    };
-    let held = app
-        .owners
-        .lock()
-        .expect("ownership registry poisoned")
-        .contains_key(&account);
-    if held {
+    if let Some(account) = app.store.shore_account(profile.identity.into()).await?
+        && app
+            .owners
+            .lock()
+            .expect("ownership registry poisoned")
+            .contains_key(&account)
+    {
         return Ok(None);
     }
-    let mind = app.store.bot_mind(account).await?;
-    let Some(id) = mind.and_then(|mind| mind.character) else {
+    let Some(character) = known_character(app, profile).await? else {
         return Ok(None);
     };
-    if !app.store.source_character_alive(account, id).await? {
-        return Ok(None);
-    }
-    let character = app.store.load(account, id).await?;
-    let vaults = app.store.vaults(account).await?;
+    let vaults = app.store.vaults(character.account).await?;
     let stock = vaults.into_iter().flat_map(|chest| chest.items).collect();
     let view = PlayerView::offline(&character, &app.content, app.world.clock.now())?;
     let offers = pursuits::market::Market::offers(&view, &app.content, stock)?;
     Ok((!offers.is_empty()).then_some((character, offers)))
 }
 
-/// Traders sit on top of the adventuring population and take only what it left.
+/// Traders sit on top of the adventuring population and come from personas that never adventure.
 async fn seat_traders(
     app: &App,
     done: &mpsc::Sender<Departure>,
@@ -435,7 +429,7 @@ async fn seat_traders(
     resting: &BTreeMap<&'static str, Instant>,
 ) -> Result<()> {
     let now = app.world.clock.now();
-    // Slots still owed to adventurers stay free; `fill` has already had first pick of the personas.
+    // Slots still owed to adventurers stay free.
     let missing = app.bot_population.saturating_sub(online.len());
     let claimed = app
         .owners
@@ -454,7 +448,7 @@ async fn seat_traders(
     let started = Instant::now();
     let mut profiles = persona::PERSONAS.clone();
     profiles.retain(|p| {
-        !online.contains_key(p.identity)
+        p.role == persona::Role::Merchant
             && !traders.seated.contains_key(p.identity)
             && resting.get(p.identity).is_none_or(|until| *until <= now)
     });
@@ -490,7 +484,7 @@ async fn seat_traders(
             tracing::warn!(
                 traders = traders.seated.len(),
                 target = app.bot_traders,
-                "trader seats unfilled: no other offline persona owns goods it can trade"
+                "trader seats unfilled: no other offline merchant owns goods it can trade"
             );
             traders.exhausted = Some(now);
             break;
@@ -610,6 +604,7 @@ fn yielders(
     missing: usize,
     online: &BTreeMap<&'static str, i32>,
     traders: &Traders,
+    seats: usize,
     yielding: &BTreeSet<i32>,
 ) -> Vec<i32> {
     // Yielding bots still hold their claim until they leave from Nexus; ask only for the remainder.
@@ -625,8 +620,10 @@ fn yielders(
         .values()
         .map(|(account, _)| *account)
         .filter(staying)
-        .take(deficit(missing))
         .collect();
+    // Seats cut in the config file empty here too, also when no slot is short.
+    let surplus = asked.len().saturating_sub(seats);
+    asked.truncate(deficit(missing).max(surplus));
     let rest = deficit(0).saturating_sub(asked.len());
     asked.extend(online.values().copied().filter(staying).take(rest));
     asked
@@ -647,6 +644,7 @@ fn yield_capacity(app: &App, online: &BTreeMap<&'static str, i32>, traders: &Tra
         missing,
         online,
         traders,
+        app.bot_traders,
         &society.yielding,
     );
     if accounts.is_empty() {
@@ -657,14 +655,13 @@ fn yield_capacity(app: &App, online: &BTreeMap<&'static str, i32>, traders: &Tra
         capacity = app.max_players,
         headroom = HUMAN_HEADROOM,
         missing,
+        traders = traders.seated.len(),
+        seats = app.bot_traders,
         yielding = accounts.len(),
-        "bots yielding capacity to human logins"
+        "bots yielding capacity to human logins or cut trader seats"
     );
     for account in accounts {
-        tracing::info!(
-            account,
-            "inhabitant session ending early to free a human login slot"
-        );
+        tracing::info!(account, "inhabitant session ending early to free a slot");
         society.yielding.insert(account);
     }
 }
@@ -681,6 +678,23 @@ pub(super) fn session_due(app: &App, until: Option<Instant>, account: i32) -> bo
     })
 }
 
+fn reread_trader_seats(app: &mut App) {
+    let Some(file) = &app.config_file else {
+        return;
+    };
+    let old = app.bot_traders;
+    match crate::config::Config::reread_trader_seats(file, app.max_players, app.bot_population) {
+        Ok(new) if new == old => {}
+        Ok(new) => {
+            tracing::info!(old, new, file = %file.display(), "trader seats changed");
+            app.bot_traders = new;
+        }
+        Err(error) => {
+            tracing::error!(kept = old, file = %file.display(), error = %format_args!("{error:#}"), "trader seats not reread: invalid config file");
+        }
+    }
+}
+
 pub(super) async fn start(app: &App) -> Result<()> {
     tracing::info!(
         population = app.bot_population,
@@ -689,7 +703,8 @@ pub(super) async fn start(app: &App) -> Result<()> {
         capacity = app.max_players,
         "bot population configured"
     );
-    let (done, mut departed) = mpsc::channel((app.bot_population + app.bot_traders).max(1));
+    // Trader seats can grow while running, so there is room for every inhabitant to depart at once.
+    let (done, mut departed) = mpsc::channel(persona::PERSONAS.len() + persona::GUESTS.len());
     let mut online = BTreeMap::new();
     let mut veterans = Veterans::new();
     let mut traders = Traders::default();
@@ -704,7 +719,7 @@ pub(super) async fn start(app: &App) -> Result<()> {
         &mut resting,
     )
     .await?;
-    let app = app.clone();
+    let mut app = app.clone();
     let mut shutdown = app.shutdown.subscribe();
     let supervisor = app.world.supervisor.clone();
     supervisor.spawn_finite_on(
@@ -720,6 +735,7 @@ pub(super) async fn start(app: &App) -> Result<()> {
                 if *shutdown.borrow() {
                     return Ok(());
                 }
+                reread_trader_seats(&mut app);
                 maintain(
                     &app,
                     &done,
