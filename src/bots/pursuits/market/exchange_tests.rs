@@ -41,9 +41,6 @@ async fn buys_the_staff(name: &'static str, chests: Vec<[i32; 8]>, backpack: [i3
     let mut mind = Mind::new(account);
     mind.veteran_alt = true;
     mind.market.vault = Some(vec![RING; 8]);
-    let durable = app.store.vaults(account).await.unwrap();
-    mind.market
-        .remember_vault(durable.into_iter().flat_map(|v| v.items).collect());
     app.store.save_bot_mind(mind).await.unwrap();
 
     let position = app.world.player_view(seller).await.unwrap().position;

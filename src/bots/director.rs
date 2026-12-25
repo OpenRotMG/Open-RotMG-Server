@@ -642,14 +642,7 @@ pub(super) fn may_finish(app: &App, brain: &mut Brain, v: &PlayerView) -> bool {
 fn can_finish(brain: &Brain, v: &PlayerView) -> bool {
     !v.lifecycle.busy
         && !brain.mind.social.gift_active()
-        && brain.mind.market.incoming.is_none()
-        && brain.mind.market.trade.is_none()
-        && brain
-            .mind
-            .market
-            .bargain
-            .as_ref()
-            .is_none_or(|b| b.resolution.is_some())
+        && !brain.mind.market.engaged()
         && brain.agreement.is_none()
         && (brain.companion.is_none() || brain.invitation_until <= v.time_ms)
         && brain

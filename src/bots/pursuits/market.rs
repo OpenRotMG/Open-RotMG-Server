@@ -269,13 +269,6 @@ impl Market {
             self.vault = Some(items);
         }
     }
-    /// Durable chests, loaded on every world entry, so stale memory cannot survive one.
-    pub(in crate::bots) fn remember_vault(&mut self, items: Vec<i32>) {
-        if self.vault.as_ref() != Some(&items) {
-            tracing::info!(name=self.name.as_str(), remembered=?self.vault, durable=?items, "market Vault memory corrected");
-            self.vault = Some(items);
-        }
-    }
     pub(in crate::bots) fn request_due(&mut self, elapsed_ms: u64) -> bool {
         if elapsed_ms < self.next_request_ms {
             return false;
@@ -635,10 +628,13 @@ impl Market {
             .as_ref()
             .is_some_and(|b| b.resolution.is_none())
     }
+    /// Committed to one peer; logging out now would break its trade.
+    pub(in crate::bots) fn engaged(&self) -> bool {
+        self.locked() || self.errand.is_some()
+    }
     pub(in crate::bots) fn reserves_stock(&self) -> bool {
-        self.locked()
+        self.engaged()
             || self.preparing
-            || self.errand.is_some()
             || (self.session.is_some() && self.quote.is_some())
     }
     /// Stock the open quote is selling, which banking must leave carried.
