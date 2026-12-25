@@ -2478,6 +2478,12 @@ fn a_seated_trader_stays_in_the_nexus_and_changes_an_offer_nobody_takes() {
         brain
     };
     let mut trader = brain(&v, true);
+    // Live: traders that never rested from banking re-entered their Vaults every two seconds.
+    for (owner, rests) in [(plan::Owner::Bank, true), (plan::Owner::Trade, false)] {
+        trader.plan.start(0, owner, "fixture".into());
+        trader.plan.complete(0, "fixture");
+        assert_eq!(trader.skips(owner, 1), rests, "{owner:?}");
+    }
     let mut offers = BTreeSet::new();
     let arrival = v.position;
     for _ in 0..1000 {

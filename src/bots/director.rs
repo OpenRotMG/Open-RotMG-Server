@@ -286,7 +286,12 @@ async fn login(
             );
             Ok(Login::NameTaken)
         }
-        Err(error) => Err(error),
+        Err(error) if error.is::<lifecycle::CloseReason>() => Err(error),
+        // One refused login stopped the whole server on Dec 25 2026; this round ends and the next one retries.
+        Err(error) => {
+            tracing::error!(name = profile.name, error = %format_args!("{error:#}"), "inhabitant login failed");
+            Ok(Login::Full)
+        }
     }
 }
 
