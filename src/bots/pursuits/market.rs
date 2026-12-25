@@ -133,6 +133,9 @@ pub(crate) struct Market {
     /// Where a seated trader arrived in the Nexus; its stand stays near there for the whole login.
     #[serde(skip)]
     pub(in crate::bots) seat: Option<TilePoint>,
+    /// The Vault portal, out of sight from the farther stands.
+    #[serde(skip)]
+    vault_portal: Option<TilePoint>,
     /// Visible players controlled by people, refreshed each tick.
     #[serde(skip)]
     pub(in crate::bots) people: BTreeSet<i32>,
@@ -330,6 +333,9 @@ impl Market {
                     self.contacts.remove(0);
                 }
             }
+        }
+        if let Some(portal) = v.objects.iter().find(|p| p.kind == 0x720) {
+            self.vault_portal = Some(tile(portal.position));
         }
         if let Some(vault) = Self::live_vault(v)
             && !vault.is_empty()
@@ -1712,9 +1718,9 @@ impl Market {
             let clear = |p: Pos| {
                 // Arrival tiles are a square of four, so three tiles from the own one may still be another.
                 (p.x - around.x).abs().max((p.y - around.y).abs()) > 3.5
-                    && v.objects
-                        .iter()
-                        .all(|o| !o.usable || o.position.distance(p) > 2.)
+                    && self
+                        .vault_portal
+                        .is_none_or(|portal| center(portal).distance(p) > 2.)
             };
             let spots = grid.walkable.terrain.points().filter(|p| {
                 grid.walkable.contains(p)
