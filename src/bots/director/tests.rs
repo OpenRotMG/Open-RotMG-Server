@@ -595,6 +595,37 @@ async fn bots_leave_admission_headroom_for_humans() {
     app.shutdown.send_replace(true);
 }
 
+#[tokio::test]
+async fn a_refused_login_leaves_the_population_worker_running() {
+    let (_dir, mut app) = crate::server::test_app();
+    (app.bot_population, app.bot_veterans) = (3, 0);
+    let (done, _departed) = mpsc::channel(3);
+    let mut online = BTreeMap::new();
+    for (slots, expected) in [(1, 1), (8, 3)] {
+        app.world
+            .in_world(-2)
+            .call(move |w| {
+                w.max_players = slots;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        fill(
+            &app,
+            &done,
+            &mut online,
+            &mut BTreeSet::new(),
+            &Traders::default(),
+            &BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(online.len(), expected);
+        assert_eq!(app.owners.lock().unwrap().len(), expected);
+    }
+    app.shutdown.send_replace(true);
+}
+
 #[test]
 fn bots_yield_exactly_the_human_headroom_deficit() {
     let online = BTreeMap::from([("a", 1), ("b", 2), ("c", 3), ("d", 4)]);

@@ -4138,7 +4138,7 @@ impl World {
         );
         self.xml_preflight_position(ch.class, pos)?;
         if let Some(kind) = ch.pet_kind {
-            self.preflight_companion(kind, pos)?;
+            self.preflight_companion(kind, pos, true)?;
         }
         let last_move_at = if controller == Controller::Human {
             self.native_ingress_ms()?

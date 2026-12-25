@@ -967,6 +967,12 @@ impl Brain {
             .market
             .observe_goal(v, content, self.mind.future_class, self.mind.item_target())
     }
+    /// Trading is a trader's whole login: it answers no calls and rests from everything but trade.
+    fn skips(&self, owner: plan::Owner, now: u64) -> bool {
+        use plan::Owner::{Call, Event, Trade};
+        self.profile.seated && matches!(owner, Event | Call)
+            || !(self.profile.seated && owner == Trade) && self.plan.resting(owner, now)
+    }
     /// Bold personas trust a crowd above their level, the way fame trains drew in low levels.
     fn ambitious(&self) -> bool {
         self.profile.recovery < 0.45
@@ -1372,13 +1378,7 @@ impl Brain {
         }
         if self.plan.idle() {
             for owner in plan::Owner::ERRANDS {
-                // Trading is a trader's whole login, so it neither rests from it nor answers calls.
-                let skip = if self.profile.seated {
-                    matches!(owner, plan::Owner::Event | plan::Owner::Call)
-                } else {
-                    self.plan.resting(owner, now)
-                };
-                if skip {
+                if self.skips(owner, now) {
                     continue;
                 }
                 if let plan::Errand::Act(activity, d) =

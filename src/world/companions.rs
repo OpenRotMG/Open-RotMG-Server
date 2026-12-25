@@ -75,7 +75,7 @@ fn castle_successor(content: &Content, item: &Object) -> Result<i32> {
 }
 
 impl World {
-    pub(super) fn preflight_companion(&self, kind: u16, pos: Pos) -> Result<()> {
+    pub(super) fn preflight_companion(&self, kind: u16, pos: Pos, permanent: bool) -> Result<()> {
         ensure!(
             self.companions.active.len() < 128,
             controller("companion population limit reached")
@@ -87,7 +87,9 @@ impl World {
         )?;
         self.xml_preflight_position(kind, pos)?;
         ensure!(
-            self.xml_live_count() < xml::ACTOR_LIMIT && self.xml_placeable(kind, pos, &[], None)?,
+            // A pet shares its owner's tile. Refusing one over a reserved bag there stopped the server on Dec 25 2026.
+            self.xml_live_count() < xml::ACTOR_LIMIT
+                && (permanent || self.xml_placeable(kind, pos, &[], None)?),
             "actual companion placement/capacity refused: live={} limit={}",
             self.xml_live_count(),
             xml::ACTOR_LIMIT
@@ -101,7 +103,7 @@ impl World {
         permanent: bool,
         pos: Pos,
     ) -> Result<i32> {
-        self.preflight_companion(kind, pos)?;
+        self.preflight_companion(kind, pos, permanent)?;
         if !permanent {
             duration(kind)?;
             if matches!(kind, 0x1407 | 0x1408) {
@@ -648,6 +650,17 @@ fn sand_castle_heals_during_progress_save_and_keeps_live_hp_on_publication() {
     w.finish_progress(owner, snapshot).unwrap();
     assert_eq!(w.players[&owner].character.hp, healed);
     assert_eq!(w.players[&owner].character.exp, 10);
+}
+
+#[cfg(test)]
+#[test]
+fn a_reserved_bag_on_the_tile_does_not_keep_a_pet_owner_out() {
+    let (mut w, id) = super::movement_tests::fixture(0x18, false);
+    let pos = w.players[&id].pos;
+    let bag = w.loot_bag(pos, Some(2), vec![0xaa9]).unwrap();
+    w.set_entity_reserved(bag, true).unwrap();
+    assert!(w.preflight_companion(0x140a, pos, false).is_err());
+    w.preflight_companion(0x162d, pos, true).unwrap();
 }
 
 #[cfg(test)]
