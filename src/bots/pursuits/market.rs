@@ -812,6 +812,7 @@ impl Market {
             }
         }
         for q in self.quotes(v, c, future)? {
+            const MANA: i32 = 2794;
             // Only an even swap suits another bot too, and hardly anybody here owns Mana or rarer gear.
             let owned = |kind| stat_potion(c, kind) && kind != MANA;
             if worth(&q[0], c) == worth(&q[1], c)
@@ -1935,7 +1936,6 @@ impl Market {
     }
 }
 pub(in crate::bots) const SPEED: i32 = 0xa21;
-const MANA: i32 = 2794;
 const LIFE_GEAR_TIER: u8 = 10;
 /// Holiday collectible nicknames as 2012 traders typed them.
 const NICKNAMES: [(&str, &str); 6] = [
@@ -2110,11 +2110,6 @@ pub(in crate::bots) fn goods_text(g: &Goods, c: &Content) -> Result<String> {
         SPEED => "spd",
         DEFENSE => "def",
         LIFE => "life",
-        MANA => "mana",
-        0xa1f => "att",
-        0xa34 => "vit",
-        0xa35 => "wis",
-        0xa4c => "dex",
         0xad3 => "dhide",
         0xaf9 => "hydra",
         _ => {
@@ -2156,11 +2151,6 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
         "spd" | "speed" => SPEED,
         "def" | "defense" => DEFENSE,
         "life" => LIFE,
-        "mana" => MANA,
-        "att" | "atk" | "attack" => 0xa1f,
-        "vit" | "vitality" => 0xa34,
-        "wis" | "wisdom" => 0xa35,
-        "dex" | "dexterity" => 0xa4c,
         "dhide" => 0xad3,
         "hydra" => 0xaf9,
         _ => {
