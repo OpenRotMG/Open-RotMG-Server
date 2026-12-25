@@ -1004,11 +1004,6 @@ pub(super) async fn launch(
         let mut read_at = std::time::Instant::now();
         let mut result: Result<()> = async {
                 loop {
-                    // The queue is read once a turn, so a long turn is what fills it.
-                    let turn = std::mem::replace(&mut read_at, std::time::Instant::now()).elapsed();
-                    if turn > Duration::from_secs(5) {
-                        tracing::warn!(account, name = name.as_str(), world = brain.session.0, turn_ms = turn.as_millis() as u64, queued = output.len(), goal = ?brain.goal, "bot controller was slow to read its packets");
-                    }
                     if *cancel.borrow() || *shutdown.borrow() || drain.has_changed()? || !lifecycle::drain::open(&app) { break; }
                     tokio::select! {
                         _=tokio::time::sleep(Duration::from_millis(50))=>{},
@@ -1017,6 +1012,10 @@ pub(super) async fn launch(
                         _=cancel.changed()=>break,
                     }
                     if app.world.clock.paused() { continue; }
+                    if read_at.elapsed() > Duration::from_secs(5) {
+                        tracing::warn!(account, name=name.as_str(), world=brain.session.0, unread_ms=read_at.elapsed().as_millis() as u64, queued=output.len(), deferred=deferred_market.is_some(), goal=?brain.goal, "bot left its packets unread");
+                        read_at = std::time::Instant::now();
+                    }
                     let _entry = match lifecycle::drain::entry(&app) {
                         Ok(entry) => entry,
                         Err(error) if error.is::<lifecycle::drain::UnadmittedEntry>() => {
@@ -1092,6 +1091,7 @@ pub(super) async fn launch(
                     completed = observed;
                     if view.lifecycle.death_pending {
                         while output.try_recv().is_ok() {}
+                        read_at = std::time::Instant::now();
                         continue;
                     }
                     if !view.lifecycle.alive {
@@ -1187,6 +1187,7 @@ pub(super) async fn launch(
                         stop_inputs(&app, id).await?;
                         continue;
                     }
+                    read_at = std::time::Instant::now();
                     if pending.is_none() && ready_reply.is_none() && brain.mind.market.outgoing.is_none() && brain.mind.market.bargain.as_ref().is_none_or(|b|b.resolution.is_some()) {
                         let speaking=app.dialogue.clone().filter(|service|service.automatic_available());
                         let mut society=app.society.lock().expect("adventure registry poisoned");
