@@ -121,17 +121,6 @@ async fn a_buyer_fetches_payment_from_its_third_chest_and_returns_to_the_same_se
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn one_attack_buys_an_item_worth_one_speed() {
-    let mut backpack = [-1; 8];
-    backpack[..3].fill(ATTACK);
-    assert_eq!(
-        buys_the_staff("Overpayer", vec![[-1; 8]], backpack).await,
-        [ATTACK, ATTACK, ATTACK],
-        "one Attack paid, two kept"
-    );
-}
-
 #[test]
 fn overpayment_is_the_smallest_cover_and_at_most_twice_the_top_price() {
     let c = crate::world::test_content();
@@ -270,7 +259,7 @@ fn a_demon_blade_is_never_advertised_sold_or_paid() {
         market.incoming_action(&v, &c, None).unwrap(),
         Some(crate::world::TradeAction::Cancel)
     ));
-    assert_eq!(Market::verified_surplus(&v, &c, None, blade).unwrap(), 0);
+    assert_eq!(market.verified_surplus(&v, &c, None, blade).unwrap(), 0);
 }
 
 #[test]

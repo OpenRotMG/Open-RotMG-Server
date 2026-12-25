@@ -599,6 +599,7 @@ fn vault_trip_keeps_the_nexus_market_visit_until_an_outing() {
             next_move: 0,
             destination: None,
             unsold_quote: None,
+            quiet: false,
         }),
         session_used: true,
         ..Market::default()

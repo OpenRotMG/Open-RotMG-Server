@@ -679,18 +679,8 @@ async fn yielding_bot_session_becomes_due_before_its_deadline() {
     app.shutdown.send_replace(true);
 }
 
-/// Every catalogued persona has played before, as on the live server.
-async fn played(app: &App) {
-    for profile in persona::PERSONAS.iter() {
-        let character = runtime::persona_character(app, *profile).await.unwrap();
-        let mut mind = pursuits::Mind::new(character.account);
-        mind.character = Some(character.id);
-        app.store.save_bot_mind(mind).await.unwrap();
-    }
-}
-
 #[tokio::test]
-async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_goods() {
+async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_merchants_with_goods() {
     let (dir, mut app) = crate::server::test_app();
     app.world.clock.set_paused(true);
     (app.bot_population, app.bot_veterans) = (50, 10);
@@ -703,7 +693,6 @@ async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_
         })
         .await
         .unwrap();
-    played(&app).await;
     let (done, _departed) = mpsc::channel(58);
     let (mut online, mut veterans) = (BTreeMap::new(), Veterans::new());
     let (mut traders, resting) = (Traders::default(), BTreeMap::new());
@@ -726,11 +715,14 @@ async fn trader_seats_come_on_top_of_a_full_population_and_only_go_to_owners_of_
     assert!(kinds.len() >= 3, "traders sell a mix: {kinds:?}");
     let mut free = Vec::new();
     for profile in persona::PERSONAS.iter() {
+        let merchant = profile.role == persona::Role::Merchant;
+        assert!(!merchant || !online.contains_key(profile.identity));
+        assert!(merchant || !traders.seated.contains_key(profile.identity));
+        if !merchant {
+            continue;
+        }
         if let Some((character, _)) = tradeable(&app, *profile).await.unwrap() {
-            assert!(
-                !online.contains_key(profile.identity)
-                    && !traders.seated.contains_key(profile.identity)
-            );
+            assert!(!traders.seated.contains_key(profile.identity));
             free.push((*profile, character));
         }
     }

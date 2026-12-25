@@ -228,7 +228,7 @@ fn goal_reserves_surplus_currency_not_personal_potion_keeps() {
     let mut m = Market::default();
     m.observe_goal(&v, &c, None, Some(2794)).unwrap();
     assert_eq!(m.spendable_surplus(&v, &c, None, DEFENSE).unwrap(), 0);
-    assert_eq!(Market::verified_surplus(&v, &c, None, 2613).unwrap(), 0);
+    assert_eq!(m.verified_surplus(&v, &c, None, 2613).unwrap(), 0);
     assert!(
         matches!(
             progression::consume(&v, &c, &m, None).unwrap(),
@@ -466,6 +466,7 @@ fn nexus_market_spaces_unchanged_ads_without_delaying_changed_terms() {
             next_move: 60_000,
             destination: None,
             unsold_quote: None,
+            quiet: false,
         }),
         quote: Some(first.clone()),
         ..Market::default()
@@ -716,6 +717,7 @@ fn a_buyer_fetches_saved_potions_from_its_vault_for_a_wanted_item() {
             next_move: 0,
             destination: None,
             unsold_quote: None,
+            quiet: false,
         }),
         ..Market::default()
     };
@@ -827,4 +829,65 @@ fn oryx_collectibles_trade_for_owner_priced_potions_under_nicknames() {
             .contains(&[goods(LIFE, 3), goods(chicken, 1)]),
         "a collector bids its Life"
     );
+}
+
+#[test]
+fn no_round_trip_through_any_number_of_bots_gains_value() {
+    let c = crate::world::test_content();
+    let quoted = |kind: &i32| c.item_values.quote_range(*kind).is_ok();
+    let kinds: Vec<i32> = c.item_values.kinds().filter(quoted).collect();
+    assert!(kinds.len() > 100, "every priced kind is walked");
+    // best[a][b]: the most of `b` a person can get from bots per unit of `a`.
+    let mut best = vec![vec![0f64; kinds.len()]; kinds.len()];
+    for (a, paid) in kinds.iter().enumerate() {
+        for m in 1..=8 {
+            // A window also takes other potions worth at least the asked goods.
+            let covers: Vec<(usize, u8)> = (0..kinds.len())
+                .filter_map(|p| {
+                    let covered = |n: &u8| {
+                        let slot = |i: usize| (4..4 + usize::from(*n)).contains(&i);
+                        let items =
+                            std::array::from_fn::<_, 12, _>(
+                                |i| if slot(i) { kinds[p] } else { -1 },
+                            );
+                        pays(&c, &goods(*paid, m), &items, &std::array::from_fn(slot))
+                    };
+                    Some((p, (1..=8).find(covered)?))
+                })
+                .collect();
+            for (b, sold) in kinds.iter().enumerate().filter(|(_, k)| !withheld(&c, **k)) {
+                for n in 1..=8 {
+                    if agreeable(&[goods(*sold, n), goods(*paid, m)], &c) {
+                        for (p, spent) in covers.iter().copied().chain([(a, m)]) {
+                            best[p][b] = best[p][b].max(f64::from(n) / f64::from(spent));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for via in 0..kinds.len() {
+        for a in 0..kinds.len() {
+            for b in 0..kinds.len() {
+                best[a][b] = best[a][b].max(best[a][via] * best[via][b]);
+            }
+            assert!(
+                best[a][a] < 1.000001,
+                "{} grows {}-fold",
+                c.get(kinds[a] as u16).unwrap().name,
+                best[a][a]
+            );
+        }
+    }
+    let index = |kind| kinds.iter().position(|k| *k == kind).unwrap();
+    assert!(best[index(DEFENSE)][index(SPEED)] > 2.9, "bots do trade");
+
+    // Live rules let anyone buy four Speed for a Defense from one bot and sell three back to another.
+    let (c, v) = nexus_peer([SPEED; 8]);
+    for (asked, trades) in [(4, false), (3, true)] {
+        let mut m = Market::default();
+        let ad = wts(&[goods(DEFENSE, 1), goods(SPEED, asked)], &c);
+        m.receive(&peer_said(&ad), &v, &c, None).unwrap();
+        assert_eq!(m.incoming.is_some(), trades, "{ad}");
+    }
 }

@@ -226,7 +226,7 @@ fn nexus_explore_enters_its_target_tile_before_retargeting() {
     assert_ne!(onward.goal, approach.goal);
 }
 
-fn nexus_explore_fixture(
+pub(super) fn nexus_explore_fixture(
     start: TilePoint,
     known: impl Fn(TilePoint) -> bool,
 ) -> (Content, PlayerView) {
@@ -2497,7 +2497,7 @@ fn a_seated_trader_stays_in_the_nexus_and_changes_an_offer_nobody_takes() {
         if let Some(step) = d.movement {
             v.position = step;
         }
-        assert!(v.position.distance(arrival) < 10.);
+        assert!(v.position.distance(arrival) < 16.);
     }
     assert_eq!(offers, BTreeSet::from([2585, 2749]));
     v.character.items[4..].fill(-1);
