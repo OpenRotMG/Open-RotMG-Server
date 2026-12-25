@@ -65,8 +65,6 @@ pub(crate) struct Life {
     #[serde(skip)]
     heal_origin: Option<(f32, f32)>,
     #[serde(skip)]
-    heal_request: Option<(i32, u64)>,
-    #[serde(skip)]
     next_request: u64,
     #[serde(skip)]
     waiting: Option<(i32, u64)>,
@@ -158,7 +156,6 @@ impl Life {
         self.heal_notice = 0;
         self.heal_tick = 0;
         self.heal_origin = None;
-        self.heal_request = None;
         self.waiting = None;
         self.next_request = 0;
         self.recognized.clear();
@@ -352,7 +349,6 @@ impl Life {
                     .eq_ignore_ascii_case(request)
             })
         {
-            self.heal_request = Some((account, v.elapsed_ms + 10000));
             tracing::info!(
                 account = v.session.account,
                 peer = account,
@@ -462,25 +458,6 @@ impl Life {
             }
         }
         Ok(true)
-    }
-    pub(in crate::bots) fn healing(
-        &self,
-        v: &PlayerView,
-        c: &Content,
-        willingness: f32,
-    ) -> Result<Option<Action>> {
-        let reserve = v.character.items[1] >= 0
-            && v.character.mp < c.get(v.character.items[1] as u16)?.mana_cost * 2
-            && v.character.hp * 4 >= v.character.stats[0] * 3;
-        super::healing_selected(v, c, |p| {
-            !reserve
-                && (p.account.is_some_and(|a| {
-                    self.known(a)
-                        || self
-                            .heal_request
-                            .is_some_and(|(who, until)| a == who && v.elapsed_ms < until)
-                }) || willingness >= 6.)
-        })
     }
     pub(in crate::bots) fn trying_loadout(&mut self, v: &PlayerView) -> bool {
         if v.character.items[0] < 0 {
