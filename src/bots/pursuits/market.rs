@@ -1870,7 +1870,7 @@ fn merchandise_kind(q: &[Goods; 2], c: &Content) -> i32 {
 }
 fn bounded_quote(give: &Goods, want: &Goods, c: &Content) -> Option<[Goods; 2]> {
     // Nobody offered ordinary gear as payment for other gear.
-    if !money(c, give.kind) && !money(c, want.kind) {
+    if give.kind == want.kind || !money(c, give.kind) && !money(c, want.kind) {
         return None;
     }
     // Smallest whole supplied basket, then smallest requested basket whose researched intervals

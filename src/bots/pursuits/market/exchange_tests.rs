@@ -159,6 +159,8 @@ fn overpayment_is_the_smallest_cover_and_at_most_twice_the_top_price() {
         bounded_quote(&g(STAFF, 1), &g(ATTACK, 8), &c).is_none(),
         "a seller never asks for the overpayment"
     );
+    // A bot can both own Speed and need it; the soak stopped controllers on "1 spd for 1 spd".
+    assert!(bounded_quote(&g(SPEED, 8), &g(SPEED, 8), &c).is_none());
 }
 
 fn said(name: &str, text: &str) -> Packet {
