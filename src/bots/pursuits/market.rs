@@ -8,7 +8,7 @@ mod errand;
 mod incoming;
 use acquisition::{Acquisition, AcquisitionState};
 mod replies;
-use errand::{Errand, vault_trip};
+use errand::Errand;
 use incoming::Incoming;
 pub(in crate::bots) use replies::PendingTrade;
 use replies::{BoundReply, ReplyKind};
@@ -1368,7 +1368,7 @@ impl Market {
                     .vault
                     .as_ref()
                     .is_some_and(|items| items.iter().any(|k| *k >= 0 && self.gathers(c, *k)))
-                && let Some(d) = vault_trip(v, grid)
+                && let Some(d) = self.vault_trip(v, grid)
             {
                 return Ok(Some(d));
             }
@@ -1608,16 +1608,11 @@ impl Market {
                 return Ok(None);
             }
             self.preparing = true;
-            if let Some(portal) = v.objects.iter().find(|p| p.kind == 0x720 && p.usable) {
-                d.goal = Goal::Portal(portal.id);
-                if v.position.distance(portal.position) < 1.4 {
-                    d.journey = Some(Journey::Portal(portal.id));
-                } else {
-                    d.movement = grid.towards(v.position, portal.position);
-                }
-                return Ok(Some(d));
+            if let Some(trip) = self.vault_trip(v, grid) {
+                return Ok(Some(trip));
             }
             self.end_session(v, "vault_unobserved");
+            self.idle_since.get_or_insert(v.elapsed_ms);
             tracing::info!(
                 account = v.session.account,
                 "market preparation unavailable: no observed Vault portal"

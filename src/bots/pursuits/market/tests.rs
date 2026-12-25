@@ -406,6 +406,36 @@ fn nexus_peer(stock: [i32; 8]) -> (Content, PlayerView) {
     (c, v)
 }
 
+#[test]
+fn a_trader_out_of_sight_of_the_vault_portal_walks_back_to_where_it_arrived() {
+    let (c, mut v) = nexus_peer([-1; 8]);
+    let grid = Grid::terrain(&v);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(73);
+    let arrival = v.position;
+    let mut market = Market {
+        name: "Trader".into(),
+        seat: Some(tile(arrival)),
+        vault: Some(vec![2749; 8]),
+        ..Market::default()
+    };
+    v.position.x += 5.;
+    for _ in 0..20 {
+        // Live-like soak: a trader stood frozen for 39 minutes, opening a session on every decision.
+        let d = market.decide(&v, &c, None, &grid, &mut rng).unwrap();
+        assert!(market.preparing && market.session.is_some());
+        v.position = d.unwrap().movement.expect("walks back");
+        if v.position.distance(center(tile(arrival))) <= 1. {
+            break;
+        }
+    }
+    let portal = &mut v.objects[0];
+    (portal.kind, portal.account, portal.usable) = (0x720, None, true);
+    portal.equipped.clear();
+    portal.position.x += 3.;
+    let d = market.decide(&v, &c, None, &grid, &mut rng).unwrap();
+    assert_eq!(d.unwrap().goal, Goal::Portal(9));
+}
+
 fn peer_said(text: &str) -> Packet {
     let mut w = crate::wire::Writer::new();
     w.utf("Peer").i32(9).i32(0).u8(5).utf("").utf(text).utf("");

@@ -94,7 +94,7 @@ impl Market {
     pub(super) fn nexus_errand(&mut self, v: &PlayerView, grid: &Grid) -> Option<Decision> {
         let e = self.errand.clone()?;
         if !Self::carries(v, &e.quote[0]) || Self::needs_room(v, &e.quote) {
-            let trip = vault_trip(v, grid);
+            let trip = self.vault_trip(v, grid);
             if trip.is_none() {
                 self.end_errand(v, "vault_unobserved");
             }
@@ -120,6 +120,25 @@ impl Market {
             ..waiting()
         })
     }
+    pub(super) fn vault_trip(&self, v: &PlayerView, grid: &Grid) -> Option<Decision> {
+        let Some(portal) = v.objects.iter().find(|p| p.kind == 0x720 && p.usable) else {
+            // A trader's stand can be out of sight of the portal; its arrival point is not.
+            let arrival = center(self.seat?);
+            return (v.position.distance(arrival) > 1.).then(|| Decision {
+                movement: grid.towards(v.position, arrival),
+                ..waiting()
+            });
+        };
+        let near = v.position.distance(portal.position) < 1.4;
+        Some(Decision {
+            goal: Goal::Portal(portal.id),
+            movement: (!near)
+                .then(|| grid.towards(v.position, portal.position))
+                .flatten(),
+            journey: near.then_some(Journey::Portal(portal.id)),
+            ..waiting()
+        })
+    }
 }
 pub(super) fn waiting() -> Decision {
     Decision {
@@ -130,16 +149,4 @@ pub(super) fn waiting() -> Decision {
         journey: None,
         chat: None,
     }
-}
-pub(super) fn vault_trip(v: &PlayerView, grid: &Grid) -> Option<Decision> {
-    let portal = v.objects.iter().find(|p| p.kind == 0x720 && p.usable)?;
-    let near = v.position.distance(portal.position) < 1.4;
-    Some(Decision {
-        goal: Goal::Portal(portal.id),
-        movement: (!near)
-            .then(|| grid.towards(v.position, portal.position))
-            .flatten(),
-        journey: near.then_some(Journey::Portal(portal.id)),
-        ..waiting()
-    })
 }
