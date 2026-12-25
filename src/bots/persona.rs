@@ -85,6 +85,7 @@ fn profile(e: Entry) -> Profile {
         knows_minimap: e.role != Role::Newbie,
         stars: e.stars,
         role: e.role,
+        seated: false,
     }
 }
 

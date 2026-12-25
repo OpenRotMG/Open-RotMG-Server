@@ -865,6 +865,7 @@ impl Brain {
                 .as_ref()
                 .is_none_or(|a| v.time_ms >= self.invitation_until || a.partner == name);
         if available
+            && !self.profile.seated
             && v.lifecycle.alive
             && !v.lifecycle.busy
             && !v.lifecycle.departing

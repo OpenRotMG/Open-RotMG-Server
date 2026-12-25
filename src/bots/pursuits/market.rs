@@ -119,6 +119,15 @@ pub(crate) struct Market {
     /// This Nexus visit was made to trade, so it is not a passer-by's coin flip.
     #[serde(skip)]
     pub(in crate::bots) sought: bool,
+    /// Where a seated trader arrived in the Nexus; its stand stays near there for the whole login.
+    #[serde(skip)]
+    pub(in crate::bots) seat: Option<TilePoint>,
+    /// Since when nothing owned could be offered.
+    #[serde(skip)]
+    idle_since: Option<u64>,
+    /// The offer the last Vault trip was for.
+    #[serde(skip)]
+    fetched: Option<[Goods; 2]>,
     #[serde(skip)]
     pub(in crate::bots) next_message_ms: u64,
     #[serde(skip)]
@@ -243,12 +252,21 @@ impl Market {
     /// Each world entry reloads the durable mind; a Nexus/Vault errand keeps its visit.
     pub(in crate::bots) fn continue_visit(&mut self, previous: &Self) {
         self.session.clone_from(&previous.session);
+        self.idle_since = previous.idle_since;
+        self.fetched = previous.quote.clone().or(previous.fetched.clone());
         self.session_used = previous.session_used;
         self.vault_refreshed = previous.vault_refreshed;
         self.errand.clone_from(&previous.errand);
         // Binding the item goal cleared the errand's quote.
         if let Some(e) = &self.errand {
             self.quote = Some(e.quote.clone());
+        }
+    }
+    /// Durable chests, loaded on every world entry, so stale memory cannot survive one.
+    pub(in crate::bots) fn remember_vault(&mut self, items: Vec<i32>) {
+        if self.vault.as_ref() != Some(&items) {
+            tracing::info!(name=self.name.as_str(), remembered=?self.vault, durable=?items, "market Vault memory corrected");
+            self.vault = Some(items);
         }
     }
     /// Durable chests, loaded on every world entry, so stale memory cannot survive one.
@@ -1086,6 +1104,30 @@ impl Market {
             .as_ref()
             .is_some_and(|vault| vault.iter().filter(|k| **k < 0).count() <= 1)
     }
+    /// What a persona could offer from its bag and Vault, by the rules a live visit applies.
+    pub(in crate::bots) fn offers(
+        v: &PlayerView,
+        c: &Content,
+        vault: Vec<i32>,
+    ) -> Result<BTreeMap<i32, u8>> {
+        let market = Self {
+            vault: Some(vault),
+            ..Self::default()
+        };
+        let future = Some(v.character.class);
+        market
+            .quotes(v, c, future)?
+            .into_iter()
+            .map(|q| Ok((q[0].kind, market.spare(v, c, future, q[0].kind)?)))
+            .collect()
+    }
+    /// A quote can lapse for a moment, for example until a bought potion is drunk.
+    pub(in crate::bots) fn sold_out(&self, v: &PlayerView) -> bool {
+        !self.reserves_stock()
+            && self
+                .idle_since
+                .is_some_and(|since| v.elapsed_ms >= since + 60_000)
+    }
     fn expire_session(&mut self, v: &PlayerView, c: &Content) {
         if self.target.is_none()
             && let Some(q) = self.session.as_ref().and_then(|s| s.unsold_quote.as_ref())
@@ -1463,7 +1505,7 @@ impl Market {
         if self.trade.is_some() {
             return Ok(Some(d));
         }
-        if !self.preparing && self.session.is_none() && self.session_used {
+        if !self.preparing && self.session.is_none() && self.session_used && self.seat.is_none() {
             return Ok(None);
         }
         if !self.preparing
@@ -1473,22 +1515,26 @@ impl Market {
                 .is_some_and(|s| v.elapsed_ms >= s.until)
         {
             self.expire_session(v, c);
-            return Ok(None);
+            if self.seat.is_none() {
+                return Ok(None);
+            }
         }
         let Some(quote) = self.quote(v, c, future)? else {
             self.end_session(v, "no_real_exchange");
+            self.idle_since.get_or_insert(v.elapsed_ms);
             return Ok(None);
         };
         self.quote = Some(quote.clone());
         if self.session.is_none() && !self.preparing {
             self.session_used = true;
             let purposeful = self.target.is_some();
-            let admitted = purposeful || self.trader || self.sought || rng.gen_ratio(1, 2);
+            let trader = self.trader || self.seat.is_some();
+            let admitted = purposeful || trader || self.sought || rng.gen_ratio(1, 2);
             let sought = std::mem::take(&mut self.sought);
             tracing::info!(
                 account = v.session.account,
                 admitted,
-                probability = if purposeful || self.trader || sought {
+                probability = if purposeful || trader || sought {
                     1.0
                 } else {
                     0.5
@@ -1507,11 +1553,23 @@ impl Market {
             if !admitted {
                 return Ok(None);
             }
-            let duration_ms = if purposeful || sought || self.trader {
+            let duration_ms = if self.seat.is_some() {
+                // A whole login at one stand: an offer nobody takes changes after a few minutes.
+                rng.gen_range(180..=480)
+            } else if purposeful || sought || trader {
                 rng.gen_range(300..=1200)
             } else {
                 rng.gen_range(60..=240)
             } * 1000u64;
+            let around = self.seat.map_or(v.position, center);
+            // Half tiles to the nearest other player; from four on, one-tile steps cannot meet and any spot is as good.
+            let room = |p: TilePoint| {
+                v.player_markers
+                    .iter()
+                    .filter(|peer| peer.id != v.session.player)
+                    .map(|peer| (peer.position.distance(center(p)) * 2.) as u32)
+                    .fold(8, u32::min)
+            };
             self.session = Some(MarketSession {
                 anchor: grid
                     .walkable
@@ -1519,12 +1577,12 @@ impl Market {
                     .points()
                     .filter(|p| {
                         grid.walkable.contains(p)
-                            && center(*p).distance(v.position) <= 7.
-                            && grid.segment(v.position, center(*p))
+                            && center(*p).distance(around) <= 7.
+                            && grid.segment(around, center(*p))
                     })
                     .collect::<BTreeSet<_>>()
                     .into_iter()
-                    .choose(rng)
+                    .max_by_key(|p| (room(*p), rng.r#gen::<u32>()))
                     .context("market has no reachable Nexus trading position")?,
                 until: v
                     .elapsed_ms
@@ -1547,6 +1605,14 @@ impl Market {
         if carried < usize::from(quote[0].quantity)
             || free + usize::from(quote[0].quantity) < usize::from(quote[1].quantity)
         {
+            if self.fetched.take().as_ref() == Some(&quote) {
+                // The Vault trip did not help; repeating it would walk a seated trader back and forth all login.
+                self.last_unsold_kind = Some(merchandise_kind(&quote, c));
+                self.quote = None;
+                self.end_session(v, "stock_unfetchable");
+                self.idle_since.get_or_insert(v.elapsed_ms);
+                return Ok(None);
+            }
             self.preparing = true;
             if let Some(portal) = v.objects.iter().find(|p| p.kind == 0x720 && p.usable) {
                 d.goal = Goal::Portal(portal.id);
@@ -1565,6 +1631,8 @@ impl Market {
             return Ok(None);
         }
         self.preparing = false;
+        self.idle_since = None;
+        self.fetched = None;
         let Some(s) = self.session.as_mut() else {
             return Ok(None);
         };

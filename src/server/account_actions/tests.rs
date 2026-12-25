@@ -58,6 +58,7 @@ fn fixture_with_control(native: bool) -> (PathBuf, App) {
         shore_bots: false,
         bot_population: 0,
         bot_veterans: 0,
+        bot_traders: 0,
         bot_session_seconds: [1800, 5400],
         dialogue: None,
         requests: Arc::default(),

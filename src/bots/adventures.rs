@@ -111,7 +111,7 @@ pub(crate) struct Society {
     actors: BTreeSet<i32>,
     offers: Vec<Offer>,
     trips: Vec<Adventure>,
-    cooldown: BTreeMap<i32, u64>,
+    pub(super) cooldown: BTreeMap<i32, u64>,
     friends: BTreeMap<i32, BTreeSet<i32>>,
     ignored: BTreeMap<i32, BTreeSet<i32>>,
     next_call: u64,
