@@ -7434,12 +7434,14 @@ impl World {
                         .max(b.born)
                         .min(b.born + b.spec.lifetime as u64),
                 );
+                let tile = b.pos.y as usize * self.map.width as usize + b.pos.x as usize;
                 if self
                     .map
                     .cell(b.pos.x, b.pos.y)
                     .is_none_or(|c| c.ground == 255)
-                    || self.entities_at(b.pos).any(|e| {
-                        let o = &self.content.objects[&e.kind];
+                    || self.cells.obstructions(tile).any(|id| {
+                        // Snakes piled on one tile would otherwise be read once per sample of every bullet.
+                        let o = &self.content.objects[&self.entities[&id].kind];
                         o.static_object
                             && (!o.enemy || !b.friendly)
                             && (o.enemy_occupy_square || o.occupy_square && !b.spec.passes_cover)

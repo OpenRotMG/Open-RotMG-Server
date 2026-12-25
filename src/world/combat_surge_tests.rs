@@ -1,16 +1,10 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-#[test]
-#[ignore = "thread-CPU profile of a synthetic Realm fight"]
-fn realm_combat_surge() -> Result<()> {
-    const WIDTH: usize = 768;
-    const HEIGHT: usize = 512;
-    const WARMUP: usize = 36;
-    const TICKS: usize = 160;
+fn flat_realm(width: usize, height: usize) -> Result<World> {
     let map = Map {
-        width: WIDTH as i32,
-        height: HEIGHT as i32,
+        width: width as i32,
+        height: height as i32,
         cells: vec![
             crate::content::Cell {
                 ground: 0x18,
@@ -19,9 +13,9 @@ fn realm_combat_surge() -> Result<()> {
                 terrain: 0,
                 region: 0,
             };
-            WIDTH * HEIGHT
+            width * height
         ],
-        elevation: Some(vec![200; WIDTH * HEIGHT].into()),
+        elevation: Some(vec![200; width * height].into()),
         spawns: vec![(8.5, 8.5)],
     };
     let mut w = World::in_domain(Arc::new(test_content()), Arc::new(map), WorldDomain::Realm)?;
@@ -30,6 +24,77 @@ fn realm_combat_surge() -> Result<()> {
     // Entitlements are published in event-ID order; keep that order fixed across processes.
     w.xml.instance = format!("{:032x}", 0x5eed);
     w.clock.set_paused(true);
+    Ok(w)
+}
+fn enter_rogue(w: &mut World, id: i32, start: Pos, controller: Controller) -> Result<i32> {
+    let mut ch = Character::fresh(w.content.get(0x300)?)?;
+    ch.id = id;
+    ch.account = id;
+    ch.name = format!("Surge{id}");
+    ch.created_at = 1;
+    let player = w.enter_admitted(
+        ch,
+        None,
+        Some(start),
+        AccountPresentation {
+            guild: None,
+            credits: 0,
+            fame: 0,
+            best_fame: BTreeMap::new(),
+        },
+        false,
+        None,
+        controller,
+    )?;
+    let p = w.players.get_mut(&player).unwrap();
+    p.newbie_until = 0;
+    p.lab_conditions = crate::condition::bit(crate::condition::INVULNERABLE);
+    Ok(player)
+}
+
+#[test]
+fn a_snake_pile_does_not_slow_every_bullet() -> Result<()> {
+    let mut w = flat_realm(256, 256)?;
+    let around = |angle: f32, radius: f32| Pos {
+        x: 128.5 + radius * angle.cos(),
+        y: 128.5 + radius * angle.sin(),
+    };
+    for i in 0..600 {
+        w.spawn_entity(0xdc0, around(i as f32, 2. + (i % 7) as f32 * 0.3), vec![])?;
+    }
+    for id in 1..=48 {
+        enter_rogue(&mut w, id, around(id as f32, 1.), Controller::Autonomous)?;
+    }
+    let mut cpu = BTreeMap::<_, f64>::new();
+    for tick in 0..400 {
+        // A moving crowd drags the snakes onto a few tiles, as load-test bots did beside a Great Coil Snake.
+        let goal = around((tick / 40) as f32 * 0.5, 4.);
+        w.players.values_mut().for_each(|p| p.bot_goal = Some(goal));
+        w.performance.get_mut().begin_capture();
+        w.step();
+        for (phase, spent) in w.performance.get_mut().end_capture() {
+            *cpu.entry(phase).or_default() += spent.cpu.context("thread CPU clock")?.as_secs_f64();
+        }
+    }
+    assert!(w.bullets.len() > 1000, "only {} bullets", w.bullets.len());
+    // Comparing phases of the same ticks keeps the limit independent of the machine.
+    let ratio = cpu["combat_and_updates"] / cpu["visibility"];
+    println!("combat_and_updates cost {ratio:.2} times visibility: {cpu:?}");
+    assert!(
+        ratio < 3.,
+        "combat_and_updates cost {ratio:.2} times visibility"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "thread-CPU profile of a synthetic Realm fight"]
+fn realm_combat_surge() -> Result<()> {
+    const WIDTH: usize = 768;
+    const HEIGHT: usize = 512;
+    const WARMUP: usize = 36;
+    const TICKS: usize = 160;
+    let mut w = flat_realm(WIDTH, HEIGHT)?;
     for i in 0..12_000 {
         w.spawn_entity(
             0x20e,
@@ -45,36 +110,16 @@ fn realm_combat_surge() -> Result<()> {
     for group in 0..6 {
         let x = 48.5 + 112. * group as f32;
         for i in 0..8 {
-            let mut ch = Character::fresh(w.content.get(0x300)?)?;
-            ch.id = group * 8 + i + 1;
-            ch.account = ch.id;
-            ch.name = format!("Surge{}", ch.id);
-            ch.created_at = 1;
             let start = Pos {
                 x,
                 y: 48.5 + (i as f32 - 4.) * 0.55,
             };
-            let id = w.enter_admitted(
-                ch,
-                None,
-                Some(start),
-                AccountPresentation {
-                    guild: None,
-                    credits: 0,
-                    fame: 0,
-                    best_fame: BTreeMap::new(),
-                },
-                false,
-                None,
-                if i == 0 {
-                    Controller::Human
-                } else {
-                    Controller::Autonomous
-                },
-            )?;
-            let p = w.players.get_mut(&id).unwrap();
-            p.newbie_until = 0;
-            p.lab_conditions = crate::condition::bit(crate::condition::INVULNERABLE);
+            let controller = if i == 0 {
+                Controller::Human
+            } else {
+                Controller::Autonomous
+            };
+            let id = enter_rogue(&mut w, group * 8 + i + 1, start, controller)?;
             shooters.push((
                 id,
                 Pos {

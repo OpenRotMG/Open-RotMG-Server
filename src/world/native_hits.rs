@@ -57,8 +57,10 @@ impl World {
         let count = if body.len() == 25 { body[20] } else { 1 };
         let bullets: Vec<_> = (0..count)
             .map(|offset| {
+                // A volley was just appended, so the search from the end is short even with thousands in flight.
                 self.bullets
                     .iter()
+                    .rev()
                     .find(|b| {
                         !b.friendly
                             && b.born == self.now
