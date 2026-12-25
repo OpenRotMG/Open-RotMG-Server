@@ -1142,6 +1142,7 @@ pub(super) async fn launch(
                         let society = app.society.lock().expect("adventure registry poisoned");
                         view.objects.iter().filter(|o| o.account.is_some_and(|a| !society.inhabitant(a))).map(|o| o.id).collect()
                     };
+                    brain.mind.market.people.clone_from(&brain.holiday.humans);
                     brain.holiday.observe(&view, &app.content, persona::seed(brain.profile.identity));
                     while let Some((packet, received_view)) = deferred_market.take().or_else(||output.try_recv().ok().map(|p|(p,view.clone()))) {
                         app.cctv.heard(name.as_str(), id, &packet)?;

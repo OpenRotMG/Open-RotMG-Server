@@ -100,7 +100,7 @@ impl Market {
         let Some(mut q) = g.quote.clone() else {
             return Ok(Some(TradeAction::Cancel));
         };
-        if !fair(&q, c) {
+        if !agreeable(&q, c) {
             tracing::info!(
                 account = v.session.account,
                 peer = g.account,
@@ -180,11 +180,11 @@ impl Market {
         if !pays(c, &q[1], &t.items[1], &t.offers[1])
             && !money(c, q[0].kind)
             && let Some(paid) = single_payment(c, &t.items[1], &t.offers[1])
-            && fair(&[q[0].clone(), paid.clone()], c)
+            && agreeable(&[q[0].clone(), paid.clone()], c)
         {
             q[1] = paid;
         }
-        let compatible = pays(c, &q[1], &t.items[1], &t.offers[1])
+        let compatible = settles(c, &q, &t.items[1], &t.offers[1])
             && free + usize::from(q[0].quantity) >= t.offers[1].iter().filter(|b| **b).count();
         if !compatible && v.time_ms >= t.ready && v.clock_at >= t.ready_at {
             tracing::info!(

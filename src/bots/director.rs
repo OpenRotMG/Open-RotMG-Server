@@ -163,6 +163,7 @@ async fn fill(
         .iter()
         .chain(persona::GUESTS.iter())
         .copied()
+        .filter(|p| p.role != persona::Role::Merchant)
         .collect();
     profiles.shuffle(&mut rand::thread_rng());
     let mut candidates = Vec::new();
@@ -398,35 +399,28 @@ async fn login(
     }
 }
 
-/// The living character an offline persona last played and the units of each kind it could offer.
+/// An offline merchant's character, provisioned on first use, and the units of each kind it could offer.
 async fn tradeable(app: &App, profile: Profile) -> Result<Option<(Character, BTreeMap<i32, u8>)>> {
-    let Some(account) = app.store.shore_account(profile.identity.into()).await? else {
-        return Ok(None);
-    };
-    let held = app
-        .owners
-        .lock()
-        .expect("ownership registry poisoned")
-        .contains_key(&account);
-    if held {
+    if let Some(account) = app.store.shore_account(profile.identity.into()).await?
+        && app
+            .owners
+            .lock()
+            .expect("ownership registry poisoned")
+            .contains_key(&account)
+    {
         return Ok(None);
     }
-    let mind = app.store.bot_mind(account).await?;
-    let Some(id) = mind.and_then(|mind| mind.character) else {
+    let Some(character) = known_character(app, profile).await? else {
         return Ok(None);
     };
-    if !app.store.source_character_alive(account, id).await? {
-        return Ok(None);
-    }
-    let character = app.store.load(account, id).await?;
-    let vaults = app.store.vaults(account).await?;
+    let vaults = app.store.vaults(character.account).await?;
     let stock = vaults.into_iter().flat_map(|chest| chest.items).collect();
     let view = PlayerView::offline(&character, &app.content, app.world.clock.now())?;
     let offers = pursuits::market::Market::offers(&view, &app.content, stock)?;
     Ok((!offers.is_empty()).then_some((character, offers)))
 }
 
-/// Traders sit on top of the adventuring population and take only what it left.
+/// Traders sit on top of the adventuring population and come from personas that never adventure.
 async fn seat_traders(
     app: &App,
     done: &mpsc::Sender<Departure>,
@@ -435,7 +429,7 @@ async fn seat_traders(
     resting: &BTreeMap<&'static str, Instant>,
 ) -> Result<()> {
     let now = app.world.clock.now();
-    // Slots still owed to adventurers stay free; `fill` has already had first pick of the personas.
+    // Slots still owed to adventurers stay free.
     let missing = app.bot_population.saturating_sub(online.len());
     let claimed = app
         .owners
@@ -454,7 +448,7 @@ async fn seat_traders(
     let started = Instant::now();
     let mut profiles = persona::PERSONAS.clone();
     profiles.retain(|p| {
-        !online.contains_key(p.identity)
+        p.role == persona::Role::Merchant
             && !traders.seated.contains_key(p.identity)
             && resting.get(p.identity).is_none_or(|until| *until <= now)
     });
@@ -490,7 +484,7 @@ async fn seat_traders(
             tracing::warn!(
                 traders = traders.seated.len(),
                 target = app.bot_traders,
-                "trader seats unfilled: no other offline persona owns goods it can trade"
+                "trader seats unfilled: no other offline merchant owns goods it can trade"
             );
             traders.exhausted = Some(now);
             break;
