@@ -320,8 +320,8 @@ impl Config {
             crate::bots::persona_count()
         );
         ensure!(
-            (1..=85).contains(&self.max_players),
-            "max_players must be between 1 and 85"
+            (1..=100).contains(&self.max_players),
+            "max_players must be between 1 and 100"
         );
         ensure!(
             [&self.data, &self.client, &self.state]

@@ -50,11 +50,6 @@ pub use lifecycle::Owner;
 use lifecycle::{CloseReason, Stage};
 impl App {
     fn server_usage(&self) -> Result<f64> {
-        ensure!(
-            (1..=85).contains(&self.max_players),
-            "invalid server capacity: {}",
-            self.max_players
-        );
         // Admission includes claims before avatars exist and retains them through failed saves.
         let occupied = self
             .owners
