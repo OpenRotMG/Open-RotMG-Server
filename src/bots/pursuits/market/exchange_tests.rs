@@ -266,3 +266,18 @@ fn a_demon_blade_is_never_advertised_sold_or_paid() {
     ));
     assert_eq!(Market::verified_surplus(&v, &c, None, blade).unwrap(), 0);
 }
+
+#[test]
+fn a_buyer_whose_seller_left_offers_its_goods_to_everyone() {
+    let (c, mut v) = crate::bots::quest_tests::fixture();
+    v.map.template = Some("nexus".into());
+    v.objects.clear();
+    v.character.items[4] = SPEED;
+    let mut market = Market::default();
+    let quote = [SPEED, STAFF].map(|kind| Goods { kind, quantity: 1 });
+    market.begin_errand(&v, 2, quote);
+    let (grid, mut rng) = (Grid::terrain(&v), rand::rngs::StdRng::seed_from_u64(1));
+    market.decide(&v, &c, None, &grid, &mut rng).unwrap();
+    assert!(market.errand.is_none(), "nobody is left to return to");
+    assert!(market.session.is_some(), "the trip becomes a market visit");
+}
