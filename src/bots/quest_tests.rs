@@ -115,6 +115,44 @@ fn geared_rushers_pass_trash_but_inexperienced_or_unprepared_bots_clear() {
 }
 
 #[test]
+fn undisturbed_bots_stand_and_shoot_until_shots_come_near() {
+    let (c, mut v) = fixture();
+    let reach = {
+        let shot = &c.objects[&(v.character.items[0] as u16)].projectiles[&0];
+        shot.speed * shot.lifetime / 10000.
+    };
+    v.objects[0].position = Pos {
+        x: v.position.x + reach * 0.85,
+        y: v.position.y,
+    };
+    let mut brain = Brain::new(ARCHETYPES[1], &v);
+    let calm = brain.decide(&v, &c).unwrap();
+    assert!(calm.movement.is_none(), "{:?}", calm.movement);
+    assert!(calm.aim.is_some());
+    v.projectiles.push(crate::world::view::VisibleProjectile {
+        source_kind: 0x654,
+        already_hit_player: false,
+        owner: 2,
+        id: 1,
+        start: v.objects[0].position,
+        position: Pos {
+            x: v.position.x + 3.,
+            y: v.position.y,
+        },
+        angle: std::f32::consts::PI,
+        speed: 100.,
+        lifetime_ms: 2000.,
+        amplitude: 0.,
+        frequency: 0.,
+        passes_cover: false,
+        damage: 20,
+        armor_piercing: false,
+    });
+    let shot_at = Brain::new(ARCHETYPES[1], &v).decide(&v, &c).unwrap();
+    assert!(shot_at.movement.is_some());
+}
+
+#[test]
 fn portal_callers_wait_instead_of_entering_on_the_calling_decision() {
     let (c, mut v) = fixture();
     v.objects[0].kind = 0x718;

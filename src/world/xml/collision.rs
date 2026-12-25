@@ -8,17 +8,14 @@ thread_local! {
 enum GeometryUse {
     Placement,
     Birth,
-    Movement { id: i32, from: Pos },
+    Movement { from: Pos },
 }
 
-fn grants_ground(
-    definition: &crate::content::game::Definition,
-    states: impl IntoIterator<Item = u32>,
-    ground: u8,
-) -> bool {
-    states
-        .into_iter()
-        .flat_map(|id| definition.states[id as usize].behaviors.iter())
+fn grants_ground(definition: &crate::content::game::Definition, ground: u8) -> bool {
+    definition
+        .states
+        .iter()
+        .flat_map(|s| &s.behaviors)
         .filter(|b| b.kind == K::StayInTerrain)
         .filter_map(|b| match value(b, F::Terrain) {
             Some(Value::Grounds(gs)) => Some(gs),
@@ -46,10 +43,7 @@ impl World {
         self.xml_geometry(
             actor.kind,
             pos,
-            GeometryUse::Movement {
-                id: actor.id,
-                from: actor.pos,
-            },
+            GeometryUse::Movement { from: actor.pos },
             &[actor.id],
             None,
         )
@@ -143,33 +137,13 @@ impl World {
         let definition = self.xml_game().definitions.get(&kind);
         let is_npc = definition.is_some_and(|d| d.disposition == Disposition::Active);
         if *ground_speed <= 0. && !object.flying {
-            let initial_grant = || {
-                definition.is_some_and(|d| {
-                    grants_ground(
-                        d,
-                        std::iter::successors(Some(d.root), |id| {
-                            d.states[*id as usize].children.first().copied()
-                        }),
-                        ground,
-                    )
-                })
-            };
+            // A tentacle keeps its declared waters in every state; HybCircle orbits without repeating StayInTerrain.
+            let native = definition.is_some_and(|d| grants_ground(d, ground));
             let allowed = match usage {
                 // Authored placement can deliberately put stationary guns or encounter anchors on NoWalk.
                 GeometryUse::Placement => true,
-                GeometryUse::Birth => {
-                    !object.enemy
-                        || object.static_object
-                        // Actors can spawn into their declared terrain before entering the movement state.
-                        || definition.is_some_and(|d| grants_ground(d, d.states.iter().map(|s| s.id), ground))
-                }
-                GeometryUse::Movement { id, .. } => {
-                    (self.xml.unstarted.contains(&id) && initial_grant())
-                        || self.xml_activations(id).any(|(activation, states)| {
-                            self.xml_program(*activation)
-                                .is_some_and(|d| grants_ground(d, states.iter().copied(), ground))
-                        })
-                }
+                GeometryUse::Birth => !object.enemy || object.static_object || native,
+                GeometryUse::Movement { .. } => native,
             };
             if !allowed {
                 return Ok(false);

@@ -283,8 +283,9 @@ pub(super) fn attack(
     tracing::debug!(player=v.session.player,target=enemy.id,velocity=?velocity,estimate=?estimate,aim=angle(v.position,point),"autonomous execution aim estimate");
     let range = projectile.speed * projectile.lifetime / 10000.;
     if v.character.conditions & crate::content::STUNNED == 0
-        && v.position.distance(point) < range
-        && shot_clear(v, grid, point, projectile.passes_cover)
+        // A sloppy aim point behind a tree must not hold fire on a target in plain sight.
+        && v.position.distance(lead) < range
+        && shot_clear(v, grid, lead, projectile.passes_cover)
     {
         decision.aim = Some(point);
     }
@@ -582,6 +583,16 @@ pub(super) fn ability(
         x: point.x,
         y: point.y,
     }))
+}
+
+/// No hostile shot, landing bomb or enemy near enough to be worth moving for; swordsmen in reach of theirs keep weaving.
+pub(super) fn undisturbed(v: &PlayerView, enemies: &[&VisibleObject]) -> bool {
+    let near = |p: Pos, reach: f32| p.distance(v.position) < reach;
+    !v.projectiles
+        .iter()
+        .any(|b| near(b.position, 6.) && hostile(v, b.owner))
+        && !v.throws.iter().any(|t| bombed(t, v.position))
+        && !enemies.iter().any(|e| near(e.position, 4.))
 }
 
 #[derive(Clone, Copy)]
