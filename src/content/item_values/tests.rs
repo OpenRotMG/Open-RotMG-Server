@@ -40,7 +40,11 @@ fn researched_ranges_keep_source_and_do_not_promote_video_or_quarantines() {
         values.get(2760).unwrap().evidence.as_ref().unwrap().record,
         "w072"
     );
-    assert_eq!(values.quote_range(2612), Err("contradictory_source"));
+    assert_eq!(
+        values.quote_range(2612),
+        Ok(ValueRange { min: 24, max: 24 }),
+        "Vitality uses the guide's stated 2 DEF"
+    );
     assert_eq!(values.quote_range(2721), Err("missing_denomination"));
     assert_eq!(values.quote_range(2727), Err("strict_or_unbounded_price"));
     assert_eq!(
@@ -93,7 +97,9 @@ fn malformed_catalog_fails_initialization_instead_of_defaulting_prices() {
     bad["records"].as_array_mut().unwrap().push(duplicate);
     mutations.push(bad);
     let mut bad = original.clone();
-    bad["records"][4]["status"] = "clear".into();
+    let unusable = bad["records"].as_array_mut().unwrap();
+    let unusable = unusable.iter_mut().find(|r| r["status"] == "unusable");
+    unusable.unwrap()["status"] = "clear".into();
     mutations.push(bad);
     for mutation in mutations {
         assert!(ItemValues::parse(&mutation.to_string(), &content.objects).is_err());

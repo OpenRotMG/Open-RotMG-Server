@@ -2,7 +2,7 @@ use super::*;
 use crate::world::{Pos, view::VisibleObject};
 
 const LONG_SWORD: i32 = 0xa01;
-const CRYSTAL_SWORD: i32 = 0xa03;
+const ARCHON_SWORD: i32 = 2692;
 const WARRIOR: u16 = 0x31d;
 
 fn fixture() -> (Content, PlayerView, Market, Policy) {
@@ -99,13 +99,13 @@ fn willingness_availability_personal_future_and_current_goal_controls_keep_goods
 #[test]
 fn real_acquisition_sale_reservation_and_locked_native_trade_prevent_selection() {
     let (c, mut v, mut market, policy) = fixture();
-    v.character.items[4] = CRYSTAL_SWORD;
+    v.character.items[4..6].fill(ARCHON_SWORD);
     v.objects[0].equipped[0] = -1;
     assert!(select(&v, &c, &market, &policy).unwrap().is_some());
     market.observe_goal(&v, &c, None, Some(2794)).unwrap();
     assert_eq!(
         market
-            .spendable_surplus(&v, &c, None, CRYSTAL_SWORD)
+            .spendable_surplus(&v, &c, None, ARCHON_SWORD)
             .unwrap(),
         0
     );

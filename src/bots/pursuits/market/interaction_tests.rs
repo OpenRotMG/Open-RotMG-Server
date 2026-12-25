@@ -320,6 +320,7 @@ async fn incoming_full_inventory_retains_quote_for_existing_vault_preparation_no
     );
     let mut expired = Market {
         name: "Trader".into(),
+        quote: market.quote.clone(),
         trader: true,
         ..Market::default()
     };

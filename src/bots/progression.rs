@@ -227,7 +227,8 @@ pub(super) fn bank(
     future: Option<u16>,
     exclude: Option<i32>,
 ) -> Result<Option<Decision>> {
-    let Some(chest) = v.objects.iter().find(|o| o.kind == 0x504) else {
+    let mut chests = v.objects.iter().filter(|o| o.kind == 0x504);
+    let Some(mut chest) = chests.clone().next() else {
         return Ok(None);
     };
     let mut transfer = None;
@@ -275,6 +276,7 @@ pub(super) fn bank(
         }
     }
     if transfer.is_none() {
+        chest = chests.find(|o| o.contents.contains(&-1)).unwrap_or(chest);
         for (from, kind) in v
             .character
             .items
