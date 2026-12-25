@@ -16,7 +16,8 @@ async fn buys_the_staff(name: &'static str, chests: Vec<[i32; 8]>, backpack: [i3
         &app,
         "exchange-seller",
         "Seller",
-        [RING, STAFF, -1, -1, -1, -1, -1, -1],
+        // A Wizard keeps the first Staff for itself.
+        [STAFF, STAFF, -1, -1, -1, -1, -1, -1],
     )
     .await;
     let goods = |kind| Goods { kind, quantity: 1 };
@@ -85,7 +86,7 @@ async fn buys_the_staff(name: &'static str, chests: Vec<[i32; 8]>, backpack: [i3
     let paid: Vec<i32> = view.character.items[4..]
         .iter()
         .copied()
-        .filter(|k| ![-1, RING].contains(k))
+        .filter(|k| ![-1, STAFF].contains(k))
         .collect();
     let held: Vec<i32> = app
         .store
@@ -156,13 +157,24 @@ fn overpayment_is_the_smallest_cover_and_at_most_twice_the_top_price() {
     );
 }
 
+fn said(name: &str, text: &str) -> Packet {
+    let mut w = crate::wire::Writer::new();
+    w.utf(name).i32(9).i32(0).u8(5).utf("").utf(text).utf("");
+    Packet {
+        id: wire::TEXT,
+        body: w.0,
+    }
+}
+
 #[test]
 fn an_amulet_is_never_quoted_bought_or_taken_as_payment() {
     let (c, mut v) = crate::bots::quest_tests::fixture();
     v.map.template = Some("nexus".into());
-    v.objects.clear();
+    let seller = &mut v.objects[0];
+    (seller.id, seller.account, seller.name) = (9, Some(2), "Seller".into());
+    (seller.equipped, seller.position) = (vec![-1; 4], v.position);
     v.character.items[4..6].copy_from_slice(&[AMULET, LIFE]);
-    let market = Market {
+    let mut market = Market {
         vault: Some([[AMULET; 4], [LIFE; 4]].concat()),
         ..Market::default()
     };
@@ -171,9 +183,14 @@ fn an_amulet_is_never_quoted_bought_or_taken_as_payment() {
         quotes.iter().flatten().all(|g| g.kind != AMULET),
         "{quotes:?}"
     );
-    let ask = [AMULET, LIFE].map(|kind| Goods { kind, quantity: 1 });
-    assert!(!fair(&ask, &c));
-    assert_eq!(market.payment(&v, &c, None, &ask).unwrap(), None);
+    for ad in [
+        "wts amulet of resurrection for 1 life",
+        "buying amulet of resurrection for 1 life",
+        "wts staff of horror for amulet of resurrection",
+    ] {
+        market.receive(&said("Seller", ad), &v, &c, None).unwrap();
+        assert!(market.incoming.is_none() && market.errand.is_none(), "{ad}");
+    }
     let mut items = vec![-1; 12];
     items[4..6].copy_from_slice(&[SPEED, AMULET]);
     let mut offer = [false; 12];
@@ -219,19 +236,9 @@ fn a_demon_blade_is_never_advertised_sold_or_paid() {
         "buying demon blade 2 life",
         "wtb demon blade",
     ] {
-        let mut text = crate::wire::Writer::new();
-        text.utf("Person")
-            .i32(9)
-            .i32(0)
-            .u8(5)
-            .utf("")
-            .utf(offer)
-            .utf("");
-        let packet = Packet {
-            id: wire::TEXT,
-            body: text.0,
-        };
-        market.receive(&packet, &v, &c, None).unwrap();
+        market
+            .receive(&said("Person", offer), &v, &c, None)
+            .unwrap();
         assert!(
             market.incoming.is_none() && market.outgoing.is_none(),
             "{offer}"

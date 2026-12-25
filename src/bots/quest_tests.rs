@@ -1622,17 +1622,17 @@ fn unsellable_gear_leaves_the_vault_for_a_nexus_bag() {
 #[test]
 fn full_bag_does_not_leave_the_realm_to_bank_into_a_full_vault() {
     // Live: 59 of 70 level-20 banking trips came back with the same full bag, every five minutes.
-    let sword = 0xa47;
+    let dagger = 2585;
     for full in [false, true] {
         let (c, mut v) = fixture();
         v.quest = None;
         v.objects.clear();
-        v.character.items[4..].copy_from_slice(&[sword; 8]);
+        v.character.items[4..].copy_from_slice(&[dagger; 8]);
         let (_, mut vault) = fixture();
         vault.map.name = "Vault".into();
         vault.map.template = Some("vault".into());
         vault.objects[0].kind = 0x504;
-        vault.objects[0].contents = vec![if full { sword } else { -1 }; 8];
+        vault.objects[0].contents = vec![if full { dagger } else { -1 }; 8];
         let mut brain = Brain::new(ARCHETYPES[0], &v);
         brain.mind.market.observe(&vault);
         let d = brain.decide(&v, &c).unwrap();
