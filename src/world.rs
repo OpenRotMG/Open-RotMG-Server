@@ -3248,6 +3248,10 @@ impl Handle {
 }
 pub(crate) fn send(p: &Player, id: u8, body: Vec<u8>) {
     spectator::publish(p, id, &body);
+    // Live, Dec 25 2026: enemy volleys nobody reads filled bot queues and ended one bot session every five minutes.
+    if p.controller == Controller::Autonomous && crate::bots::UNREAD_PACKETS.contains(&id) {
+        return;
+    }
     let packet_bytes = body.len();
     if let Some(tx) = &p.tx {
         let result = tx.packets.try_send(Packet { id, body });

@@ -1001,8 +1001,14 @@ pub(super) async fn launch(
                 )
         });
         let mut retired = false;
+        let mut read_at = std::time::Instant::now();
         let mut result: Result<()> = async {
                 loop {
+                    // The queue is read once a turn, so a long turn is what fills it.
+                    let turn = std::mem::replace(&mut read_at, std::time::Instant::now()).elapsed();
+                    if turn > Duration::from_secs(5) {
+                        tracing::warn!(account, name = name.as_str(), world = brain.session.0, turn_ms = turn.as_millis() as u64, queued = output.len(), goal = ?brain.goal, "bot controller was slow to read its packets");
+                    }
                     if *cancel.borrow() || *shutdown.borrow() || drain.has_changed()? || !lifecycle::drain::open(&app) { break; }
                     tokio::select! {
                         _=tokio::time::sleep(Duration::from_millis(50))=>{},
@@ -1116,9 +1122,9 @@ pub(super) async fn launch(
                         deferred_market = None;
                         continue;
                     }
-                    ensure!(matches!(view.lifecycle.output, OutputState::Live)
-                        && !view.lifecycle.departing && !view.lifecycle.quarantined,
-                        lifecycle::controller("controller is not live"));
+                    if let Some(cause) = view.lifecycle.ended() {
+                        return Err(lifecycle::controller(cause).context("controller is not live"));
+                    }
                     if let Some(agreement) = &brain.agreement {
                         let reason = if view.time_ms >= brain.invitation_until {
                             Some("agreement expired")
@@ -1445,7 +1451,7 @@ pub(super) async fn launch(
         let retire =
             retired && profile.is_guest() && finalized && result.is_ok() && !*shutdown.borrow();
         if let Err(error) = &result {
-            tracing::error!(player=id,name=name.as_str(),%error,"autonomous controller stopped");
+            tracing::error!(player=id,name=name.as_str(),error=%format_args!("{error:#}"),"autonomous controller stopped");
         }
         if let Some(done) = done
             && !*shutdown.borrow()
