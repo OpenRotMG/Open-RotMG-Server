@@ -88,6 +88,7 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
         linux_bot_thread_priority = cfg!(target_os = "linux"),
         "runtime platform capabilities"
     );
+    let bot_traders = config.trader_seats();
     let client = config.client;
     let state = config.state;
     tracing::info!(address=%config.bind, state=%state.display(), client=%client.display(), data=%config.data.display(), "local environment selected");
@@ -213,6 +214,7 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
         shore_bots: config.shore_bots,
         bot_population: config.bot_population,
         bot_veterans: config.bot_veterans,
+        bot_traders,
         bot_session_seconds: config.bot_session_seconds,
         dialogue,
         society: Arc::default(),

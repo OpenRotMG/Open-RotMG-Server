@@ -21,6 +21,7 @@ mod composer;
 mod crowds;
 pub(crate) mod dialogue;
 mod director;
+pub(crate) use director::HUMAN_HEADROOM;
 mod entries;
 mod events;
 mod intentions;
@@ -61,6 +62,8 @@ struct Profile {
     knows_minimap: bool,
     stars: i32,
     role: persona::Role,
+    /// Holds a trader seat for this whole login: Nexus and own Vault only.
+    seated: bool,
 }
 impl Profile {
     fn is_guest(&self) -> bool {
@@ -85,6 +88,7 @@ const ARCHETYPES: [Profile; 6] = [
         knows_minimap: true,
         stars: 20,
         role: persona::Role::Grinder,
+        seated: false,
     },
     Profile {
         identity: "Mossy",
@@ -101,6 +105,7 @@ const ARCHETYPES: [Profile; 6] = [
         knows_minimap: true,
         stars: 20,
         role: persona::Role::Grinder,
+        seated: false,
     },
     Profile {
         identity: "Trellis",
@@ -117,6 +122,7 @@ const ARCHETYPES: [Profile; 6] = [
         knows_minimap: false,
         stars: 20,
         role: persona::Role::Grinder,
+        seated: false,
     },
     Profile {
         identity: "Juniper",
@@ -133,6 +139,7 @@ const ARCHETYPES: [Profile; 6] = [
         knows_minimap: true,
         stars: 20,
         role: persona::Role::Grinder,
+        seated: false,
     },
     Profile {
         identity: "Reed",
@@ -149,6 +156,7 @@ const ARCHETYPES: [Profile; 6] = [
         knows_minimap: false,
         stars: 20,
         role: persona::Role::Grinder,
+        seated: false,
     },
     Profile {
         identity: "Bramble",
@@ -165,6 +173,7 @@ const ARCHETYPES: [Profile; 6] = [
         knows_minimap: true,
         stars: 20,
         role: persona::Role::Grinder,
+        seated: false,
     },
 ];
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -935,7 +944,8 @@ impl Brain {
             .context("unmigrated account intentions")?;
         let before = intentions.label(content);
         intentions.observe(v, content, identity)?;
-        if self.plan.stalled(intentions.progress(v), now) {
+        // A trader's Realm goal waits for its next login instead of failing in the Nexus.
+        if !self.profile.seated && self.plan.stalled(intentions.progress(v), now) {
             let reason = format!(
                 "{} made no measurable progress",
                 before.clone().unwrap_or_default()
@@ -953,16 +963,9 @@ impl Brain {
             self.plan
                 .record(now, plan::Kind::Started, Some(plan::Owner::Goal), label);
         }
-        self.mind.market.observe_goal(
-            v,
-            content,
-            self.mind.future_class,
-            self.mind
-                .intentions
-                .as_ref()
-                .expect("observed intentions")
-                .item_target(),
-        )
+        self.mind
+            .market
+            .observe_goal(v, content, self.mind.future_class, self.mind.item_target())
     }
     /// Bold personas trust a crowd above their level, the way fame trains drew in low levels.
     fn ambitious(&self) -> bool {
@@ -1369,7 +1372,13 @@ impl Brain {
         }
         if self.plan.idle() {
             for owner in plan::Owner::ERRANDS {
-                if self.plan.resting(owner, now) {
+                // Trading is a trader's whole login, so it neither rests from it nor answers calls.
+                let skip = if self.profile.seated {
+                    matches!(owner, plan::Owner::Event | plan::Owner::Call)
+                } else {
+                    self.plan.resting(owner, now)
+                };
+                if skip {
                     continue;
                 }
                 if let plan::Errand::Act(activity, d) =
@@ -1419,6 +1428,7 @@ impl Brain {
             return Ok((Activity::Linger, decision));
         }
         if self.agreement.is_none()
+            && !self.profile.seated
             && peaceful(&s.enemies, v.position)
             && let Some(social) = self.mind.social.decide(v)
             && (!matches!(social.goal, Goal::Follow(_)) || s.quarry.is_none())
@@ -1426,8 +1436,7 @@ impl Brain {
             return Ok((Activity::Social, social));
         }
         if v.map.template.as_deref() == Some("nexus")
-            && self.agreement.is_none()
-            && v.time_ms < self.nexus_until
+            && (self.profile.seated || self.agreement.is_none() && v.time_ms < self.nexus_until)
         {
             if decision.item.is_none()
                 && self.group.is_none()
