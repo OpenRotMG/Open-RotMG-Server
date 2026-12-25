@@ -368,7 +368,7 @@ impl Market {
             // Stock to trade on, never to drink or wear: traders that used up what they bought dried the market up.
             let room: usize = if withheld(c, kind) || c.item_values.quote_range(kind).is_err() {
                 0
-            } else if money(c, kind) {
+            } else if stat_potion(c, kind) {
                 8
             } else {
                 1
@@ -812,11 +812,12 @@ impl Market {
             }
         }
         for q in self.quotes(v, c, future)? {
-            // Only an even swap suits another bot too, and only common gear has owners to answer.
+            // Only an even swap suits another bot too, and hardly anybody here owns Mana or rarer gear.
+            let owned = |kind| stat_potion(c, kind) && kind != MANA;
             if worth(&q[0], c) == worth(&q[1], c)
-                && (money(c, q[1].kind) || persona::COMMON_GEAR.contains(&q[1].kind))
+                && (owned(q[1].kind) || persona::COMMON_GEAR.contains(&q[1].kind))
             {
-                let gear = !q.iter().all(|g| money(c, g.kind));
+                let gear = !q.iter().all(|g| stat_potion(c, g.kind));
                 offers[1 + usize::from(gear)].1.push(q);
             }
         }
@@ -833,7 +834,7 @@ impl Market {
                     .filter(|(_, ad, _)| (ad[0].kind, ad[1].kind) == (q[0].kind, q[1].kind));
                 (
                     Some(merchandise_kind(q, c)) == self.last_unsold_kind,
-                    self.shops() != money(c, q[0].kind),
+                    self.shops() != stat_potion(c, q[0].kind),
                     same.map(|(peer, ..)| peer).collect::<BTreeSet<_>>().len(),
                     rng.r#gen::<u32>(),
                 )
@@ -1795,7 +1796,8 @@ impl Market {
         self.preparing = false;
         self.idle_since = None;
         self.fetched = None;
-        let shops = self.shops() && money(c, quote[0].kind);
+        let buying =
+            stat_potion(c, quote[0].kind) && (self.shops() || !stat_potion(c, quote[1].kind));
         let Some(s) = self.session.as_mut() else {
             return Ok(None);
         };
@@ -1838,7 +1840,7 @@ impl Market {
             })
         {
             let [give, want] = [goods_text(&quote[0], c)?, goods_text(&quote[1], c)?];
-            let ad = if shops {
+            let ad = if buying {
                 format!("wtb {want} for {give}")
             } else {
                 format!("wts {give} for {want}")
@@ -1933,6 +1935,7 @@ impl Market {
     }
 }
 pub(in crate::bots) const SPEED: i32 = 0xa21;
+const MANA: i32 = 2794;
 const LIFE_GEAR_TIER: u8 = 10;
 /// Holiday collectible nicknames as 2012 traders typed them.
 const NICKNAMES: [(&str, &str); 6] = [
@@ -2107,6 +2110,11 @@ pub(in crate::bots) fn goods_text(g: &Goods, c: &Content) -> Result<String> {
         SPEED => "spd",
         DEFENSE => "def",
         LIFE => "life",
+        MANA => "mana",
+        0xa1f => "att",
+        0xa34 => "vit",
+        0xa35 => "wis",
+        0xa4c => "dex",
         0xad3 => "dhide",
         0xaf9 => "hydra",
         _ => {
@@ -2148,6 +2156,11 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
         "spd" | "speed" => SPEED,
         "def" | "defense" => DEFENSE,
         "life" => LIFE,
+        "mana" => MANA,
+        "att" | "atk" | "attack" => 0xa1f,
+        "vit" | "vitality" => 0xa34,
+        "wis" | "wisdom" => 0xa35,
+        "dex" | "dexterity" => 0xa4c,
         "dhide" => 0xad3,
         "hydra" => 0xaf9,
         _ => {
