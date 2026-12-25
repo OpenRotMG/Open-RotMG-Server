@@ -55,7 +55,11 @@ impl Market {
                 player: p.id,
                 account: p.account.unwrap(),
                 name,
-                quote: self.quote.clone(),
+                // A buyer back from its Vault answers the last ad, even after the session that posted it.
+                quote: self
+                    .quote
+                    .clone()
+                    .or_else(|| Some(self.last_queued_ad.as_ref()?.0.clone())),
                 until: v.elapsed_ms + 20_000,
                 requested: false,
                 outbound: false,

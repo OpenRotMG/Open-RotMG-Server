@@ -1,0 +1,189 @@
+use super::*;
+use crate::bots::runtime;
+use crate::store::Character;
+
+const ATTACK: i32 = 0xa1f;
+const STAFF: i32 = 2719;
+const RING: i32 = 2749;
+const AMULET: i32 = 0xb3e;
+
+/// A real buyer controller hears one ad, then has to end up holding the advertised Staff.
+/// The seller stands still, and by the time the buyer is back only its last ad says what it sells.
+async fn buys_the_staff(name: &'static str, chests: Vec<[i32; 8]>, backpack: [i32; 8]) -> Vec<i32> {
+    let (dir, app) = crate::server::test_app();
+    app.world.clock.set_paused(true);
+    let (seller_owner, seller, mut packets, mut brain) = runtime::tests::actor(
+        &app,
+        "exchange-seller",
+        "Seller",
+        [RING, STAFF, -1, -1, -1, -1, -1, -1],
+    )
+    .await;
+    let goods = |kind| Goods { kind, quantity: 1 };
+    brain.mind.market.last_queued_ad = Some(([goods(STAFF), goods(SPEED)], 0));
+
+    let class = app.content.get(crate::content::WIZARD).unwrap();
+    let mut character = Character::fresh(class).unwrap();
+    character.level = 20;
+    character.exp = crate::store::level_start(20).unwrap();
+    character.base = app.content.classes[&character.class].caps;
+    (character.hp, character.mp) = (character.base[0], character.base[1]);
+    character.items[4..].copy_from_slice(&backpack);
+    let identity = format!("persona:v1:{name}");
+    let character = app
+        .store
+        .persona_character(identity, vec![character], chests, None)
+        .await
+        .unwrap();
+    let account = character.account;
+    let mut mind = Mind::new(account);
+    mind.veteran_alt = true;
+    mind.market.vault = Some(vec![RING; 8]);
+    let durable = app.store.vaults(account).await.unwrap();
+    mind.market
+        .remember_vault(durable.into_iter().flat_map(|v| v.items).collect());
+    app.store.save_bot_mind(mind).await.unwrap();
+
+    let position = app.world.player_view(seller).await.unwrap().position;
+    let profile = Profile {
+        name,
+        ..ARCHETYPES[0]
+    };
+    let owner = app.claim(account).unwrap();
+    let start = (-2, Some(position));
+    runtime::launch(&app, profile, character.clone(), start, None, owner, None)
+        .await
+        .unwrap();
+    app.world.clock.set_paused(false);
+    let clock_at = app.world.clock.now();
+    app.world
+        .directory(move |d| d.chat(seller, "wts Staff of Horror for 1 spd".into(), clock_at))
+        .await
+        .unwrap();
+    let bought = tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            let view = app.world.player_view(seller).await.unwrap();
+            while let Ok(packet) = packets.try_recv() {
+                crate::bots::social::receive_market(&app, &mut brain, &packet, &view)
+                    .await
+                    .unwrap();
+            }
+            crate::bots::social::market(&app, &mut brain, &view)
+                .await
+                .unwrap();
+            let saved = app.store.load(account, character.id).await.unwrap();
+            if saved.items.contains(&STAFF) {
+                break saved;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the buyer never completed the purchase");
+    app.stop_persona(account).await.unwrap();
+    let view = app.world.player_view(seller).await.unwrap();
+    let paid: Vec<i32> = view.character.items[4..]
+        .iter()
+        .copied()
+        .filter(|k| ![-1, RING].contains(k))
+        .collect();
+    let held: Vec<i32> = app
+        .store
+        .vaults(account)
+        .await
+        .unwrap()
+        .into_iter()
+        .flat_map(|v| v.items)
+        .chain(bought.items[4..].iter().copied())
+        .filter(|k| [SPEED, ATTACK].contains(k))
+        .collect();
+    drop((seller_owner, app));
+    std::fs::remove_dir_all(dir).unwrap();
+    // What the buyer still owns proves it paid exactly once, out of its own stock.
+    [paid, held].concat()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_buyer_fetches_payment_from_its_third_chest_and_returns_to_the_same_seller() {
+    let mut third = [-1; 8];
+    third[..2].fill(SPEED);
+    // The first chest is full, as it was for all 29 live bots that had forgotten the others.
+    let chests = vec![[RING; 8], [-1; 8], third];
+    assert_eq!(
+        buys_the_staff("Fetcher", chests, [-1; 8]).await,
+        [SPEED, SPEED],
+        "one Speed paid, one kept"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_attack_buys_an_item_worth_one_speed() {
+    let mut backpack = [-1; 8];
+    backpack[..3].fill(ATTACK);
+    assert_eq!(
+        buys_the_staff("Overpayer", vec![[-1; 8]], backpack).await,
+        [ATTACK, ATTACK, ATTACK],
+        "one Attack paid, two kept"
+    );
+}
+
+#[test]
+fn overpayment_is_the_smallest_cover_and_at_most_twice_the_top_price() {
+    let c = crate::world::test_content();
+    let g = |kind, quantity| Goods { kind, quantity };
+    for (pay, item, allowed) in [
+        (g(ATTACK, 1), g(STAFF, 1), true),
+        (g(ATTACK, 2), g(STAFF, 1), false),
+        (g(SPEED, 2), g(STAFF, 1), false),
+        (g(DEFENSE, 1), g(STAFF, 1), false),
+        (g(ATTACK, 1), g(2563, 1), false),
+        (g(ATTACK, 1), g(SPEED, 1), false),
+    ] {
+        assert_eq!(
+            fair(&[pay.clone(), item.clone()], &c),
+            allowed,
+            "{pay:?} for {item:?}"
+        );
+        assert_eq!(
+            fair(&[item.clone(), pay.clone()], &c),
+            allowed,
+            "{item:?} for {pay:?}"
+        );
+    }
+    assert!(
+        bounded_quote(&g(STAFF, 1), &g(ATTACK, 8), &c).is_none(),
+        "a seller never asks for the overpayment"
+    );
+}
+
+#[test]
+fn an_amulet_is_never_quoted_bought_or_taken_as_payment() {
+    let (c, mut v) = crate::bots::quest_tests::fixture();
+    v.map.template = Some("nexus".into());
+    v.objects.clear();
+    v.character.items[4..6].copy_from_slice(&[AMULET, LIFE]);
+    let market = Market {
+        vault: Some([[AMULET; 4], [LIFE; 4]].concat()),
+        ..Market::default()
+    };
+    let quotes = market.quotes(&v, &c, None).unwrap();
+    assert!(
+        quotes.iter().flatten().all(|g| g.kind != AMULET),
+        "{quotes:?}"
+    );
+    let ask = [AMULET, LIFE].map(|kind| Goods { kind, quantity: 1 });
+    assert!(!fair(&ask, &c));
+    assert_eq!(market.payment(&v, &c, None, &ask).unwrap(), None);
+    let mut items = vec![-1; 12];
+    items[4..6].copy_from_slice(&[SPEED, AMULET]);
+    let mut offer = [false; 12];
+    offer[4..6].fill(true);
+    let speed = Goods {
+        kind: SPEED,
+        quantity: 1,
+    };
+    assert!(
+        !pays(&c, &speed, &items, &offer),
+        "a window with an amulet added is refused"
+    );
+}

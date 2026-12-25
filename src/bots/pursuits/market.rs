@@ -4,9 +4,11 @@ use rand::seq::IteratorRandom;
 use std::time::{Duration, Instant};
 
 pub(crate) mod acquisition;
+mod errand;
 mod incoming;
 use acquisition::{Acquisition, AcquisitionState};
 mod replies;
+use errand::{Errand, vault_trip};
 use incoming::Incoming;
 pub(in crate::bots) use replies::PendingTrade;
 use replies::{BoundReply, ReplyKind};
@@ -121,6 +123,8 @@ pub(crate) struct Market {
     pub(in crate::bots) next_message_ms: u64,
     #[serde(skip)]
     next_request_ms: u64,
+    #[serde(skip)]
+    errand: Option<Errand>,
     #[serde(default)]
     quote: Option<[Goods; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,6 +226,7 @@ impl Market {
         self.resource_observation = None;
         self.vault_refreshed = false;
         self.session_used = false;
+        self.errand = None;
         self.incoming = None;
         self.reply = None;
         self.pending_trade = None;
@@ -240,6 +245,18 @@ impl Market {
         self.session.clone_from(&previous.session);
         self.session_used = previous.session_used;
         self.vault_refreshed = previous.vault_refreshed;
+        self.errand.clone_from(&previous.errand);
+        // Binding the item goal cleared the errand's quote.
+        if let Some(e) = &self.errand {
+            self.quote = Some(e.quote.clone());
+        }
+    }
+    /// Durable chests, loaded on every world entry, so stale memory cannot survive one.
+    pub(in crate::bots) fn remember_vault(&mut self, items: Vec<i32>) {
+        if self.vault.as_ref() != Some(&items) {
+            tracing::info!(name=self.name.as_str(), remembered=?self.vault, durable=?items, "market Vault memory corrected");
+            self.vault = Some(items);
+        }
     }
     pub(in crate::bots) fn request_due(&mut self, elapsed_ms: u64) -> bool {
         if elapsed_ms < self.next_request_ms {
@@ -265,6 +282,7 @@ impl Market {
         if !matches!(v.map.template.as_deref(), Some("nexus") | Some("vault")) {
             self.vault_refreshed = false;
             self.end_session(v, "left_nexus");
+            self.end_errand(v, "left_nexus");
             self.session_used = false;
         }
         for p in v
@@ -294,14 +312,17 @@ impl Market {
             self.vault_refreshed = true;
         }
     }
+    /// The backpack plus every Vault slot, -1 for the empty ones.
+    fn owned<'a>(&'a self, v: &'a PlayerView) -> impl Iterator<Item = i32> + 'a {
+        let carried = v.character.items.iter().skip(4);
+        carried.chain(self.vault.iter().flatten()).copied()
+    }
     fn count(&self, v: &PlayerView, kind: i32) -> usize {
-        v.character
-            .items
-            .iter()
-            .skip(4)
-            .chain(self.vault.iter().flatten())
-            .filter(|k| **k == kind)
-            .count()
+        self.owned(v).filter(|k| *k == kind).count()
+    }
+    fn carries(v: &PlayerView, goods: &Goods) -> bool {
+        let carried = v.character.items.iter().skip(4);
+        carried.filter(|k| **k == goods.kind).count() >= usize::from(goods.quantity)
     }
     fn wanted(&self, v: &PlayerView, c: &Content, future: Option<u16>, kind: i32) -> Result<u8> {
         let item = c.get(u16::try_from(kind)?)?;
@@ -341,13 +362,10 @@ impl Market {
         if item.soulbound || item.unsupported_equipment || item.class != "Equipment" {
             return Ok(0);
         }
-        Ok((if self.target.is_some() {
-            Self::verified_count(v, kind)
-        } else {
-            self.count(v, kind)
-        })
-        .saturating_sub(Self::keep(v, c, future, kind)?)
-        .min(16) as u8)
+        Ok(self
+            .count(v, kind)
+            .saturating_sub(Self::keep(v, c, future, kind)?)
+            .min(16) as u8)
     }
     fn keep(v: &PlayerView, c: &Content, future: Option<u16>, kind: i32) -> Result<usize> {
         let item = c.get(u16::try_from(kind)?)?;
@@ -505,7 +523,7 @@ impl Market {
             .is_some_and(|p| matches!(p.state, AcquisitionState::Saving { .. })))
     }
     pub(in crate::bots) fn set_target(&mut self, target: Option<i32>) {
-        if self.target != target && !self.locked() {
+        if self.target != target && !self.locked() && self.errand.is_none() {
             self.quote = None;
             self.preparing = false;
         }
@@ -583,16 +601,7 @@ impl Market {
     }
     fn stock(&self, v: &PlayerView, c: &Content, future: Option<u16>) -> Result<Vec<Goods>> {
         let mut goods = Vec::new();
-        for kind in v
-            .character
-            .items
-            .iter()
-            .skip(4)
-            .chain(self.vault.iter().flatten())
-            .filter(|k| **k >= 0)
-            .copied()
-            .collect::<BTreeSet<_>>()
-        {
+        for kind in self.owned(v).filter(|k| *k >= 0).collect::<BTreeSet<_>>() {
             let quantity = self.spare(v, c, future, kind)?;
             if quantity > 0 {
                 goods.push(Goods { kind, quantity });
@@ -606,7 +615,10 @@ impl Market {
             .is_some_and(|b| b.resolution.is_none())
     }
     pub(in crate::bots) fn reserves_stock(&self) -> bool {
-        self.locked() || self.preparing || (self.session.is_some() && self.quote.is_some())
+        self.locked()
+            || self.preparing
+            || self.errand.is_some()
+            || (self.session.is_some() && self.quote.is_some())
     }
     /// Stock the open quote is selling, which banking must leave carried.
     pub(in crate::bots) fn reserved_kind(&self) -> Option<i32> {
@@ -639,6 +651,9 @@ impl Market {
         c: &Content,
         future: Option<u16>,
     ) -> Result<Option<[Goods; 2]>> {
+        if let Some(e) = &self.errand {
+            return Ok(Some(e.quote.clone()));
+        }
         if self.target.is_some() {
             return self.goal_quote(v, c, future);
         }
@@ -776,6 +791,7 @@ impl Market {
     pub(in crate::bots) fn finish(&mut self, reason: &str) {
         self.outgoing = None;
         self.quote = None;
+        self.errand = None;
         self.preparing = false;
         if let Some(b) = &mut self.bargain
             && b.resolution.is_none()
@@ -888,6 +904,7 @@ impl Market {
                 if objective.as_ref().is_some_and(related) {
                     self.quote = objective;
                 }
+                self.end_errand(v, "counterparty_matched");
                 self.incoming = Some(Incoming::outbound(
                     v,
                     peer.id,
@@ -904,77 +921,41 @@ impl Market {
                 return Ok(true);
             }
         }
-        // Live: 228 of 228 bot sessions ended unsold; a buyer wanting the item but not the asked potion stayed
-        // silent. A 2012 player answered with the potions it had: "nty 3 spd".
+        // Owner, 2012: a player takes saved potions out of the Vault to buy what it wants, and answers with
+        // the potions it has: "nty 3 spd".
         if let Advertisement::Quote(q) = &ad
             && !money(c, q[0].kind)
+            && self.errand.is_none()
+            && !self.preparing
             && self.wanted(v, c, future, q[0].kind)? >= q[0].quantity
-            && self.outgoing.is_none()
-            && v.elapsed_ms >= self.next_message_ms
             && let Some(account) = peer.account
         {
-            let carried: BTreeSet<i32> = v.character.items[4..]
-                .iter()
-                .copied()
-                .filter(|k| *k >= 0 && money(c, *k))
-                .collect();
-            let mut offers = Vec::new();
-            for kind in carried {
-                let quantity = u8::try_from(self.spendable_surplus(v, c, future, kind)?.min(8))?;
-                if quantity > 0
-                    && let Some(offer) = bounded_quote(&Goods { kind, quantity }, &q[0], c)
-                {
-                    offers.push(offer);
-                }
-            }
-            // Live: 300 of 300 wanted ads in 46 minutes found no potions carried; they were saved in the Vault.
-            // Owner, 2012: a player takes saved potions out of the Vault to buy what it wants.
-            let saved: BTreeSet<i32> = self
-                .vault
-                .iter()
-                .flatten()
-                .copied()
-                .filter(|k| *k >= 0 && money(c, *k))
-                .collect();
-            let mut funds = (self.target.is_none()
-                && saved.contains(&q[1].kind)
-                && self.spare(v, c, future, q[1].kind)? >= q[1].quantity)
-                .then(|| [q[1].clone(), q[0].clone()]);
-            for kind in saved {
-                if funds.is_some() {
-                    break;
-                }
-                let quantity = u8::try_from(self.count(v, kind).min(8))?;
-                if let Some(offer) = bounded_quote(&Goods { kind, quantity }, &q[0], c) {
-                    funds = Some(offer);
-                    break;
-                }
-            }
+            let payment = self.payment(v, c, future, q)?;
+            let carried = payment.as_ref().is_some_and(|p| Self::carries(v, &p[0]));
             tracing::info!(
                 account = v.session.account,
                 peer = account,
                 ?q,
-                ?offers,
+                ?payment,
+                carried,
                 vault_known = self.vault.is_some(),
-                ?funds,
-                preparing = self.preparing,
                 "market wanted advertisement answered with own potions"
             );
-            if let Some(offer) = offers.into_iter().next() {
-                self.quote = Some(offer.clone());
-                self.respond(v, (peer.id, account, name), ReplyKind::Counter(offer), c)?;
+            if let Some(offer) = payment {
+                self.begin_errand(v, account, offer.clone());
+                if self.outgoing.is_none() && v.elapsed_ms >= self.next_message_ms {
+                    let reply = if carried {
+                        ReplyKind::Counter(offer)
+                    } else {
+                        ReplyKind::Fetch(offer)
+                    };
+                    self.respond(v, (peer.id, account, name), reply, c)?;
+                }
                 return Ok(true);
             }
-            // Live: 0 of 893 wanted ads fetched while a Nexus market session was open, the moment bots hear ads.
-            if let Some(offer) = funds
-                && !self.preparing
-            {
-                tracing::info!(account = v.session.account, peer = account, quote = ?offer, "market fetching vault potions for a wanted item");
-                self.quote = Some(offer);
-                self.sought = true;
-                self.session_used = false;
-                return Ok(true);
-            }
+        }
+        if self.errand.is_some() {
+            return Ok(true);
         }
         // Interest alone supplies neither a peer price nor permission to open a trade, so answer with
         // own carried terms. A counter stays current only while it is this bot's quote.
@@ -985,33 +966,21 @@ impl Market {
         if self.target.is_none() && !self.preparing {
             counters.extend(self.quotes(v, c, future)?);
         }
-        let carried = |o: &[Goods; 2]| {
-            v.character
-                .items
-                .iter()
-                .skip(4)
-                .filter(|k| **k == o[0].kind)
-                .count()
-                >= usize::from(o[0].quantity)
-        };
+        let carried = |o: &[Goods; 2]| Self::carries(v, &o[0]);
         if let Some(counter) = counters.iter().find(|o| {
             related(o) && !carried(o) && self.count(v, o[0].kind) >= usize::from(o[0].quantity)
         }) && counters.iter().all(|o| !(related(o) && carried(o)))
             && !self.preparing
+            && let Some(account) = peer.account
         {
             // Owner, 2012: "I have a tier 11 staff in my vault" — the seller fetches it for the buyer.
-            tracing::info!(account = v.session.account, peer = peer.account, quote = ?counter, "market fetching vault stock for a buyer");
-            if let Some(account) = peer.account {
-                self.respond(
-                    v,
-                    (peer.id, account, name),
-                    ReplyKind::Fetch(counter.clone()),
-                    c,
-                )?;
-            }
-            self.quote = Some(counter.clone());
-            self.sought = true;
-            self.session_used = false;
+            self.begin_errand(v, account, counter.clone());
+            self.respond(
+                v,
+                (peer.id, account, name),
+                ReplyKind::Fetch(counter.clone()),
+                c,
+            )?;
             return Ok(true);
         }
         if let Some(counter) = counters.into_iter().find(|o| related(o) && carried(o))
@@ -1316,7 +1285,14 @@ impl Market {
                 chat: None,
             }));
         }
-        if self.target.is_some() {
+        let errand = self.errand_current(v, c, future)?;
+        if errand
+            && v.map.template.as_deref() == Some("nexus")
+            && let Some(d) = self.nexus_errand(v, grid)
+        {
+            return Ok(Some(d));
+        }
+        if self.target.is_some() && !errand {
             self.quote = self.goal_quote(v, c, future)?;
             if self.quote.is_none() {
                 self.preparing = false;
@@ -1346,21 +1322,9 @@ impl Market {
                     .vault
                     .as_ref()
                     .is_some_and(|items| items.iter().any(|k| *k >= 0 && self.gathers(c, *k)))
-                && let Some(portal) = v.objects.iter().find(|p| p.kind == 0x720 && p.usable)
+                && let Some(d) = vault_trip(v, grid)
             {
-                let near = v.position.distance(portal.position) < 1.4;
-                return Ok(Some(Decision {
-                    goal: Goal::Portal(portal.id),
-                    movement: if near {
-                        None
-                    } else {
-                        grid.towards(v.position, portal.position)
-                    },
-                    aim: None,
-                    item: None,
-                    journey: near.then_some(Journey::Portal(portal.id)),
-                    chat: None,
-                }));
+                return Ok(Some(d));
             }
         }
         if v.map.template.as_deref() == Some("vault")
@@ -1383,12 +1347,16 @@ impl Market {
                 .count();
             let free = v.character.items.iter().skip(4).filter(|k| **k < 0).count();
             // The buyer can only spend surplus that will remain verifiable after leaving the Vault.
-            let keep = Self::keep(v, c, future, q[0].kind)?;
+            // An errand's stock check already counts the stored keeps.
+            let keep = if errand {
+                0
+            } else {
+                Self::keep(v, c, future, q[0].kind)?
+            };
             let required = keep + usize::from(q[0].quantity);
             let carried_surplus = carried.saturating_sub(keep);
             let need_stock = carried_surplus < usize::from(q[0].quantity);
-            let need_space = (need_stock && free == 0)
-                || free + usize::from(q[0].quantity) < usize::from(q[1].quantity);
+            let need_space = free + usize::from(q[0].quantity) < usize::from(q[1].quantity);
             let Some(chest) = Self::chest(v, (need_stock && !need_space).then_some(q[0].kind))
             else {
                 return Ok(Some(d));
@@ -1434,7 +1402,9 @@ impl Market {
                             .iter()
                             .enumerate()
                             .skip(4)
-                            .find(|(_, k)| **k < 0)
+                            .filter(|(_, k)| **k != q[0].kind)
+                            // A full backpack swaps another item into the emptied chest slot.
+                            .min_by_key(|(_, k)| **k >= 0)
                             .map(|(i, _)| i),
                     )
                     .map(|(from, to)| Action::Swap {
@@ -1460,6 +1430,7 @@ impl Market {
             } else {
                 self.quote = None;
                 self.preparing = false;
+                self.end_errand(v, "vault_stock_or_capacity");
                 tracing::info!(
                     account = v.session.account,
                     "market preparation unavailable: own vault stock or capacity changed"
@@ -1737,6 +1708,9 @@ fn fair(q: &[Goods; 2], c: &Content) -> bool {
     if q[0].kind == q[1].kind || q.iter().any(|g| !(1..=8).contains(&g.quantity)) {
         return false;
     }
+    compatible(q, c) || overpays(&q[0], &q[1], c) || overpays(&q[1], &q[0], c)
+}
+fn compatible(q: &[Goods; 2], c: &Content) -> bool {
     matches!(
         c.item_values.compatible(
             q.each_ref().map(|g| g.kind),
@@ -1744,6 +1718,29 @@ fn fair(q: &[Goods; 2], c: &Content) -> bool {
         ),
         Ok(true)
     )
+}
+/// Potions have no change: the smallest whole number of one kind that covers an item's price is
+/// fair, up to twice the item's top price.
+fn overpays(pay: &Goods, item: &Goods, c: &Content) -> bool {
+    let (Ok(potion), Ok(price)) = (
+        c.item_values.quote_range(pay.kind),
+        c.item_values.quote_range(item.kind),
+    ) else {
+        return false;
+    };
+    let top = price.max * u64::from(item.quantity);
+    let covers = |quantity| {
+        let paid = Goods {
+            kind: pay.kind,
+            quantity,
+        };
+        potion.min * u64::from(quantity) >= top || compatible(&[paid, item.clone()], c)
+    };
+    stat_potion(c, pay.kind)
+        && !money(c, item.kind)
+        && potion.max * u64::from(pay.quantity) <= 2 * top
+        && covers(pay.quantity)
+        && !(1..pay.quantity).any(covers)
 }
 /// A peer WINDOW pays for `want` with at least the asked goods (any extras must be money), or with
 /// one money kind whose lowest value covers the highest value `want` could have. Other mixed
@@ -1767,13 +1764,16 @@ pub(crate) fn pays(c: &Content, want: &Goods, items: &[i32], offer: &[bool; 12])
             (Ok(p), Ok(w)) if p.min * count >= w.max * u64::from(want.quantity)
         )
 }
-/// What 2012 traders paid with: permanent stat potions, plus Paramount Defense rings, Resurrection
-/// amulets and Wine Cellar Incantations, the only gear quoted like money in the trade footage.
+/// What 2012 traders paid with: permanent stat potions, plus Paramount Defense rings and Wine
+/// Cellar Incantations, the only gear quoted like money in the trade footage. Resurrection amulets
+/// are left out until they have a corrected price.
 fn money(c: &Content, kind: i32) -> bool {
-    matches!(kind, 0xac0 | 0xb3e | 0x722)
-        || c.objects
-            .get(&(kind as u16))
-            .is_some_and(|o| o.stat_increase.is_some())
+    matches!(kind, 0xac0 | 0x722) || stat_potion(c, kind)
+}
+fn stat_potion(c: &Content, kind: i32) -> bool {
+    c.objects
+        .get(&(kind as u16))
+        .is_some_and(|o| o.stat_increase.is_some())
 }
 fn merchandise_kind(q: &[Goods; 2], c: &Content) -> i32 {
     q[usize::from(money(c, q[0].kind))].kind
@@ -1783,8 +1783,8 @@ fn bounded_quote(give: &Goods, want: &Goods, c: &Content) -> Option<[Goods; 2]> 
     if !money(c, give.kind) && !money(c, want.kind) {
         return None;
     }
-    // Zero spread: smallest whole supplied basket, then smallest requested basket whose
-    // researched intervals overlap. No midpoint, fractional item or outside-range rounding.
+    // Smallest whole supplied basket, then smallest requested basket whose researched intervals
+    // overlap. Only the payer may round up, so no ad ever asks for more than the item's price.
     for supplied in 1..=give.quantity.min(8) {
         for requested in 1..=want.quantity.min(8) {
             let q = [
@@ -1797,7 +1797,7 @@ fn bounded_quote(give: &Goods, want: &Goods, c: &Content) -> Option<[Goods; 2]> 
                     quantity: requested,
                 },
             ];
-            if fair(&q, c) {
+            if compatible(&q, c) || overpays(&q[0], &q[1], c) {
                 return Some(q);
             }
         }
@@ -1999,6 +1999,8 @@ pub(in crate::bots) fn read_offer(r: &mut Reader<'_>) -> Result<[bool; 12]> {
     Ok(a)
 }
 
+#[cfg(test)]
+mod exchange_tests;
 #[cfg(test)]
 mod incoming_tests;
 #[cfg(test)]
