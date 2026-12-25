@@ -599,16 +599,17 @@ async fn bots_leave_admission_headroom_for_humans() {
 async fn a_refused_login_leaves_the_population_worker_running() {
     let (_dir, mut app) = crate::server::test_app();
     (app.bot_population, app.bot_veterans) = (3, 0);
-    let nexus_slots = |slots| {
-        app.world.in_world(-2).call(move |w| {
-            w.max_players = slots;
-            Ok(())
-        })
-    };
     let (done, _departed) = mpsc::channel(3);
     let mut online = BTreeMap::new();
     for (slots, expected) in [(1, 1), (8, 3)] {
-        nexus_slots(slots).await.unwrap();
+        app.world
+            .in_world(-2)
+            .call(move |w| {
+                w.max_players = slots;
+                Ok(())
+            })
+            .await
+            .unwrap();
         fill(
             &app,
             &done,
