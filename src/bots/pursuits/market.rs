@@ -827,7 +827,7 @@ impl Market {
                     .filter(|(_, ad, _)| (ad[0].kind, ad[1].kind) == (q[0].kind, q[1].kind));
                 (
                     Some(merchandise_kind(q, c)) == self.last_unsold_kind,
-                    self.shops() == !money(c, q[0].kind),
+                    self.shops() != money(c, q[0].kind),
                     same.map(|(peer, ..)| peer).collect::<BTreeSet<_>>().len(),
                     rng.r#gen::<u32>(),
                 )

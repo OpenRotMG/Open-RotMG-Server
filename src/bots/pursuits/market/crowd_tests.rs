@@ -96,7 +96,7 @@ fn seen(id: i32, account: Option<i32>, name: &str, position: Pos) -> VisibleObje
 }
 impl Crowd {
     fn new() -> Self {
-        let mut rng = rand::rngs::StdRng::seed_from_u64(38);
+        let rng = rand::rngs::StdRng::seed_from_u64(38);
         let (c, first) = nexus_explore_fixture((0, 0), |_| true);
         let map = Map::load(std::path::Path::new("data/nexus.wmap"), &c).unwrap();
         let portal = map.cells.iter().position(|cell| cell.object == Some(0x720));
