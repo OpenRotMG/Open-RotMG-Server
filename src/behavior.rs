@@ -1791,16 +1791,21 @@ fn cooldown(b: &Behavior, rng: &mut impl Rng) -> Result<u64> {
     } else {
         time(b, F::Cooldown)?.unwrap_or(0)
     };
-    let jitter =
-        if base > 0 && b.kind == K::Shoot && boolean(b, F::CooldownJitter)?.unwrap_or(false) {
-            Some(base as f64 / 2.)
-        } else if b.kind == K::TrapTrigger {
-            time(b, F::CooldownJitter)?
-                .filter(|j| *j > 0)
-                .map(|j| j as f64)
-        } else {
-            None
-        };
+    // The 2012 engine updated behaviors every 0.2 s, so no gun fires faster: data/reference/deca-xml-documentation/behaviors-transitions-list/shoot.md
+    let base = if b.kind == K::Shoot {
+        base.max(200)
+    } else {
+        base
+    };
+    let jitter = if b.kind == K::Shoot && boolean(b, F::CooldownJitter)?.unwrap_or(false) {
+        Some(base as f64 / 2.)
+    } else if b.kind == K::TrapTrigger {
+        time(b, F::CooldownJitter)?
+            .filter(|j| *j > 0)
+            .map(|j| j as f64)
+    } else {
+        None
+    };
     match jitter {
         None => Ok(base),
         Some(jitter) => jitter_delay(base, jitter, rng.r#gen::<f64>()),

@@ -2632,6 +2632,12 @@ impl Brain {
             }
             let combat = matches!(goal, Goal::Fight(_) | Goal::Hunt(_));
             let can_engage = combat && can_shoot(destination);
+            // Hermit and his tentacles stand in water nobody can enter; walk to where they are in reach.
+            let destination = if combat && !can_engage {
+                grid.beside(v.position, destination, range * 0.9)
+            } else {
+                destination
+            };
             // An in-range enemy behind cover still needs an approach, not combat steering.
             let travelling = if combat {
                 !can_engage
@@ -2671,6 +2677,21 @@ impl Brain {
                 Goal::Portal(id) if v.position.distance(destination) <= 2. => {
                     decision.journey = Some(Journey::Portal(id));
                     None
+                }
+                // Live: unthreatened bots strafed out of weapon range and walked back, over and over; 2012 players stood and shot.
+                Goal::Fight(_) | Goal::Hunt(_) if can_engage && combat::undisturbed(v, enemies) => {
+                    // A target strolls about a tile between decisions; leave that much reach to spare.
+                    let slack = v.position.distance(destination) - (range - 1.5);
+                    (slack > 0.75)
+                        .then(|| grid.next(v.position, destination))
+                        .flatten()
+                        .map(|p| {
+                            let part = (slack / v.position.distance(p)).min(1.);
+                            Pos {
+                                x: v.position.x + (p.x - v.position.x) * part,
+                                y: v.position.y + (p.y - v.position.y) * part,
+                            }
+                        })
                 }
                 Goal::Fight(target) | Goal::Hunt(target) if can_engage => {
                     let heading = steering.filter(|(id, _)| *id == target).map_or_else(

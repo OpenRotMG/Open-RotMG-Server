@@ -1192,15 +1192,15 @@ fn xml_runtime_world_xml_only_cooldown_state_and_birth_mutations_change_observed
             r#"<Behavior childIds="Piratess" maxChildren="{children}" cooldown="10">MakeMinions</Behavior><Behavior type="auto" projectileId="0" cooldown="{cooldown}">Shoot</Behavior><State id="shield"><Behavior effect="Invulnerable">ConditionEffect</Behavior><Transition afterTime="{state}">open</Transition></State><State id="open"/>"#
         ));
         w.name = name.into();
-        for at in [0, 50, 100, 150] {
+        for at in (0..400).step_by(50) {
             w.now = at;
             w.xml_step().unwrap();
         }
         w
     }
-    let a = candidate("Fixture", "0.1", "0.1", 1);
-    let renamed = candidate("Renamed Fixture", "0.1", "0.1", 1);
-    let b = candidate("Fixture", "0.2", "0.2", 2);
+    let a = candidate("Fixture", "0.2", "0.1", 1);
+    let renamed = candidate("Renamed Fixture", "0.2", "0.1", 1);
+    let b = candidate("Fixture", "0.4", "0.4", 2);
     assert_eq!(a.bullets.len(), 2);
     assert_eq!(b.bullets.len(), 1);
     assert_eq!(a.entities.values().filter(|e| e.kind == 0x601).count(), 1);

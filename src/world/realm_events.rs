@@ -367,6 +367,72 @@ mod tests {
     }
 
     #[test]
+    fn hermit_tentacles_circle_and_ink_keeps_the_2012_cadence() -> Result<()> {
+        let content = Arc::new(crate::world::test_content());
+        let mut world =
+            World::in_domain(content.clone(), inland_realm_test_map(), WorldDomain::Realm)?;
+        world.prepared_seed = Some(71);
+        world.rng = rand::rngs::StdRng::seed_from_u64(71);
+        world.allocate_site(content.game.as_ref().unwrap().named_site(0xd61).unwrap())?;
+        world.reserve_realm_events()?;
+        world.event_waiting = Some(1);
+        world.event_choice = Some(0xd61);
+        let EventAdmission::Spawned(root) = world.earn_realm_event(1)? else {
+            bail!("reserved Hermit did not summon");
+        };
+        let mut character = Character::fresh(content.get(crate::content::WIZARD)?)?;
+        character.id = 1;
+        character.account = 1;
+        let player = world.enter(character, None)?;
+        let center = world.entities[&root].pos;
+        world.players.get_mut(&player).unwrap().pos = Pos {
+            x: center.x,
+            y: center.y + 11.,
+        };
+        let step = |world: &mut World| {
+            world.now += 50;
+            world.xml_step()
+        };
+        for _ in 0..600 {
+            step(&mut world)?;
+        }
+        let tentacles = |world: &World| -> Vec<_> {
+            let all = world.entities.values().filter(|e| e.kind == 0xd64);
+            all.map(|e| (e.id, e.pos)).collect()
+        };
+        let before = tentacles(&world);
+        assert_eq!(before.len(), 8, "one tentacle per authored spawner");
+        // Two tiles a second for four seconds on a five-tile circle.
+        for _ in 0..80 {
+            step(&mut world)?;
+        }
+        for (id, from) in before {
+            let moved = world.entities[&id].pos.distance(from);
+            assert!(moved > 6., "tentacle {id} moved only {moved} tiles");
+            world.remove_entity(id);
+        }
+        let mut volleys = BTreeSet::new();
+        for _ in 0..100 {
+            step(&mut world)?;
+            volleys.extend(
+                world
+                    .bullets
+                    .iter()
+                    .filter(|b| b.owner == root && b.damage == 45)
+                    .map(|b| b.born),
+            );
+        }
+        let volleys: Vec<_> = volleys.into_iter().collect();
+        assert!(volleys.len() > 5, "the Hermit never inked: {volleys:?}");
+        // https://www.youtube.com/watch?v=Ql3EaNxIpSU&t=40 (January 2012): blobs about 1.1 tiles apart at 5.5 tiles a second.
+        assert!(
+            volleys.windows(2).all(|w| w[1] - w[0] >= 200),
+            "{volleys:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn pentaract_admission_preserves_scorch_pads_and_spreads_eyes() -> Result<()> {
         let content = Arc::new(crate::world::test_content());
         let map = inland_realm_test_map();

@@ -237,7 +237,7 @@ pub(super) fn compile(e: &Element, link: &Link<'_>) -> Result<RealmRules> {
                                 for place in &node.children {
                                     (|| {
                                         ensure!(place.tag == "Place", "expected Island Place");
-                                        place.attributes(&["object", "x", "y", "ownership"])?;
+                                        place.attributes(&["object", "x", "y"])?;
                                         place.leaf()?;
                                         let (x, y) = (
                                             i32::try_from(integer(place.required("x")?)?)?,
@@ -250,20 +250,10 @@ pub(super) fn compile(e: &Element, link: &Link<'_>) -> Result<RealmRules> {
                                                 && offsets.insert((x, y)),
                                             "occupied or out-of-bounds Island offset {x},{y}"
                                         );
-                                        let ownership = match place.required("ownership")? {
-                                            "defender" => IslandOwnership::Defender,
-                                            "independent-scenery" => {
-                                                IslandOwnership::IndependentScenery
-                                            }
-                                            other => {
-                                                bail!("unknown Island placement ownership {other}")
-                                            }
-                                        };
                                         placements.push(IslandPlacement {
                                             kind: link.object(place.required("object")?)?,
                                             x,
                                             y,
-                                            ownership,
                                         });
                                         Ok(())
                                     })()
@@ -398,16 +388,11 @@ pub(super) fn validate(game: &GameData, realm: &RealmRules) -> Result<()> {
             );
         }
         for place in site.island.iter().flatten() {
-            match place.ownership {
-                IslandOwnership::Defender => enemy(place.kind, &context)?,
-                IslandOwnership::IndependentScenery => {
-                    game.entity_admission(
-                        place.kind,
-                        AdmissionRole::Native(NativeService::Scenery),
-                        &context,
-                    )?;
-                }
-            }
+            game.entity_admission(
+                place.kind,
+                AdmissionRole::Native(NativeService::Scenery),
+                &context,
+            )?;
         }
         if let Some(anchor) = site.anchor {
             let owns_root = game.definitions[&anchor].states.iter().flat_map(|s| &s.behaviors)
