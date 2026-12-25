@@ -1020,9 +1020,16 @@ impl Market {
                     self.heard.0.pop_front();
                 }
             }
-            // Traders that took up every other bot's ad used up their hourly partners in minutes, then stood idle.
-            // People are always answered.
-            if !mirrored && !self.due(v) && !self.people.contains(&peer.id) {
+            let takes = if self.people.contains(&peer.id) {
+                // A person drew a trade request from every trader at once; each ad now reaches a different few.
+                let turn =
+                    (style(&self.name) ^ v.elapsed_ms as u32).wrapping_mul(0x9e37_79b1) >> 16;
+                turn.is_multiple_of(1 + v.player_markers.len() as u32 / 8)
+            } else {
+                // Traders that took up every bot's ad ran out of hourly partners in minutes, then stood idle.
+                self.due(v)
+            };
+            if !mirrored && !takes {
                 return Ok(true);
             }
         }

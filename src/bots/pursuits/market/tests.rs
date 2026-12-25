@@ -893,3 +893,42 @@ fn no_round_trip_through_any_number_of_bots_gains_value() {
         assert_eq!(m.incoming.is_some(), trades, "{ad}");
     }
 }
+
+#[test]
+fn a_persons_ad_draws_a_few_of_a_crowd_of_traders_and_repeats_reach_the_rest() {
+    let (c, mut v) = nexus_peer([SPEED; 8]);
+    v.player_markers = (0..38)
+        .map(|id| crate::world::view::PlayerMarker {
+            id,
+            account: id,
+            name: format!("T{id}"),
+            position: v.position,
+        })
+        .collect();
+    let ad = peer_said("wts 1 def for 3 spd");
+    let answers = |v: &PlayerView, people: &[i32]| -> BTreeSet<i32> {
+        let took = |id: &i32| {
+            let mut trader = Market {
+                name: format!("T{id}"),
+                seat: Some(tile(v.position)),
+                people: people.iter().copied().collect(),
+                ..Market::default()
+            };
+            trader.receive(&ad, v, &c, None).unwrap();
+            trader.incoming.is_some()
+        };
+        (0..38).filter(took).collect()
+    };
+    assert!(
+        answers(&v, &[]).is_empty(),
+        "nobody is due for another bot's ad"
+    );
+    let mut reached = BTreeSet::new();
+    for _ in 0..20 {
+        let few = answers(&v, &[9]);
+        assert!((1..=16).contains(&few.len()), "{few:?}");
+        reached.extend(few);
+        v.elapsed_ms += 10_050;
+    }
+    assert!(reached.len() >= 36, "{reached:?}");
+}
