@@ -809,3 +809,28 @@ async fn trader_seats_follow_the_config_file_and_survive_a_bad_one() {
     );
     app.shutdown.send_replace(true);
 }
+
+#[tokio::test]
+async fn a_mind_is_rewritten_only_when_its_saved_part_changed() {
+    let (_dir, app) = crate::server::test_app();
+    let character = runtime::persona_character(&app, persona::PERSONAS[0])
+        .await
+        .unwrap();
+    let mut mind = pursuits::Mind::new(character.account);
+    mind.revision = app.store.save_bot_mind(mind.clone()).await.unwrap();
+    mind.market.next_message_ms += 1;
+    assert_eq!(
+        app.store.save_bot_mind(mind.clone()).await.unwrap(),
+        mind.revision,
+        "the next message time is never saved"
+    );
+    mind.character = Some(character.id);
+    let changed = app.store.save_bot_mind(mind.clone()).await.unwrap();
+    assert_eq!(changed, mind.revision + 1);
+    mind.character = None;
+    assert!(
+        app.store.save_bot_mind(mind).await.is_err(),
+        "a stale writer is still refused"
+    );
+    app.shutdown.send_replace(true);
+}

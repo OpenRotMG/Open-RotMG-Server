@@ -1005,8 +1005,10 @@ pub(super) async fn launch(
         let mut result: Result<()> = async {
                 loop {
                     if *cancel.borrow() || *shutdown.borrow() || drain.has_changed()? || !lifecycle::drain::open(&app) { break; }
+                    // Every turn builds a full view; a standing trader decides four times a second and dodges nothing.
+                    let pause = if profile.seated && brain.draft.is_none() { 200 } else { 50 };
                     tokio::select! {
-                        _=tokio::time::sleep(Duration::from_millis(50))=>{},
+                        _=tokio::time::sleep(Duration::from_millis(pause))=>{},
                         _=shutdown.changed()=>break,
                         _=drain.changed()=>break,
                         _=cancel.changed()=>break,

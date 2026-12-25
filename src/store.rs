@@ -1199,6 +1199,14 @@ CREATE INDEX IF NOT EXISTS characters_by_account ON characters(account);")?;
         mind.validate()?;
         self.call(move |db| {
             let expected = mind.revision;
+            // Callers also compare fields that are never saved: each bot in the Nexus rewrote the same row every 1.6 seconds.
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bot_minds WHERE account=?1 AND revision=?2 AND mind=?3)",
+                params![mind.account, expected, serde_json::to_string(&mind)?],
+                |r| r.get(0),
+            )? {
+                return Ok(expected);
+            }
             mind.revision = expected
                 .checked_add(1)
                 .context("account mind revision exhausted")?;
