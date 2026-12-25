@@ -633,9 +633,7 @@ impl Market {
         self.locked() || self.errand.is_some()
     }
     pub(in crate::bots) fn reserves_stock(&self) -> bool {
-        self.engaged()
-            || self.preparing
-            || (self.session.is_some() && self.quote.is_some())
+        self.engaged() || self.preparing || (self.session.is_some() && self.quote.is_some())
     }
     /// Stock the open quote is selling, which banking must leave carried.
     pub(in crate::bots) fn reserved_kind(&self) -> Option<i32> {
