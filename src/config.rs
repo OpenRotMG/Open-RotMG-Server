@@ -330,10 +330,10 @@ impl Config {
             self.bot_veterans <= self.bot_population,
             "bot_veterans cannot exceed bot_population"
         );
+        let [adventurers, merchants] = crate::bots::persona_counts();
         ensure!(
-            self.bot_population + self.trader_seats() <= crate::bots::persona_count(),
-            "bot_population plus bot_traders exceeds the {} catalogued personas",
-            crate::bots::persona_count()
+            self.bot_population <= adventurers && self.trader_seats() <= merchants,
+            "the catalogue has {adventurers} adventurers for bot_population and {merchants} merchants for bot_traders"
         );
         ensure!(
             (1..=crate::world::SERVER_PLAYERS).contains(&self.max_players),
@@ -418,7 +418,7 @@ mod bot_view_tests {
         assert!(config.validate(false).is_err(), "no room for a human");
         config.max_players = 59;
         config.validate(false).unwrap();
-        config.bot_traders = Some(crate::bots::persona_count());
+        config.bot_traders = Some(crate::bots::persona_counts()[1] + 1);
         config.max_players = 85;
         config.shore_bots = false;
         assert!(config.validate(false).is_err(), "more bots than personas");
