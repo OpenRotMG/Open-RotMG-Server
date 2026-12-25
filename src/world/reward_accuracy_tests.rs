@@ -246,6 +246,47 @@ async fn original_source_survives_pickup_but_player_redeposits_do_not_create_dis
 }
 
 #[tokio::test]
+async fn soulbound_loot_never_uses_the_brown_bag() {
+    let (mut w, _, owners) = reward_world().await;
+    let pos = w.players.values().next().unwrap().pos;
+    // Snowman Generator: a soulbound pet item without a BagType, as dropped alone in #1801.
+    let pet = w.loot_bag(pos, Some(owners[0].0), vec![0x1541]).unwrap();
+    assert_eq!(w.entities[&pet].kind, 0x503);
+    assert!(w.content.get(0x503).unwrap().put_soulbound);
+    assert!(!w.entities[&pet].accessible(owners[1].0));
+    // Normal loot keeps the brown bag, which accepts it, whether or not the bag is private.
+    for owner in [Some(owners[0].0), None] {
+        let potion = w.loot_bag(pos, owner, vec![0xa22]).unwrap();
+        assert_eq!(w.entities[&potion].kind, 0x500);
+    }
+    // A rarer soulbound item keeps its own bag.
+    let tincture = w.loot_bag(pos, Some(owners[0].0), vec![0xb0c]).unwrap();
+    assert_eq!(w.entities[&tincture].kind, LOOT_BAGS[3]);
+}
+
+#[tokio::test]
+async fn items_move_between_slots_of_the_bag_they_are_already_in() {
+    let (mut w, _, owners) = reward_world().await;
+    let player = *w.players.keys().next().unwrap();
+    let pos = w.players[&player].pos;
+    let slot = |object, slot, kind| Slot { object, slot, kind };
+    // A pet and a potion share a Soulbound Loot Bag, which accepts no normal objects (#1805).
+    let bag = w
+        .loot_bag(pos, Some(owners[0].0), vec![0xa22, 0x1541])
+        .unwrap();
+    assert_eq!(w.entities[&bag].kind, 0x503);
+    for (from, to, item) in [(0, 2, 0xa22), (1, 3, 0x1541)] {
+        let plan = w
+            .swap(player, slot(bag, from, item), slot(bag, to, -1))
+            .unwrap();
+        let revision = plan.revision + 1;
+        w.finish_inventory(plan, Ok(revision)).unwrap();
+        assert_eq!(w.entities[&bag].items[from], -1);
+        assert_eq!(w.entities[&bag].items[to], item);
+    }
+}
+
+#[tokio::test]
 async fn player_drops_distinguish_unclaimed_loot_from_soulbound_items() {
     let (mut w, _, owners) = reward_world().await;
     let mut players = w.players.keys().copied();
