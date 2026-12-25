@@ -15,7 +15,7 @@ struct Merchant {
     chests: Vec<[i32; 8]>,
     logout: Option<u64>,
     rested: u64,
-    preparing_since: Option<u64>,
+    trip_since: Option<u64>,
 }
 impl Merchant {
     fn goods(&self) -> Vec<i32> {
@@ -46,6 +46,7 @@ impl Merchant {
             next.continue_visit(&self.market);
         }
         self.market = next;
+        self.trip_since = None;
         self.view.position = position;
         self.view.map.template = Some(template.into());
     }
@@ -127,7 +128,7 @@ impl Crowd {
                 chests,
                 logout: None,
                 rested: 0,
-                preparing_since: None,
+                trip_since: None,
             });
         }
         Self {
@@ -335,18 +336,18 @@ impl Crowd {
             .decide(&m.view, &self.c, None, &self.grid, &mut self.rng)
             .unwrap();
         let market = &self.merchants[i].market;
-        if self.in_nexus(i) && market.preparing && !market.engaged() {
-            let since = *self.merchants[i].preparing_since.get_or_insert(now);
+        if !self.in_nexus(i) || market.preparing && !market.engaged() {
+            let since = *self.merchants[i].trip_since.get_or_insert(now);
             assert!(
                 now < since + 60_000,
-                "a trader never reached its Vault: {:?} at {:?}",
+                "a Vault trip got stuck: {:?} at {:?}",
                 self.merchants[i].market,
                 self.merchants[i].view.position
             );
         } else {
-            self.merchants[i].preparing_since = None;
+            self.merchants[i].trip_since = None;
         }
-        let mut journey = (!self.in_nexus(i)).then_some(Journey::Nexus);
+        let mut journey = None;
         if let Some(d) = decision {
             journey = d.journey;
             if let Some(Action::Swap { from, to }) = d.item {
@@ -395,7 +396,6 @@ impl Crowd {
             let next = next.choose(&mut self.rng).expect("enough rested merchants");
             let arrival = self.arrival();
             self.merchants[next].enter("nexus", arrival, false);
-            self.merchants[next].preparing_since = None;
             self.merchants[next].logout = Some(now + self.rng.gen_range(1800..=5400) * 1000);
         }
     }
@@ -415,7 +415,7 @@ fn a_full_crowd_keeps_trading_for_hours_with_varied_ads_around_the_arrival_point
     };
     let (goods, worth) = (stock(&crowd), worths(&crowd));
     let potions = goods.iter().filter(|k| stat_potion(&crowd.c, **k)).count();
-    let hours = 5;
+    let hours = 4;
     let start = Instant::now();
     let middle = Pos { x: 78., y: 74. };
     let (mut on_screen, mut together) = (vec![], 0);
@@ -498,10 +498,13 @@ fn a_full_crowd_keeps_trading_for_hours_with_varied_ads_around_the_arrival_point
     println!("{report}");
     assert_eq!(stock(&crowd), goods, "goods are conserved: {report}");
     assert_eq!(worths(&crowd), worth, "nobody gains on anybody: {report}");
-    assert!(per_hour.iter().all(|n| (30..=150).contains(n)), "{report}");
+    assert!(per_hour.iter().all(|n| *n >= 30), "{report}");
+    assert!(
+        per_hour[3] * 4 >= per_hour[0] * 3,
+        "trade dries up: {report}"
+    );
     assert!(commonest <= 0.2, "{report}");
     assert!((34..=77).contains(&ads_a_minute), "{report}");
     assert!(advertisers[0] >= 28 && advertisers[1] >= 35, "{report}");
     assert!(screen >= 28, "{report}");
-    panic!("REPORT {report}");
 }

@@ -1289,7 +1289,7 @@ impl Market {
     ) -> Result<Option<Decision>> {
         self.observe(v);
         if self.seat.is_some() {
-            // Twenty minutes on average gives 38 seats about a trade a minute.
+            // Twenty minutes on average: 38 seats close about three deals a minute and never run out of partners.
             self.next_deal_ms
                 .get_or_insert_with(|| v.elapsed_ms + rng.gen_range(0..=40 * 60_000));
         }
@@ -1624,6 +1624,13 @@ impl Market {
             }
             return Ok(Some(d));
         }
+        if self.seat.is_some() && v.map.template.as_deref() == Some("vault") {
+            // The offer it came for lapsed, and goods it could wear would otherwise hold it here.
+            return Ok(Some(Decision {
+                journey: Some(Journey::Nexus),
+                ..errand::waiting()
+            }));
+        }
         if v.map.template.as_deref() != Some("nexus") {
             return Ok(None);
         }
@@ -1708,12 +1715,10 @@ impl Market {
                     .fold(8, u32::min)
             };
             // 2012 frames: most sellers packed around the arrival point, the rest along the way to the Realm portals.
-            let reach = if self.seat.is_some() && style(&self.name) % 4 == 1 {
-                14.
-            } else if self.seat.is_some() {
-                8.
-            } else {
-                7.
+            let ring = match (self.seat, style(&self.name) % 4) {
+                (Some(_), 1) => 8. ..=14.,
+                (Some(_), _) => 0. ..=8.,
+                (None, _) => 0. ..=7.,
             };
             let clear = |p: Pos| {
                 // Arrival tiles are a square of four, so three tiles from the own one may still be another.
@@ -1724,7 +1729,7 @@ impl Market {
             };
             let spots = grid.walkable.terrain.points().filter(|p| {
                 grid.walkable.contains(p)
-                    && center(*p).distance(around) <= reach
+                    && ring.contains(&center(*p).distance(around))
                     && (self.seat.is_none() || clear(center(*p)))
                     && grid.segment(around, center(*p))
             });
@@ -1817,7 +1822,11 @@ impl Market {
             && !s.quiet
             && self.last_queued_ad.as_ref().is_none_or(|(terms, at)| {
                 // Leave room for other chat without delaying a new offer.
-                let repeat = if terms == &quote { 3 } else { 1 };
+                let repeat = match (terms == &quote, self.seat) {
+                    (false, _) => 1,
+                    (true, None) => 3,
+                    (true, Some(_)) => 4,
+                };
                 v.elapsed_ms >= at + repeat * ad_interval
             })
         {
