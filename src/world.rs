@@ -6059,7 +6059,8 @@ impl World {
         }
         let mut replacement = None;
         for (s, k) in [(&from, b), (&to, a)] {
-            if s.object != id && k >= 0 {
+            // Rearranging one container's slots brings nothing in, so there is nothing for it to accept.
+            if s.object != id && k >= 0 && !same_bag {
                 let item = self.content.get(u16::try_from(k)?)?;
                 let container = &self.entities[&s.object];
                 let definition = self.content.get(container.kind)?;
@@ -6970,7 +6971,8 @@ impl World {
                 "actual loot container item",
             )?;
             let object = self.content.get(kind)?;
-            appearance = appearance.max(object.bag_type);
+            // The client's brown Loot Bag takes only normal objects; its Soulbound Loot Bag is the least that holds a soulbound one.
+            appearance = appearance.max(object.bag_type.max(u8::from(object.soulbound)));
             ensure!(
                 owner.is_some() || !object.soulbound,
                 "public loot cannot contain soulbound equipment"
