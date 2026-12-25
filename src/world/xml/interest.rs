@@ -58,6 +58,7 @@ impl World {
                 .expect("scoped condition cleanup");
         }
         self.xml.motions.retain(|t, _| !dead(&t.scope));
+        self.xml.returns.get_mut().retain(|t, _| !dead(&t.scope));
         self.xml.protectors.retain(|t, _| !dead(&t.scope));
         self.xml.deadlines.retain(|t, _| !dead(&t.scope));
         self.xml.auras.retain(|(t, _, _)| !dead(&t.scope));

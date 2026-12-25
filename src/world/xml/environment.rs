@@ -48,6 +48,40 @@ impl World {
         Ok(f64::from(altitude) < n(b, F::MinAltitude))
     }
 
+    /// Recovered StayAbove/StayInTerrain keep one destination until arrival or 20 s (behavior.cc tilLook_).
+    /// Searching every tick instead cost a full map scan per actor that a wall kept from home (#1791).
+    pub(super) fn xml_return_goal(
+        &self,
+        b: &Behavior,
+        pos: Pos,
+        kind: u16,
+        token: Token,
+    ) -> Result<Option<Pos>> {
+        let home = match b.kind {
+            K::StayAbove => !self.xml_stay_above_needs_return(b, pos)?,
+            K::StayInTerrain => self.xml_terrain_matches(b, pos, kind)?,
+            _ => return self.xml_environment_goal(b, pos, kind, token.scope),
+        };
+        let mut returns = self.xml.returns.borrow_mut();
+        if home {
+            returns.remove(&token);
+            return Ok(None);
+        }
+        let tile = |p: Pos| (p.x.floor(), p.y.floor());
+        if let Some((goal, look)) = returns.get(&token)
+            && self.now < *look
+            && tile(*goal) != tile(pos)
+        {
+            return Ok(Some(*goal));
+        }
+        let goal = self.xml_environment_goal(b, pos, kind, token.scope)?;
+        match goal {
+            Some(goal) => returns.insert(token, (goal, self.now + 20_000)),
+            None => returns.remove(&token),
+        };
+        Ok(goal)
+    }
+
     pub(super) fn xml_environment_goal(
         &self,
         b: &Behavior,

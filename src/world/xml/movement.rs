@@ -167,7 +167,7 @@ impl World {
                 f64::from(e.pos.distance(self.entities[&a].pos)) > n(b, F::ProtectionRange)
             }),
             K::StayInTerrain | K::Walk => self
-                .xml_environment_goal(b, e.pos, e.kind, step.token.scope)?
+                .xml_return_goal(b, e.pos, e.kind, step.token)?
                 .is_some(),
             _ => true,
         })
@@ -521,7 +521,7 @@ impl World {
                 goal = point(pos, momentum.angle, lookahead);
             }
             K::StayAbove | K::StayInTerrain | K::Walk => {
-                let Some(p) = self.xml_environment_goal(b, pos, kind, step.token.scope)? else {
+                let Some(p) = self.xml_return_goal(b, pos, kind, step.token)? else {
                     self.xml.motions.remove(&step.token);
                     return Ok(false);
                 };
