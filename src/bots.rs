@@ -2472,6 +2472,9 @@ impl Brain {
             if emergency && let Some(enemy) = opponent {
                 self.shoot(v, content, s, enemy, decision)?;
             }
+            if retreat && decision.item.is_none() && cellar::here(v) {
+                cellar::close::escape(v, content, grid, enemies, decision);
+            }
             return Ok(emergency);
         }
         Ok(false)

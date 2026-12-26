@@ -114,6 +114,58 @@ pub(in crate::bots) fn ability(
         y: oryx.position.y,
     })
 }
+pub(in crate::bots) fn escape(
+    v: &PlayerView,
+    content: &Content,
+    grid: &Grid,
+    enemies: &[&VisibleObject],
+    decision: &mut Decision,
+) {
+    // A slowed Trickster cannot outrun a pack of Scarabs when its decoy fades.
+    if !matches!(cover(v, content), Some((Cover::Decoy, _)))
+        || !ready(v, cost(v, content))
+        || v.character.conditions & bit(SLOWED) == 0 && v.character.hp * 2 > v.character.stats[0]
+        || !enemies
+            .iter()
+            .any(|e| e.kind == SCARAB && v.position.distance(e.position) < 6.)
+    {
+        return;
+    }
+    let Some(boss) = oryx(v) else { return };
+    let gap = v.position.distance(boss.position);
+    if gap > 17. {
+        return;
+    }
+    let safety = |p: Pos| {
+        enemies
+            .iter()
+            .map(|e| p.distance(e.position))
+            .fold(20., f32::min)
+    };
+    let Some(to) = (0..8)
+        .map(|n| n as f32 * std::f32::consts::FRAC_PI_4)
+        .map(|a| Pos {
+            x: v.position.x + 4.5 * a.cos(),
+            y: v.position.y + 4.5 * a.sin(),
+        })
+        .filter(|p| grid.segment(v.position, *p) && p.distance(boss.position) > gap + 2.)
+        .max_by(|a, b| safety(*a).total_cmp(&safety(*b)))
+    else {
+        return;
+    };
+    decision.aim = Some(to);
+    if let Some(cursor) = v.inputs.as_ref().and_then(|i| i.cursor)
+        && cursor.distance(to) < 1.
+        && grid.segment(v.position, cursor)
+        && safety(cursor) > 2.
+    {
+        decision.item = Some(Action::Use {
+            slot: 1,
+            x: to.x,
+            y: to.y,
+        });
+    }
+}
 /// A decoy runs on the way its owner was running for half its time, so one let go from the right place comes to rest by Oryx.
 pub(in crate::bots) fn stage(
     v: &PlayerView,

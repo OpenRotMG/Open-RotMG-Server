@@ -101,6 +101,13 @@ pub(super) fn urgent<'a>(
                 && shot_clear(v, grid, e.position, false)
         })
     };
+    // The sword cuts through an approaching Scarab in one shot. Keep aiming through it at Oryx.
+    if range < 5.
+        && close::alone(v)
+        && let Some(boss) = nearest(ORYX2, range)
+    {
+        return boss;
+    }
     let reach = range - 0.3;
     nearest(SCARAB, reach.min(3.5))
         .filter(|_| !close::stunned(v))

@@ -478,14 +478,16 @@ pub(super) fn walk(
                 },
                 bursts: false,
             });
-        } else if e.kind == cellar::SCARAB && weapon.reach() > 7. {
-            // Short weapons have to stay among them.
+        } else if e.kind == cellar::SCARAB
+            && (weapon.reach() > 7. || cover.is_some() && weapon.reach() < 5.)
+        {
             let shot = &content.objects[&e.kind].projectiles[&0];
             let damage = 12 * cost(v, shot.max, shot.armor_piercing);
             chasers[chasing.len()] = e.position;
             chasing.push(Chaser {
                 pace: 9. * TICK,
-                worth: damage as f32,
+                // Swords can afford a single hit but not getting wedged behind the whole pack.
+                worth: damage as f32 * if weapon.reach() < 5. { 0.35 } else { 1. },
                 damage,
                 dash: 9. * TICK,
                 reach: 0.6,
