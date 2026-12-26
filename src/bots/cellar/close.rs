@@ -124,6 +124,7 @@ pub(in crate::bots) fn escape(
     // A slowed Trickster cannot outrun a pack of Scarabs when its decoy fades.
     if !matches!(cover(v, content), Some((Cover::Decoy, _)))
         || !ready(v, cost(v, content))
+        || v.character.conditions & bit(SLOWED) == 0 && v.character.hp * 2 > v.character.stats[0]
         || !enemies
             .iter()
             .any(|e| e.kind == SCARAB && v.position.distance(e.position) < 6.)
