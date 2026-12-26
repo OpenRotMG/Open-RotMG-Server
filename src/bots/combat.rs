@@ -321,9 +321,20 @@ pub(super) fn attack(
         x: lead.x - v.position.x,
         y: lead.y - v.position.y,
     });
-    let point = Pos {
-        x: v.position.x + estimate.x,
-        y: v.position.y + estimate.y,
+    // Without strafing, the same rounding error sent every shot past a Dragon Egg for minutes.
+    let point = if !Brain::in_dungeon(v)
+        && velocity.x == 0.
+        && velocity.y == 0.
+        && v.inputs
+            .as_ref()
+            .is_some_and(|i| i.fire && i.keys == [0, 0])
+    {
+        enemy.position
+    } else {
+        Pos {
+            x: v.position.x + estimate.x,
+            y: v.position.y + estimate.y,
+        }
     };
     tracing::debug!(player=v.session.player,target=enemy.id,velocity=?velocity,estimate=?estimate,aim=angle(v.position,point),"autonomous execution aim estimate");
     let range = range(v, projectile);
