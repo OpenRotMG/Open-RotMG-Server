@@ -155,6 +155,46 @@ fn undisturbed_bots_stand_and_shoot_until_shots_come_near() {
 }
 
 #[test]
+fn new_players_often_stand_in_fire_until_hurt_and_veterans_do_not() {
+    let (c, mut v) = fixture();
+    v.objects[0].position = Pos { x: 16.5, y: 10.5 };
+    v.projectiles.push(crate::world::view::VisibleProjectile {
+        source_kind: 0x654,
+        already_hit_player: false,
+        owner: 2,
+        id: 1,
+        start: v.objects[0].position,
+        position: Pos { x: 13.5, y: 10.5 },
+        angle: std::f32::consts::PI,
+        // Three tiles from its owner at ten tiles a second.
+        age_ms: 300.,
+        damage: 20,
+        spec: crate::content::Projectile {
+            speed: 100.,
+            lifetime: 2000.,
+            ..Default::default()
+        },
+    });
+    let mut dodges = |stars, hp| {
+        v.character.hp = hp;
+        (0..40)
+            .filter(|_| {
+                v.time_ms += 2000;
+                let profile = Profile {
+                    stars,
+                    ..ARCHETYPES[1]
+                };
+                let decision = Brain::new(profile, &v).decide(&v, &c).unwrap();
+                decision.movement.is_some()
+            })
+            .count()
+    };
+    let (newbie, hurt, veteran) = (dodges(0, 500), dodges(0, 300), dodges(60, 500));
+    assert!((4..24).contains(&newbie), "newbie dodged {newbie} of 40");
+    assert_eq!((hurt, veteran), (40, 40));
+}
+
+#[test]
 fn portal_callers_wait_instead_of_entering_on_the_calling_decision() {
     let (c, mut v) = fixture();
     v.objects[0].kind = 0x718;

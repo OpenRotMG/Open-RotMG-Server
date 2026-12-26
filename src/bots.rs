@@ -1673,6 +1673,18 @@ impl Brain {
         }
         Ok((activity, decision))
     }
+    /// Whether this player is just standing there shooting right now, footwork forgotten; the less experienced, the more often.
+    fn planted(&self, v: &PlayerView, s: &Scene) -> bool {
+        // Anyone hurt, or facing something that kills in a few hits, minds their feet.
+        !Self::in_dungeon(v)
+            && s.health >= 0.7
+            && v.character.hp > 4 * s.hit
+            && !v.throws.iter().any(|t| combat::bombed(t, v.position))
+            && rand::rngs::StdRng::seed_from_u64(
+                ((v.session.account as u64) << 32) | (v.time_ms / 2000),
+            )
+            .gen_bool(0.7 - 0.55 * f64::from(self.profile.stars) / 65.)
+    }
     /// Live: dodging replaced the plan for 35-40% of level-20 decisions, so trips stalled; tactics now run under it.
     fn tactics(
         &mut self,
@@ -1687,7 +1699,9 @@ impl Brain {
             && (v.character.oxygen >= 0
                 || tomb::here(v)
                     && (tomb::looming(v) || v.projectiles.iter().any(|b| hostile(v, b.owner))));
+        // A new player who is standing there does not see the shot coming either.
         if s.perception.held_up
+            || self.profile.stars < 13 && self.planted(v, s)
             || !s.threatened && !walking
             || self.steering.is_some()
             || self.wading
@@ -3270,7 +3284,9 @@ impl Brain {
                 }
                 // Live: unthreatened bots strafed out of weapon range and walked back, over and over; 2012 players stood and shot.
                 Goal::Fight(_) | Goal::Hunt(_)
-                    if can_engage && !Self::in_dungeon(v) && combat::undisturbed(v, enemies) =>
+                    if can_engage
+                        && !Self::in_dungeon(v)
+                        && (combat::undisturbed(v, enemies) || self.planted(v, s)) =>
                 {
                     // A target strolls about a tile between decisions; leave that much reach to spare.
                     let slack = v.position.distance(destination) - (range - 1.5);
