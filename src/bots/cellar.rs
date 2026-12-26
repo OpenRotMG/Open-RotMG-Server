@@ -6,6 +6,8 @@ use crate::{
     endgame::ORYX2,
 };
 
+pub(super) mod close;
+
 const MONSTROSITY: u16 = 0xde1;
 /// Runs up and bursts in the player's face.
 pub(super) const SCARAB: u16 = 0xde2;
@@ -101,6 +103,7 @@ pub(super) fn urgent<'a>(
     };
     let reach = range - 0.3;
     nearest(SCARAB, reach.min(3.5))
+        .filter(|_| !close::stunned(v))
         .or_else(|| nearest(ORYX2, reach))
         .or_else(|| nearest(MONSTROSITY, reach))
         .unwrap_or(enemy)
@@ -124,22 +127,26 @@ pub(super) fn ring(v: &PlayerView) -> Option<u64> {
         .map(|b| v.time_ms.saturating_sub(b.age_ms as u64))
 }
 /// Nothing is gained near a shielded Oryx, or with an arm too weak to hurt him.
-pub(super) fn pointless(v: &PlayerView, content: &Content) -> bool {
+pub(super) fn pointless(v: &PlayerView, content: &Content, cast: Option<u64>) -> bool {
     here(v)
         && (v.character.conditions & bit(WEAK) != 0
             || uncovered(v, content)
+            || close::exposed(v, content, cast)
             || oryx(v).is_some_and(|o| {
                 // Everything stands still while everybody is more than twenty tiles away.
                 !progression::vulnerable(o) && o.position.distance(v.position) < 19.
             }))
 }
 /// A short weapon only pays by getting in and out quickly.
-pub(super) fn dive(v: &PlayerView, range: f32) -> bool {
-    here(v) && range < 5. && oryx(v).is_some()
+pub(super) fn dive(v: &PlayerView, content: &Content, range: f32) -> bool {
+    here(v) && oryx(v).is_some_and(|o| range < 5. || close::lured(v, content, o))
 }
 /// Where to stand: past his blades and the narrow pairs of stars, but near enough to hit him as he strolls.
-pub(super) fn stand(range: f32) -> f32 {
-    if range < 5. {
+pub(super) fn stand(v: &PlayerView, range: f32) -> f32 {
+    if range < 5. && close::stunned(v) {
+        // Nobody gets in between.
+        1.
+    } else if range < 5. {
         range * 0.8
     } else if range > 7.5 {
         5.3
@@ -157,7 +164,7 @@ pub(super) fn berth(v: &PlayerView, range: f32, ring: Option<u64>) -> Option<(f3
     here(v).then(|| match () {
         _ if due => (9., 60.),
         _ if range < 5. => (0., 0.),
-        _ => (stand(range) - 0.4, 15.),
+        _ => (stand(v, range) - 0.4, 15.),
     })
 }
 
@@ -173,19 +180,19 @@ mod tests {
         v.objects[0].kind = ORYX2;
         v.objects[0].position = v.position;
         v.objects[0].condition_mask = Some(0);
-        assert!(!pointless(&v, &content));
+        assert!(!pointless(&v, &content, None));
         v.character.conditions = bit(WEAK);
-        assert!(pointless(&v, &content));
+        assert!(pointless(&v, &content, None));
         v.character.conditions = 0;
         // Ghostly Concealment costs 85 mana.
         (v.character.items[1], v.character.mp) = (0xb27, 84);
-        assert!(pointless(&v, &content));
+        assert!(pointless(&v, &content, None));
         v.character.mp = 85;
-        assert!(!pointless(&v, &content));
+        assert!(!pointless(&v, &content, None));
         v.objects[0].condition_mask = Some(bit(INVULNERABLE));
-        assert!(pointless(&v, &content));
+        assert!(pointless(&v, &content, None));
         v.objects[0].position.x += 19.5;
-        assert!(!pointless(&v, &content));
+        assert!(!pointless(&v, &content, None));
         assert!(looming(&v, 8.5) && !looming(&v, 7.));
     }
 }

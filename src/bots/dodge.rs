@@ -1,3 +1,4 @@
+use super::cellar::close::Cover;
 use super::combat::{self, Perception, cost};
 use super::*;
 use crate::{
@@ -103,10 +104,10 @@ pub(super) struct Foe {
     /// Runs up to paralyze, like a Scarab.
     grabs: bool,
 }
-fn threat(v: &PlayerView, content: &Content, e: &VisibleObject) -> Foe {
+fn threat(v: &PlayerView, content: &Content, e: &VisibleObject, lured: bool) -> Foe {
     let kind = e.kind;
     let volleys = volleys(content, kind);
-    let unseen = cellar::here(v) && v.character.conditions & bit(INVISIBLE) != 0;
+    let unseen = lured || cellar::here(v) && v.character.conditions & bit(INVISIBLE) != 0;
     let volley = volleys
         .iter()
         .flatten()
@@ -170,6 +171,7 @@ pub(super) fn turret(content: &Content, o: &VisibleObject) -> bool {
 /// Everything awake nearby that can shoot.
 pub(super) fn foes(v: &PlayerView, content: &Content, enemies: &[&VisibleObject]) -> Vec<Foe> {
     let mut kinds = BTreeMap::new();
+    let alone = cellar::close::cover(v, content).is_some();
     enemies
         .iter()
         .copied()
@@ -183,13 +185,17 @@ pub(super) fn foes(v: &PlayerView, content: &Content, enemies: &[&VisibleObject]
                 && e.condition_mask.is_none_or(|m| m & bit(STASIS) == 0)
         })
         .map(|e| {
-            let known = kinds.entry(e.kind).or_insert_with(|| threat(v, content, e));
+            let lured = cellar::close::lured(v, content, e);
+            let known =
+                (kinds.entry((e.kind, lured))).or_insert_with(|| threat(v, content, e, lured));
             let stunned = e.condition_mask.is_some_and(|m| m & bit(STUNNED) != 0);
             Foe {
                 id: e.id,
                 position: e.position,
                 // Its volley still counts: a Knight stood on a Djinn he had stunned when it woke, and 24 shots landed at once.
                 rate: if stunned { [0.; _] } else { known.rate },
+                // Unless the player is gone by then, as a Knight is from Oryx.
+                volley: if stunned && alone { 0. } else { known.volley },
                 ..*known
             }
         })
@@ -200,7 +206,7 @@ pub(super) fn foes(v: &PlayerView, content: &Content, enemies: &[&VisibleObject]
                 .filter(|o| tomb::sleeps(v, o))
                 .map(|o| Foe {
                     rate: [0.; REACH as usize + 1],
-                    ..threat(v, content, o)
+                    ..threat(v, content, o, false)
                 }),
         )
         .filter(|foe| foe.volley > 0.)
@@ -288,19 +294,25 @@ pub(super) fn walk(
     // Beginners follow a handful of shots at once, the best a screen full.
     flying.truncate((2 * perception.attention.pow(2)).min(SHOTS));
     let unaided = oryx::unaided(v);
+    let cover = cellar::close::cover(v, content);
     let worths: Vec<_> = flying
         .iter()
         .map(|b| {
             let damage = cost(v, b.damage, b.spec.armor_piercing);
-            // Whoever runs in for a few strokes cannot walk round every puddle.
-            let puddle = perception.rush && cellar::here(v) && b.spec.speed == 0.;
+            let puddle = cellar::here(v) && b.spec.speed == 0.;
             (
-                if puddle {
-                    damage as f32
-                } else {
-                    // Nobody slowed gets away from a Brute, and Knights keep them company.
-                    let slows = b.spec.effects.iter().any(|(e, _)| *e == SLOWED);
-                    worth(v, b.damage, &b.spec) * if slows && unaided { 3. } else { 1. }
+                match cover {
+                    // Whoever runs in for a few strokes cannot walk round every puddle.
+                    None if puddle && perception.rush => damage as f32,
+                    // Slowed among Oryx's guards, nobody gets away.
+                    Some((kind, _)) if puddle && (perception.fleeing || kind == Cover::Decoy) => {
+                        200.
+                    }
+                    _ if unaided && b.spec.effects.iter().any(|(e, _)| *e == SLOWED) => {
+                        // Nobody slowed gets away from a Brute.
+                        3. * worth(v, b.damage, &b.spec)
+                    }
+                    _ => worth(v, b.damage, &b.spec),
                 },
                 damage,
             )
@@ -763,6 +775,7 @@ pub(super) fn refuge(
     v: &PlayerView,
     grid: &Grid,
     enemies: &[&VisibleObject],
+    room: f32,
     safe: impl Fn(Pos) -> bool,
 ) -> Option<Pos> {
     let clear = |t: TilePoint, reach: f32| {
@@ -790,7 +803,7 @@ pub(super) fn refuge(
             if parent.len() < 1500
                 && !parent.contains_key(&next)
                 && grid.walkable.contains(&next)
-                && clear(next, 5.)
+                && clear(next, room)
             {
                 parent.insert(next, at);
                 queue.push_back(next);

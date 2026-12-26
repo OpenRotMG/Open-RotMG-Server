@@ -21,6 +21,8 @@ pub(super) struct Perception {
     pub flank: bool,
     /// Whatever it costs, get to the target.
     pub rush: bool,
+    /// On the way out of a fight.
+    pub fleeing: bool,
     /// The ability is wanted for what comes next.
     pub saving: bool,
     /// Where enemies are that must not be hit, and how they move.
@@ -44,6 +46,7 @@ impl Perception {
             berth: None,
             flank: false,
             rush: false,
+            fleeing: false,
             saving: false,
             spared: vec![],
             spread: 0.,
@@ -242,7 +245,9 @@ pub(super) fn biggest_hit(v: &PlayerView, c: &Content, enemies: &[&VisibleObject
 /// How far off an enemy can be hit.
 pub(super) fn range(v: &PlayerView, projectile: &crate::content::Projectile) -> f32 {
     // Shots land up to half a tile short of an enemy's middle, which decides who can stay out of a Tomb boss's mind.
-    projectile.speed * projectile.lifetime / 10000. + if tomb::here(v) { 0.4 } else { 0. }
+    let reach = projectile.speed * projectile.lifetime / 10000.;
+    let counts = tomb::here(v) || cellar::close::alone(v) && reach < 5.;
+    reach + if counts { 0.4 } else { 0. }
 }
 /// Where shots fired now at an enemy meet it.
 pub(super) fn meeting(
@@ -620,7 +625,8 @@ pub(super) fn ability(
 ) -> Result<Option<Action>> {
     use crate::condition::*;
     use crate::content::Ability;
-    let Some(item) = ready_ability(v, content)? else {
+    let kept = cellar::close::cover(v, content).is_some();
+    let Some(item) = ready_ability(v, content)?.filter(|_| !kept) else {
         return Ok(None);
     };
     let distance = v.position.distance(enemy.position);
@@ -814,6 +820,7 @@ mod tests {
             berth: None,
             flank: false,
             rush: false,
+            fleeing: false,
             saving: false,
             spared: vec![],
             spread: 0.,
