@@ -1559,6 +1559,8 @@ mod community_tests {
     async fn trade_logs_name_both_accounts_and_unanswered_requests() {
         let (mut w, store, ids, _) = fixture().await;
         let log = std::env::temp_dir().join(format!("trade-log-{}", rand::random::<u64>()));
+        // With a single subscriber alive, a parallel test reaching one of these lines first turns it off for good.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
         let _logs = tracing::subscriber::set_default(
             tracing_subscriber::fmt()
                 .with_ansi(false)
