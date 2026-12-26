@@ -1699,13 +1699,21 @@ impl Brain {
             && (v.character.oxygen >= 0
                 || tomb::here(v)
                     && (tomb::looming(v) || v.projectiles.iter().any(|b| hostile(v, b.owner))));
-        // A new player who is standing there does not see the shot coming either.
         if s.perception.held_up
-            || self.profile.stars < 13 && self.planted(v, s)
             || !s.threatened && !walking
             || self.steering.is_some()
             || self.wading
             || s.air.is_some()
+        {
+            return Ok(());
+        }
+        // A beginner focused on shooting may miss the first shot, but getting hit breaks that focus.
+        if self.profile.stars < 13
+            && decision.movement.is_none()
+            && decision.aim.is_some()
+            && matches!(decision.goal, Goal::Fight(_) | Goal::Hunt(_))
+            && v.bot_damage_3s == 0
+            && self.planted(v, s)
         {
             return Ok(());
         }

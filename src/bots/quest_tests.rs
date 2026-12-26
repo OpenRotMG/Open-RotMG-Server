@@ -175,7 +175,8 @@ fn new_players_often_stand_in_fire_until_hurt_and_veterans_do_not() {
             ..Default::default()
         },
     });
-    let mut dodges = |stars, hp| {
+    let mut dodges = |stars, hp, recent| {
+        v.bot_damage_3s = recent;
         v.character.hp = hp;
         (0..40)
             .filter(|_| {
@@ -189,9 +190,11 @@ fn new_players_often_stand_in_fire_until_hurt_and_veterans_do_not() {
             })
             .count()
     };
-    let (newbie, hurt, veteran) = (dodges(0, 500), dodges(0, 300), dodges(60, 500));
+    let newbie = dodges(0, 500, 0);
     assert!((4..24).contains(&newbie), "newbie dodged {newbie} of 40");
-    assert_eq!((hurt, veteran), (40, 40));
+    assert_eq!(dodges(0, 480, 20), 40, "just hit");
+    assert_eq!(dodges(0, 300, 0), 40, "low health");
+    assert_eq!(dodges(60, 500, 0), 40, "veteran");
 }
 
 #[test]
