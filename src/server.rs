@@ -2551,6 +2551,37 @@ fn outgoing_burst(
     )
 }
 
+// Chat history spans scenes, but retired-world effects must not follow RECONNECT.
+fn transfer_packets(
+    rx: &mut mpsc::Receiver<Packet>,
+    transfer: Packet,
+) -> impl Iterator<Item = Packet> + '_ {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|p| p.id == wire::TEXT)
+        .chain(std::iter::once(transfer))
+}
+
+#[test]
+fn automatic_transfer_preserves_chat_order_but_discards_old_world_effects() {
+    let (tx, mut rx) = mpsc::channel(4);
+    for id in [wire::TEXT, wire::SHOW_EFFECT, wire::TEXT, wire::NEW_TICK] {
+        tx.try_send(Packet {
+            id,
+            body: vec![rx.len() as u8],
+        })
+        .unwrap();
+    }
+    let reconnect = Packet {
+        id: 39,
+        body: vec![4],
+    };
+    let sent: Vec<_> = transfer_packets(&mut rx, reconnect)
+        .map(|p| (p.id, p.body[0]))
+        .collect();
+    assert_eq!(sent, [(wire::TEXT, 0), (wire::TEXT, 2), (39, 4)]);
+    assert!(rx.is_empty());
+}
+
 // Live Dec 12: a 64-packet queue peaked at 47 in ordinary play and overflowed during Oryx 2, disconnecting a healthy client.
 const OUTPUT_QUEUE_PACKETS: usize = 256;
 
@@ -2797,10 +2828,10 @@ async fn connection_io<S, I>(
                         session.player = None;
                         session.reconnecting = true;
                         session.account.take();
-                        let packet = transfer.packet();
-                        // Retired-world frames must not follow RECONNECT into a replacement scene.
-                        while rx.try_recv().is_ok() {}
-                        if send!(Message::Binary(codec.frame(packet.id,packet.body).into())).is_err(){break;}
+                        for packet in transfer_packets(&mut rx, transfer.packet()) {
+                            if send!(Message::Binary(codec.frame(packet.id,packet.body).into())).is_err(){break 'connection;}
+                            session.diagnostics.packets_out += 1;
+                        }
                         reconnect_sent=true;
                         deadline.as_mut().reset(tokio::time::Instant::now()+std::time::Duration::from_secs(10));
                     }
