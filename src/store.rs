@@ -706,11 +706,10 @@ pub(super) fn write_progress_row(
     assists: &[LevelAssist],
 ) -> Result<()> {
     let raw: String = db
-        .query_row(
+        .prepare_cached(
             "SELECT stats FROM characters WHERE id=?1 AND account=?2 AND alive=1 AND revision=?3",
-            params![ch.id, ch.account, ch.revision],
-            |r| r.get(0),
         )
+        .and_then(|mut stmt| stmt.query_row(params![ch.id, ch.account, ch.revision], |r| r.get(0)))
         .with_context(|| {
             format!(
                 "progress conflict: dead, missing or stale character {} at revision {}",
@@ -729,10 +728,8 @@ pub(super) fn write_progress_row(
         "progress snapshot lost committed experience"
     );
     ch.lifetime.follows(&saved.lifetime)?;
-    db.execute(
-        "UPDATE characters SET stats=?3 WHERE id=?1 AND account=?2",
-        params![ch.id, ch.account, serde_json::to_string(ch)?],
-    )?;
+    db.prepare_cached("UPDATE characters SET stats=?3 WHERE id=?1 AND account=?2")?
+        .execute(params![ch.id, ch.account, serde_json::to_string(ch)?])?;
     death_awards::save_assists(db, ch, saved.level, assists)?;
     Ok(())
 }
