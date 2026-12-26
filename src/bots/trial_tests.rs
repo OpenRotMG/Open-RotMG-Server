@@ -67,6 +67,8 @@ pub(super) struct Trial {
     trace: Vec<(u64, Pos, String, i32)>,
 }
 
+// Oryx's Castle and the worlds past it, which no dungeon portal opens.
+const ENDGAME: [&str; 3] = ["oryx-castle", "oryx-chamber", "wine-cellar"];
 const LIMIT_MS: u64 = 480_000;
 const STALL_MS: u64 = 90_000;
 const WARRIOR: u16 = 0x31d;
@@ -125,6 +127,10 @@ fn content() -> Arc<Content> {
 // The actors whose deaths finish each dungeon; Clear rules may name a stand-in such as the Tomb anchor.
 fn bosses(dungeon: &str) -> Vec<u16> {
     match dungeon {
+        // The way to the Chamber opens when both guardians are dead.
+        "oryx-castle" => crate::endgame::GUARDIANS.to_vec(),
+        "oryx-chamber" => vec![crate::endgame::ORYX],
+        "wine-cellar" => vec![crate::endgame::ORYX2],
         "tomb-of-the-ancients" => vec![0xd26, 0xd27, 0xd28, 0xd29, 0xd3d, 0xd3e, 0xd3f],
         "manor-of-the-immortals" => vec![crate::dungeon::manor::BOSS],
         _ => crate::dungeon::DUNGEONS
@@ -234,6 +240,10 @@ pub(super) fn run(case: Case, profile: Profile, limit_ms: u64) -> Trial {
         .prepared_instance_with_seed(case.dungeon, seed)
         .unwrap();
     let mut world = directory.worlds.remove(&instance).unwrap();
+    if case.dungeon == crate::endgame::CASTLE {
+        // `replace_realm` lands fewer than 20 arrivals on the first island.
+        Arc::make_mut(&mut world.map).spawns.truncate(1);
+    }
     // Same seeding as the realm path in world.rs, so a seed replays.
     world.rng = rand::rngs::StdRng::seed_from_u64(seed);
     world.event_rng = rand::rngs::StdRng::seed_from_u64(seed ^ 0x7265616c6d);
@@ -792,7 +802,11 @@ fn dungeon_matrix() {
     let limit = listed::<u64>("LIMIT_S").map(|l| l[0]);
     let mut cases = Vec::new();
     for &seed in &seeds {
-        for (_, dungeon, _, _) in crate::dungeon::DUNGEONS {
+        for dungeon in crate::dungeon::DUNGEONS
+            .map(|d| d.1)
+            .into_iter()
+            .chain(ENDGAME)
+        {
             for &class in content.classes.keys() {
                 let name = &content.objects[&class].name;
                 if dungeons
@@ -826,6 +840,7 @@ fn dungeon_matrix() {
                         "ocean-trench" => 1200,
                         // Its three bosses have 270000 HP between them.
                         "tomb-of-the-ancients" => 7200,
+                        "oryx-castle" | "oryx-chamber" | "wine-cellar" => 3600,
                         _ => 900,
                     }) * 1000;
                     let ran = std::panic::catch_unwind(|| run(case, PRO, limit));

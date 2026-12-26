@@ -36,6 +36,9 @@ pub(super) struct Shield {
     corner: Option<Pos>,
 }
 impl Shield {
+    pub(super) fn home(&self) -> Option<Pos> {
+        self.home
+    }
     pub(super) fn observe(&mut self, boss: &VisibleObject, now: u64) {
         self.home.get_or_insert(boss.position);
         self.closed_since =

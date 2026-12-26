@@ -286,6 +286,35 @@ impl Grid {
         path.reverse();
         Some(path)
     }
+    /// How many steps it is to `finish` from every tile that leads there.
+    pub(super) fn steps_to(&self, finish: TilePoint) -> HashMap<TilePoint, f32> {
+        let mut steps = HashMap::from([(finish, 0.)]);
+        let mut queue = VecDeque::from([finish]);
+        while let Some((x, y)) = queue.pop_front() {
+            let next = steps[&(x, y)] + 1.;
+            for at in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                if self.walkable.contains(&at) && !steps.contains_key(&at) {
+                    steps.insert(at, next);
+                    queue.push_back(at);
+                }
+            }
+        }
+        steps
+    }
+    /// The next waypoint down the counts of `steps_to`.
+    pub(super) fn descend(&self, from: Pos, steps: &HashMap<TilePoint, f32>) -> Option<Pos> {
+        let mut path = vec![tile(from)];
+        while path.len() < 6 {
+            let (x, y) = path[path.len() - 1];
+            let next = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
+                .into_iter()
+                .filter(|p| steps.get(p) < steps.get(&(x, y)) && steps.contains_key(p))
+                .min_by(|a, b| steps[a].total_cmp(&steps[b]));
+            let Some(next) = next else { break };
+            path.push(next);
+        }
+        self.follow(from, &path[1..])
+    }
     /// Cheapest walks (start excluded) to every `wanted` tile within `limit`; each step costs 1 plus `extra`.
     pub(super) fn walks_to(
         &self,
@@ -561,6 +590,17 @@ mod tests {
             .unwrap();
         assert!(super::super::runtime::held_movement(&grid, from, step, 0.8).is_some());
         assert!(grid.keyed(from, step));
+    }
+
+    // Castle bots died beside the one-tile holes they had dug: straight for the exit is a wall, and the way out leads round.
+    #[test]
+    fn descend_leads_out_through_narrow_ground() {
+        let grid = corridor(None, &BTreeSet::from([(4, 5), (5, 5), (6, 5)]));
+        let steps = grid.steps_to((1, 5));
+        let from = Pos { x: 7.5, y: 8.5 };
+        let next = grid.descend(from, &steps).unwrap();
+        assert!(next.y > from.y && steps[&tile(next)] < steps[&tile(from)]);
+        assert!(grid.descend(Pos { x: 1.5, y: 5.5 }, &steps).is_none());
     }
 
     #[test]

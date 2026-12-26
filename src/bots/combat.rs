@@ -25,6 +25,8 @@ pub(super) struct Perception {
     pub spared: Vec<(Pos, Pos)>,
     /// How far a volley fans out per tile.
     pub spread: f32,
+    /// Steps left to safe ground from the tiles around.
+    pub back: HashMap<TilePoint, f32>,
 }
 impl Perception {
     pub(super) fn of(cognition: &pursuits::Cognition, reaction: u64) -> Self {
@@ -42,6 +44,7 @@ impl Perception {
             saving: false,
             spared: vec![],
             spread: 0.,
+            back: HashMap::new(),
         }
     }
     /// A volley from `from` through `at` would strike someone to be spared; misses fly on past the target.
@@ -288,8 +291,15 @@ pub(super) fn target<'a>(
                 && shot_clear(v, grid, enemy.position, passes_cover)
         })
         .max_by(|a, b| {
-            (a.max_hp as f32 / (1. + v.position.distance(a.position)))
-                .total_cmp(&(b.max_hp as f32 / (1. + v.position.distance(b.position))))
+            let worth = |e: &VisibleObject| {
+                let health = if oryx::castle(v) {
+                    oryx::nuisance(e)
+                } else {
+                    e.max_hp as f32
+                };
+                health / (1. + v.position.distance(e.position))
+            };
+            worth(a).total_cmp(&worth(b))
         })
 }
 
@@ -302,7 +312,8 @@ pub(super) fn attack(
     perception: &Perception,
     decision: &mut Decision,
 ) -> Result<()> {
-    if !progression::vulnerable(enemy) {
+    // Oryx opens up for a second, about as long as a shot takes to reach him, so firing never stops.
+    if !progression::vulnerable(enemy) && enemy.kind != crate::endgame::ORYX {
         return Ok(());
     }
     let weapon = content.get(v.character.items[0] as u16)?;
@@ -626,7 +637,8 @@ pub(super) fn ability(
         .abilities
         .iter()
         .any(|a| matches!(a, Ability::Drain { .. }));
-    // Snake Pit keeps a second cast in reserve for its boss.
+    let stuns = (item.projectiles.values()).any(|p| p.effects.iter().any(|(e, _)| *e == STUNNED));
+    // Snake Pit keeps a second cast in reserve for its boss; a stunned Brute hurts nobody.
     let worthwhile = |reach: f32, passes_cover: bool| {
         aimed
             && (enemy.hp > weapon.max * 2 || drains && health < 0.7)
@@ -634,6 +646,10 @@ pub(super) fn ability(
             && shot_clear(v, grid, enemy.position, passes_cover)
             && (v.map.template.as_deref() != Some("snake-pit")
                 || v.quest == Some(enemy.id)
+                || v.character.mp - item.mana_cost >= item.mana_cost)
+            && (!oryx::castle(v)
+                || !stuns
+                || oryx::spearhead(enemy)
                 || v.character.mp - item.mana_cost >= item.mana_cost)
     };
     let reach = |p: &crate::content::Projectile| p.speed * p.lifetime / 10000.;
@@ -796,6 +812,7 @@ mod tests {
             saving: false,
             spared: vec![],
             spread: 0.,
+            back: HashMap::new(),
         };
         let step = dodge::walk(
             &v,

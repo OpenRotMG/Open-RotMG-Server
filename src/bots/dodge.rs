@@ -27,6 +27,8 @@ pub(super) enum Aim {
     /// A place to breathe, and how many times more it matters than a waypoint.
     Vent(Pos, f32),
     Away,
+    /// The way back, by `Perception::back`, and its next waypoint.
+    Back(Pos),
 }
 #[derive(Clone, Copy)]
 struct Node {
@@ -43,6 +45,11 @@ struct Chaser {
     pace: f32,
     worth: f32,
     damage: i32,
+    /// How fast it closes in from more than five tiles away.
+    dash: f32,
+    /// How near it has to be, and how many ticks pass between its hits.
+    reach: f32,
+    every: usize,
 }
 struct Shot {
     // Where the shot is at the end of a tick and of the one before.
@@ -61,6 +68,8 @@ fn worth(v: &PlayerView, damage: i32, shot: &Projectile) -> f32 {
             let per_second = match *effect {
                 PARALYZED => 300.,
                 STUNNED | BLEEDING => 20.,
+                // Nobody slowed gets away from a Brute.
+                SLOWED if oryx::castle(v) => 60.,
                 SLOWED | QUIET | ARMOR_BROKEN => 10.,
                 WEAK => 5.,
                 _ => 0.,
@@ -358,6 +367,11 @@ pub(super) fn walk(
             .iter()
             .map(|e| (combat::OUT_OF_REACH - p.distance(e.position)) / 4.)
             .fold(0., f32::max),
+        Some(Aim::Back(_)) => {
+            // Straight for the exit, players ran into corners it cannot be reached from.
+            let steps = |p: Pos| perception.back.get(&tile(p)).copied();
+            (steps(p).unwrap_or(f32::MAX) - steps(v.position).unwrap_or(0.) + 12.).clamp(0., 24.)
+        }
         None => 0.,
     };
     let seconds = reaction as f32 * TICK;
@@ -370,12 +384,15 @@ pub(super) fn walk(
     };
     let haste = match aim {
         Some(Aim::Vent(_, haste)) => haste,
+        Some(Aim::Back(_)) => 3.,
         Some(Aim::Near(..)) if perception.rush => 4.,
         _ => 1.,
     };
     let waypoint = match aim {
         // In the open Realm it made hitting the mark worth a wound, and Manor bots stalled.
         Some(Aim::Near(at, 0.) | Aim::Vent(at, _)) if v.character.oxygen >= 0 => Some(at),
+        // A hole dug through a wall is one tile wide.
+        Some(Aim::Back(at)) => Some(at),
         _ => None,
     };
     let mut chasing = Vec::new();
@@ -392,22 +409,41 @@ pub(super) fn walk(
                 (
                     volley.charge,
                     &content.objects[&e.kind].projectiles[&volley.projectile],
+                    volley.cooldown,
                 )
             })
-            .find(|(_, shot)| shot.reach() < 1.)
+            // Brutes break armor two tiles around them, over and over.
+            .find(|(_, shot, cooldown)| shot.reach() < if *cooldown <= 0.2 { 2. } else { 1. })
+            .filter(|_| e.kind != oryx::BRUTE || oryx::rushing(v, content, e))
             // A Giant Squid only charges now and then, and leaves a trail of suckers when it does.
-            .filter(|(_, shot)| {
+            .filter(|(_, shot, _)| {
                 shot.speed > 0.
                     || v.projectiles
                         .iter()
                         .any(|b| b.owner == e.id && b.spec.speed == 0. && b.age_ms < 400.)
             });
-        if let Some((charge, shot)) = touch {
+        if let Some((charge, shot, cooldown)) = touch {
             chasers[chasing.len()] = e.position;
             chasing.push(Chaser {
                 pace: charge * TICK,
+                dash: if e.kind == oryx::BRUTE {
+                    oryx::DASH
+                } else {
+                    charge
+                } * TICK,
                 worth: worth(v, shot.max, shot),
                 damage: cost(v, shot.max, shot.armor_piercing),
+                reach: if shot.reach() < 1. {
+                    0.6
+                } else {
+                    shot.reach() + 0.5
+                },
+                // Three pets at once looked deadly enough to flee the Castle for when every tick counted.
+                every: if oryx::castle(v) {
+                    (cooldown / TICK).round().max(1.) as usize
+                } else {
+                    1
+                },
             });
         }
     }
@@ -484,13 +520,14 @@ pub(super) fn walk(
                     }
                     for (at, chaser) in n.chasers.iter_mut().zip(&chasing) {
                         let gap = at.distance(n.pos);
-                        let f = (chaser.pace / gap.max(0.001)).min(1.);
+                        let pace = if gap > 5. { chaser.dash } else { chaser.pace };
+                        let f = (pace / gap.max(0.001)).min(1.);
                         at.x += (n.pos.x - at.x) * f;
                         at.y += (n.pos.y - at.y) * f;
-                        if gap - chaser.pace <= 0.6 {
+                        if gap - pace <= chaser.reach {
                             n.cost += chaser.worth * discount(tick);
                             // It may tire before it gets here, so only contact about to happen is worth fleeing the dungeon for.
-                            if tick < 2 * reaction {
+                            if tick < 2 * reaction && tick % chaser.every == 0 {
                                 n.hurt += chaser.damage;
                             }
                         }
@@ -612,7 +649,7 @@ pub(super) fn walk(
                     n.cost += 8. * haste * away;
                     // With a charging enemy at the heels the walk only looks clean until its last step.
                     n.cost += (n.chasers.iter().zip(&chasing))
-                        .map(|(at, c)| c.worth * 4. * (3. - at.distance(n.pos)).max(0.))
+                        .map(|(at, c)| c.worth * 4. * (c.reach + 2.4 - at.distance(n.pos)).max(0.))
                         .sum::<f32>();
                     // Circling a god on its own side of the fight spread one train over 20 tiles.
                     n.cost += steering
