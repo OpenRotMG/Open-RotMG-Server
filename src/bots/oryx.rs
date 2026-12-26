@@ -42,11 +42,19 @@ fn near(v: &PlayerView, o: &VisibleObject, reach: f32) -> bool {
 }
 /// Whoever has to stand next to a Brute first waits until he can stun it, or hit harder.
 pub(super) fn winded(v: &PlayerView, content: &Content, enemies: &[&VisibleObject]) -> bool {
-    let item = |slot: usize| &content.objects[&(v.character.items[slot] as u16)];
+    let Ok(ability) = u16::try_from(v.character.items[1]) else {
+        return false;
+    };
     unaided(v)
         && alone(v, enemies)
-        && combat::range(v, &item(0).projectiles[&0]) < 5.
-        && v.character.mp < item(1).mana_cost.min(v.character.stats[1])
+        && combat::range(
+            v,
+            &content.objects[&(v.character.items[0] as u16)].projectiles[&0],
+        ) < 5.
+        && v.character.mp
+            < content.objects[&ability]
+                .mana_cost
+                .min(v.character.stats[1])
 }
 /// In the Castle with nobody else in sight. A crew wins by shooting whatever comes, so what only pays alone waits for this.
 pub(super) fn unaided(v: &PlayerView) -> bool {
@@ -164,6 +172,16 @@ pub(super) const QUIET: f32 = 21.;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_mana_rest_for_an_empty_ability_slot() {
+        let (content, mut v) = quest_tests::fixture();
+        v.map.template = Some(CASTLE.into());
+        v.character.items[0] = 0xa00;
+        v.character.items[1] = -1;
+        v.character.mp = 0;
+        assert!(!winded(&v, &content, &[]));
+    }
 
     #[test]
     fn a_brute_sleeps_on_while_a_knight_comes_for_whoever_is_alone() {
