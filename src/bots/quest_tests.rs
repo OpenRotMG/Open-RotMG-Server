@@ -155,6 +155,28 @@ fn undisturbed_bots_stand_and_shoot_until_shots_come_near() {
 }
 
 #[test]
+fn a_beginner_holding_fire_corrects_a_miss_without_strafing() {
+    let (c, mut v) = fixture();
+    v.quest = None;
+    let egg = Pos { x: 15.6, y: 13.4 };
+    v.objects[0].kind = 0x206;
+    v.objects[0].position = egg;
+    let mut brain = Brain::new(ARCHETYPES[2], &v);
+    for firing in [false, true] {
+        v.inputs.get_or_insert_default().fire = firing;
+        let d = brain.decide(&v, &c).unwrap();
+        assert!(d.movement.is_none());
+        let aim = d.aim.unwrap();
+        if firing {
+            assert!(aim.distance(egg) < 0.5, "still missing at {aim:?}");
+        }
+        brain.goal = d.goal;
+        v.tick += 5;
+        v.time_ms += 250;
+    }
+}
+
+#[test]
 fn new_players_often_stand_in_fire_until_hurt_and_veterans_do_not() {
     let (c, mut v) = fixture();
     v.objects[0].position = Pos { x: 16.5, y: 10.5 };
