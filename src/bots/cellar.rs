@@ -105,9 +105,9 @@ pub(super) fn urgent<'a>(
         .or_else(|| nearest(MONSTROSITY, reach))
         .unwrap_or(enemy)
 }
-/// Close enough to Oryx that every step counts, shots in the air or not.
-pub(super) fn looming(v: &PlayerView) -> bool {
-    here(v) && oryx(v).is_some_and(|o| o.position.distance(v.position) < 16.)
+/// Where every step counts, shots in the air or not: near Oryx, and with a long weapon among his henchmen on the way too.
+pub(super) fn looming(v: &PlayerView, range: f32) -> bool {
+    here(v) && (range > 7.5 || oryx(v).is_some_and(|o| o.position.distance(v.position) < 16.))
 }
 /// How far to back off from an enemy: Oryx and his henchmen stand still, calling nobody new, while everybody is far away.
 pub(super) fn retreat(e: &VisibleObject) -> f32 {
@@ -186,5 +186,6 @@ mod tests {
         assert!(pointless(&v, &content));
         v.objects[0].position.x += 19.5;
         assert!(!pointless(&v, &content));
+        assert!(looming(&v, 8.5) && !looming(&v, 7.));
     }
 }

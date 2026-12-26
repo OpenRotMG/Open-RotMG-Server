@@ -1770,7 +1770,7 @@ impl Brain {
         // Tomb they kill; elsewhere some, like Arachna's web, have to be crossed.
         let walking = decision.movement.is_some()
             && (v.character.oxygen >= 0
-                || cellar::looming(v)
+                || cellar::looming(v, s.range)
                 || tomb::here(v)
                     && (tomb::looming(v) || v.projectiles.iter().any(|b| hostile(v, b.owner))));
         if s.perception.held_up
@@ -1804,7 +1804,7 @@ impl Brain {
         // Standing still can be threatened even when the held route already dodges the shot.
         if v.throws.is_empty()
             && !tomb::looming(v)
-            && !cellar::looming(v)
+            && !cellar::looming(v, s.range)
             && let Some(step) = decision.movement.and_then(|waypoint| {
                 runtime::held_movement(
                     &s.grid,
