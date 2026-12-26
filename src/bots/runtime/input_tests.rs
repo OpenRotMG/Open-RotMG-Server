@@ -343,7 +343,7 @@ fn full_occupy_half_cell_boundaries_and_mixed_cover_match_observations() {
     assert!(!ordinary.segment(Pos { x: 11.5, y: 10.5 }, Pos { x: 12.5, y: 10.5 }));
     view.objects.clear();
     let cleared = brain.navigation_grid(&view, &content, &[]);
-    assert!(cleared.full_occupy.is_empty());
+    assert_eq!(cleared.full_occupy.len(), 0);
     assert!(cleared.segment(Pos { x: 11.5, y: 10.5 }, Pos { x: 12.5, y: 10.5 }));
 }
 

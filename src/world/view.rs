@@ -103,6 +103,8 @@ pub struct PlayerView {
     pub elapsed_ms: u64,
     pub position: Pos,
     pub quest: Option<i32>,
+    /// Dungeon tags this player was notified of, which light the native key display.
+    pub announced: BTreeSet<String>,
     pub map: MapInfo,
     pub character: OwnCharacter,
     pub lifecycle: Lifecycle,
@@ -121,6 +123,9 @@ pub struct MapInfo {
     pub width: i32,
     pub height: i32,
     pub allow_teleport: bool,
+    /// Rooms out of sight stay black, unlike open maps where everything near is drawn.
+    #[serde(skip)]
+    pub dark_rooms: bool,
     /// Which Realm map this is; 2012 players recognized each one.
     pub layout: Option<String>,
     /// Where this map's Godlands are, for veterans who played it before; not drawn on the minimap.
@@ -140,6 +145,8 @@ pub struct OwnCharacter {
     pub fame: i32,
     pub hp: i32,
     pub mp: i32,
+    /// The air bar the client draws in Ocean Trench, 0 to 100; -1 where there is none.
+    pub oxygen: i32,
     pub stats: [i32; 8],
     pub base_stats: [i32; 8],
     pub items: Vec<i32>,
@@ -231,13 +238,25 @@ pub struct VisibleProjectile {
     pub start: Pos,
     pub position: Pos,
     pub angle: f32,
-    pub speed: f32,
-    pub lifetime_ms: f32,
-    pub amplitude: f32,
-    pub frequency: f32,
-    pub passes_cover: bool,
+    /// Time since the client drew the shot leaving its owner.
+    pub age_ms: f32,
     pub damage: i32,
-    pub armor_piercing: bool,
+    #[serde(flatten, serialize_with = "drawn")]
+    pub spec: crate::content::Projectile,
+}
+// The moderation collector rejects audited shots unless `lifetime` keeps its name; view readers know it as `lifetime_ms`.
+fn drawn<S: serde::Serializer>(
+    spec: &crate::content::Projectile,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Drawn<'a> {
+        #[serde(flatten)]
+        spec: &'a crate::content::Projectile,
+        lifetime_ms: f32,
+    }
+    let lifetime_ms = spec.lifetime;
+    Drawn { spec, lifetime_ms }.serialize(serializer)
 }
 
 impl PlayerView {
@@ -260,6 +279,7 @@ impl PlayerView {
             elapsed_ms: 0,
             position: Pos { x: 0., y: 0. },
             quest: None,
+            announced: BTreeSet::new(),
             map: MapInfo::default(),
             character: OwnCharacter {
                 class: ch.class,
@@ -267,6 +287,7 @@ impl PlayerView {
                 stats: ch.effective(content)?,
                 base_stats: ch.base,
                 items: ch.items.clone(),
+                oxygen: -1,
                 ..OwnCharacter::default()
             },
             lifecycle: Lifecycle::default(),
@@ -325,50 +346,48 @@ impl World {
             .known
             .iter()
             .filter(|entity| **entity != id)
-            .filter(|entity| match w.players.get(entity) {
-                Some(q) => q.pos.distance(p.pos) < 20.,
-                None => w.entities.contains_key(entity),
-            })
-            .map(|entity| {
-                Ok(if let Some(q) = w.players.get(entity) {
-                    VisibleObject {
-                        id: *entity,
-                        account: Some(q.character.account),
-                        kind: q.character.class,
-                        name: q.character.name.clone(),
-                        position: q.pos,
-                        hp: q.character.hp,
-                        max_hp: q.effective(&w.content, w.now)?[0],
-                        level: Some(q.character.level),
-                        equipped: q.character.items[..4].to_vec(),
-                        contents: vec![],
-                        blocks: false,
-                        usable: true,
-                        condition_mask: Some(
-                            q.conditions(w.now) | if q.paused { 1 << 20 } else { 0 },
-                        ),
-                    }
-                } else {
-                    let e = &w.entities[entity];
-                    VisibleObject {
-                        id: *entity,
-                        account: None,
-                        kind: e.kind,
-                        name: e.name.clone(),
-                        position: e.pos,
-                        hp: e.hp,
-                        max_hp: w.content.objects[&e.kind].hp,
-                        level: None,
-                        equipped: vec![],
-                        contents: e.items.clone(),
-                        blocks: w.content.objects[&e.kind].blocks,
-                        usable: !e
-                            .extra_stats
-                            .iter()
-                            .any(|(kind, value)| *kind == 37 && *value == 0),
-                        condition_mask: Some(e.conditions(w.now)),
-                    }
-                })
+            .filter_map(|entity| {
+                if let Some(q) = w.players.get(entity) {
+                    return (q.pos.distance(p.pos) < 20.).then(|| {
+                        Ok(VisibleObject {
+                            id: *entity,
+                            account: Some(q.character.account),
+                            kind: q.character.class,
+                            name: q.character.name.clone(),
+                            position: q.pos,
+                            hp: q.character.hp,
+                            max_hp: q.effective(&w.content, w.now)?[0],
+                            level: Some(q.character.level),
+                            equipped: q.character.items[..4].to_vec(),
+                            contents: vec![],
+                            blocks: false,
+                            usable: true,
+                            condition_mask: Some(
+                                q.conditions(w.now) | if q.paused { 1 << 20 } else { 0 },
+                            ),
+                        })
+                    });
+                }
+                let e = w.entities.get(entity)?;
+                let object = &w.content.objects[&e.kind];
+                Some(Ok(VisibleObject {
+                    id: *entity,
+                    account: None,
+                    kind: e.kind,
+                    name: e.name.clone(),
+                    position: e.pos,
+                    hp: e.hp,
+                    max_hp: object.hp,
+                    level: None,
+                    equipped: vec![],
+                    contents: e.items.clone(),
+                    blocks: object.blocks,
+                    usable: !e
+                        .extra_stats
+                        .iter()
+                        .any(|(kind, value)| *kind == 37 && *value == 0),
+                    condition_mask: Some(e.conditions(w.now)),
+                }))
             })
             .collect::<Result<Vec<_>>>()?;
         let tiles = {
@@ -403,9 +422,7 @@ impl World {
             .iter()
             .filter(|b| {
                 b.pos.distance(p.pos) < 20.
-                    && p.known_since
-                        .get(&b.owner)
-                        .is_some_and(|since| b.born > *since)
+                    && (p.known_since.get(&b.owner)).is_some_and(|since| b.born > *since)
             })
             .map(|b| VisibleProjectile {
                 source_kind: b.source_kind,
@@ -415,13 +432,9 @@ impl World {
                 start: b.start,
                 position: b.pos,
                 angle: b.angle,
-                speed: b.spec.speed,
-                lifetime_ms: b.spec.lifetime,
-                amplitude: b.spec.amplitude,
-                frequency: b.spec.frequency,
-                passes_cover: b.spec.passes_cover,
+                age_ms: (w.now - b.born) as f32,
                 damage: b.damage,
-                armor_piercing: b.spec.armor_piercing,
+                spec: b.spec.clone(),
             })
             .collect();
         let throws = w
@@ -436,6 +449,18 @@ impl World {
                 damage: g.damage,
                 lands_ms: g.at,
             })
+            // A bomb lying on the ground bursts a fixed time after it was seen to land.
+            .chain(objects.iter().filter_map(|o| {
+                let (fuse, shots, shot) = w.content.game.as_ref()?.fuse(o.kind)?;
+                let bomb = VisibleThrow {
+                    source_kind: o.kind,
+                    position: o.position,
+                    radius: 0.4,
+                    damage: shots * w.content.objects[&o.kind].projectiles[&shot].max,
+                    lands_ms: p.known_since[&o.id] + fuse,
+                };
+                (bomb.lands_ms >= w.now).then_some(bomb)
+            }))
             .collect();
         let view = PlayerView {
             inputs: p
@@ -474,12 +499,14 @@ impl World {
             elapsed_ms,
             position: p.pos,
             quest: p.quest.filter(|quest| p.known.contains(quest)),
+            announced: p.announced.clone(),
             map: MapInfo {
                 name: w.name.clone(),
                 template: w.template_id().map(str::to_owned),
                 width: w.map.width,
                 height: w.map.height,
                 allow_teleport: w.allow_teleport(),
+                dark_rooms: w.room_sight_world(),
                 layout: w.realm_layout.clone(),
                 godlands: w.godlands.clone(),
                 godland_route: w.godland_route.clone(),
@@ -493,6 +520,7 @@ impl World {
                 fame: p.character.fame,
                 hp: p.character.hp,
                 mp: p.character.mp,
+                oxygen: p.oxygen,
                 stats: p.effective(&w.content, w.now)?,
                 base_stats: p.character.base,
                 items: p.character.items.clone(),
@@ -599,6 +627,45 @@ mod tests {
         assert_eq!(seen(&world), vec![near]);
         world.remove_entity(near);
         assert!(seen(&world).is_empty());
+    }
+
+    #[test]
+    fn bot_view_times_a_bomb_from_when_it_was_seen_to_land() {
+        let (mut world, player) = super::super::movement_tests::fixture(0x18, false);
+        world
+            .spawn_entity(0x978, world.players[&player].pos, vec![])
+            .unwrap();
+        world.updates(player, true).unwrap();
+        let throws = world.player_view(1, player, 0).unwrap().throws;
+        assert_eq!(throws.len(), 1);
+        assert_eq!(
+            (throws[0].lands_ms, throws[0].damage),
+            (world.now + 1000, 1200)
+        );
+    }
+
+    #[test]
+    fn bot_view_keeps_the_shots_of_a_dead_shooter() {
+        let (mut world, player) = super::super::movement_tests::fixture(0x18, false);
+        let pos = world.players[&player].pos;
+        let shooter = world.spawn_entity(0x978, pos, vec![]).unwrap();
+        world.updates(player, true).unwrap();
+        world.now += 50;
+        world.emit_enemy_shots(shooter, vec![(0, 0.)]);
+        world.remove_entity(shooter);
+        world.updates(player, false).unwrap();
+        let view = world.player_view(1, player, 0).unwrap();
+        assert_eq!(view.projectiles.len(), 1);
+        let drawn = serde_json::to_value(&view.projectiles[0]).unwrap();
+        let audited = serde_json::to_value(&view.projectiles[0].spec).unwrap();
+        assert_eq!(drawn["lifetime_ms"], audited["lifetime"]);
+        assert!(audited["lifetime"].is_number());
+        world.bullets.clear();
+        let other = world.spawn_entity(0x602, pos, vec![]).unwrap();
+        world.updates(player, false).unwrap();
+        world.remove_entity(other);
+        world.updates(player, false).unwrap();
+        assert!(!world.players[&player].known_since.contains_key(&shooter));
     }
 
     #[test]

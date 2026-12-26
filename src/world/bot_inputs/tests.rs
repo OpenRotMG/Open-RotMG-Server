@@ -31,6 +31,37 @@ fn native_cursor_tick_gate_rejects_duplicates_stale_and_ambiguous_wrap() {
 }
 
 #[test]
+fn held_trigger_fires_at_the_weapons_own_rate_not_the_ticks() {
+    let (mut w, id) = crate::world::movement_tests::fixture(0x18, false);
+    let p = w.players.get_mut(&id).unwrap();
+    p.controller = Controller::Autonomous;
+    p.newbie_until = 0;
+    for dex in [0, 20, 50, 75] {
+        w.players.get_mut(&id).unwrap().character.base[5] = dex;
+        let period = crate::world::attack_period(dex, 1., false);
+        // Letting go now and then must not earn a shot sooner than a hand could fire it.
+        for release in [usize::MAX, 13] {
+            let mut fired = vec![];
+            for tick in 0..200 {
+                let aim = (tick % release != 0).then_some(Pos { x: 20., y: 8.5 });
+                w.bot_inputs((id, 1, 1), None, aim, 1).unwrap();
+                let before = w.players[&id].character.shots;
+                w.step();
+                if w.players[&id].character.shots > before {
+                    fired.push(w.players[&id].last_attack);
+                }
+            }
+            assert!(fired.windows(2).all(|t| (t[1] - t[0]) as f32 >= period));
+            let shots = fired.len() as f32;
+            assert!(
+                shots >= 10_000. / period * if release == 13 { 0.8 } else { 1. } - 2.,
+                "{shots} shots, one every {period} ms"
+            );
+        }
+    }
+}
+
+#[test]
 fn skill_tracking_is_finite_continuous_and_observations_are_not_queued_twice() {
     let start = Pos { x: 10., y: 10. };
     let target = Pos { x: 20., y: 10. };

@@ -139,13 +139,13 @@ fn aftermath_quiet_no_audience_hazards_and_useful_loot_precede_idle_reports() {
         start: v.position,
         position: v.position,
         angle: 0.,
-        speed: 10.,
-        lifetime_ms: 1000.,
-        amplitude: 0.,
-        frequency: 0.,
-        passes_cover: false,
+        age_ms: 0.,
         damage: 0,
-        armor_piercing: false,
+        spec: crate::content::Projectile {
+            speed: 10.,
+            lifetime: 1000.,
+            ..Default::default()
+        },
     });
     assert!(decide(&mut e, &v, &c, p).is_none());
     v.projectiles.clear();
@@ -276,4 +276,20 @@ fn aftermath_commitment_preserves_held_incantation_and_remedy_not_idle_reports()
     let d = b.decide(&v, &c).unwrap();
     assert!(b.committed(&v));
     assert_eq!(d.goal, Goal::Remedy(11));
+}
+
+#[test]
+fn hexed_player_heads_for_the_nearest_blue_pool() {
+    let (_, mut v, mut e, _) = fixture();
+    v.map.template = Some("mad-lab".into());
+    v.character.conditions = crate::condition::bit(crate::condition::HEXED);
+    v.objects.clear();
+    for (id, x) in [(11, 5.), (12, 2.)] {
+        let mut blue = object(id, crate::dungeon::lab::DEHEXXER);
+        blue.position.x = v.position.x + x;
+        v.objects.push(blue);
+    }
+    assert!(e.remedy(&v).is_none());
+    e.knows_blue = true;
+    assert_eq!(e.remedy(&v).unwrap().id, 12);
 }

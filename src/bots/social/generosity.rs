@@ -14,10 +14,10 @@ impl Check {
         let mut policy = self.policy.clone();
         policy.available &= v.tick >= self.recover_until
             && v.character.hp as f32 / v.character.stats[0] as f32 >= self.recovery
-            && combat::clearance(v, v.position) >= self.cognition.pickup_clearance
             && v.objects.iter().all(|o| {
                 !c.objects[&o.kind].enemy || o.hp <= 0 || v.position.distance(o.position) > 12.
-            });
+            })
+            && combat::clearance(v, v.position) >= self.cognition.pickup_clearance;
         for bag in v
             .objects
             .iter()

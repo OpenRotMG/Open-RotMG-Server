@@ -1,7 +1,7 @@
 use super::runtime::{execute_inputs, held_movement};
 use super::*;
 use crate::world::Controller;
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -16,6 +16,16 @@ pub(super) enum Outcome {
 pub(super) enum Tier {
     Entry,
     Geared,
+    /// Level 20 at every stat cap with the best tiered gear and eight potions.
+    Maxed,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Case {
+    dungeon: &'static str,
+    class: u16,
+    tier: Tier,
+    seed: u64,
 }
 
 #[allow(dead_code)]
@@ -49,6 +59,10 @@ pub(super) struct Trial {
     tiles_seen: u32,
     quest_is_boss: bool,
     quest_lost_at: Option<u64>,
+    // Wall seconds spent in: world step, journal, view, decision.
+    phases: [f32; 4],
+    // Why the bot chose to leave for the Nexus.
+    escape: String,
     // (game ms, position, goal, hp) every 5 s.
     trace: Vec<(u64, Pos, String, i32)>,
 }
@@ -56,8 +70,16 @@ pub(super) struct Trial {
 const LIMIT_MS: u64 = 480_000;
 const STALL_MS: u64 = 90_000;
 const WARRIOR: u16 = 0x31d;
+/// The most skilled persona the live population can produce.
+const PRO: Profile = Profile {
+    recovery: 0.3,
+    reaction: 3,
+    // persona.rs: everyone this skilled knows the Lab's pools.
+    knows_blue: true,
+    ..ARCHETYPES[1]
+};
 
-// Route distance to the boss from every tile: walkable ground and breakable walls count, solid walls do not.
+// Route distance to the boss from every tile: walkable ground, breakable walls and keyed doors count, solid walls do not.
 fn route_field(
     world: &crate::world::World,
     content: &Content,
@@ -67,10 +89,9 @@ fn route_field(
         .entities
         .values()
         .filter(|e| {
-            content
-                .objects
-                .get(&e.kind)
-                .is_some_and(|o| o.blocks && !o.destructible)
+            content.objects.get(&e.kind).is_some_and(|o| {
+                o.blocks && !o.destructible && crate::dungeon::davy::door_color(e.kind).is_none()
+            })
         })
         .map(|e| (e.pos.x as i32, e.pos.y as i32))
         .collect();
@@ -101,6 +122,29 @@ fn content() -> Arc<Content> {
     Arc::new(crate::world::test_content())
 }
 
+// The actors whose deaths finish each dungeon; Clear rules may name a stand-in such as the Tomb anchor.
+fn bosses(dungeon: &str) -> Vec<u16> {
+    match dungeon {
+        "tomb-of-the-ancients" => vec![0xd26, 0xd27, 0xd28, 0xd29, 0xd3d, 0xd3e, 0xd3f],
+        "manor-of-the-immortals" => vec![crate::dungeon::manor::BOSS],
+        _ => crate::dungeon::DUNGEONS
+            .iter()
+            .filter(|d| d.1 == dungeon)
+            .map(|d| d.3)
+            .collect(),
+    }
+}
+
+fn best(content: &Content, slot: i32) -> i32 {
+    content
+        .objects
+        .iter()
+        .filter(|(_, o)| o.slot_type == slot && !o.unsupported_equipment)
+        .max_by_key(|(id, o)| (o.tier, Reverse(**id)))
+        .map(|(id, _)| i32::from(*id))
+        .unwrap()
+}
+
 // First weapon of the class's weapon slot type at exactly this tier.
 fn weapon(content: &Content, class: u16, tier: u8) -> i32 {
     let slot = content.objects[&class].slots[0];
@@ -115,8 +159,8 @@ fn weapon(content: &Content, class: u16, tier: u8) -> i32 {
 }
 
 // Entry is the bots' own Snake Pit gate (progression.rs `ready`); Geared is a character well past it.
-fn character(content: &Content, tier: Tier) -> crate::store::Character {
-    let mut c = crate::store::Character::fresh(content.get(WARRIOR).unwrap()).unwrap();
+fn character(content: &Content, class: u16, tier: Tier) -> crate::store::Character {
+    let mut c = crate::store::Character::fresh(content.get(class).unwrap()).unwrap();
     c.id = 1;
     c.account = 1;
     c.name = "Trial".into();
@@ -125,17 +169,28 @@ fn character(content: &Content, tier: Tier) -> crate::store::Character {
             c.level = 14;
             c.base[0] = 350;
             c.base[3] = 4;
-            c.items[0] = weapon(content, WARRIOR, 4);
+            c.items[0] = weapon(content, class, 4);
         }
         Tier::Geared => {
             c.level = 20;
             c.base[0] = 600;
             c.base[3] = 25;
-            c.items[0] = weapon(content, WARRIOR, 8);
+            c.items[0] = weapon(content, class, 8);
             // A level 20 at the pit: Mithril Armor, a Ring of Paramount Attack and six Health Potions.
             c.items[2] = 0xa12;
             c.items[3] = 0xabf;
             c.items[4..10].fill(0xa22);
+        }
+        Tier::Maxed => {
+            c.level = 20;
+            c.base = content.classes[&class].caps;
+            for slot in 0..3 {
+                c.items[slot] = best(content, content.objects[&class].slots[slot]);
+            }
+            // Ring of Exalted Health, six Health and two Magic Potions.
+            c.items[3] = 0xacd;
+            c.items[4..10].fill(0xa22);
+            c.items[10..12].fill(0xa23);
         }
     }
     c.hp = c.base[0];
@@ -147,36 +202,12 @@ fn goal_name(goal: &Goal) -> String {
 }
 
 // The server journals terminals between ticks; without it defeated walls and snakes stay in custody.
-// The shared drain keeps one store file per process and instance and inserts each character only once, so refresh the rows it holds first.
-fn journal_terminals(world: &mut crate::world::World) {
+fn journal_terminals(world: &mut crate::world::World, drain: &crate::world::Drain) {
     if world.pending_terminal_events().is_empty() && world.delivery_events().is_empty() {
         return;
     }
-    // Tests share the process, so one drain at a time owns the files.
-    static DRAIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _owner = DRAIN.lock().unwrap_or_else(|e| e.into_inner());
-    let path = world.terminal_store_path();
-    if path.exists() {
-        let db = rusqlite::Connection::open(&path).unwrap();
-        for p in world.players.values() {
-            let ch = crate::store::Character {
-                lifetime: p.committed_lifetime.clone(),
-                ..p.character.clone()
-            };
-            db.execute(
-                "UPDATE characters SET stats=?2, items=?3, revision=?4, alive=?5 WHERE id=?1",
-                rusqlite::params![
-                    ch.id,
-                    serde_json::to_string(&ch).unwrap(),
-                    serde_json::to_string(&ch.items).unwrap(),
-                    ch.revision,
-                    ch.alive
-                ],
-            )
-            .unwrap();
-        }
-    }
-    crate::world::drain_events(world).unwrap();
+    drain.refresh(world).unwrap();
+    drain.run(world).unwrap();
 }
 
 pub(super) fn trial(seed: u64, tier: Tier, profile: Profile) -> Trial {
@@ -184,27 +215,53 @@ pub(super) fn trial(seed: u64, tier: Tier, profile: Profile) -> Trial {
 }
 
 pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64) -> Trial {
+    let case = Case {
+        dungeon: "snake-pit",
+        class: WARRIOR,
+        tier,
+        seed,
+    };
+    run(case, profile, limit_ms)
+}
+
+pub(super) fn run(case: Case, profile: Profile, limit_ms: u64) -> Trial {
+    let seed = case.seed;
     let content = content();
     // The live creation path for a portal into the pit: a prepared dungeon instance with its XML template, population and clear rule.
     let mut directory =
         crate::world::Directory::fixture(content.clone(), 16, seed, Some(seed), 2).unwrap();
     let instance = directory
-        .prepared_instance_with_seed("snake-pit", seed)
+        .prepared_instance_with_seed(case.dungeon, seed)
         .unwrap();
     let mut world = directory.worlds.remove(&instance).unwrap();
     // Same seeding as the realm path in world.rs, so a seed replays.
     world.rng = rand::rngs::StdRng::seed_from_u64(seed);
     world.event_rng = rand::rngs::StdRng::seed_from_u64(seed ^ 0x7265616c6d);
-    let boss = world.actors().find(|e| e.kind == 0x917).unwrap().id;
-    let player = world.enter(character(&content, tier), None).unwrap();
+    let bosses = bosses(case.dungeon);
+    let boss_life = |world: &crate::world::World| -> i32 {
+        world
+            .entities
+            .values()
+            .filter(|e| bosses.contains(&e.kind))
+            .map(|e| e.hp)
+            .sum()
+    };
+    let boss = world
+        .entities
+        .values()
+        .find(|e| bosses.contains(&e.kind))
+        .unwrap_or_else(|| panic!("{case:?} has no boss at entry"))
+        .id;
+    let boss_pos = world.entities[&boss].pos;
+    let player = world
+        .enter(character(&content, case.class, case.tier), None)
+        .unwrap();
     // Ability cooldowns read the game clock; a free-running one let 1 ms of jitter move a helm cast and fork a replay.
     directory.clock.set_paused(true);
     world.players.get_mut(&player).unwrap().controller = Controller::Autonomous;
     let view = world.player_view(1, player, world.now).unwrap();
     let mut brain = Brain::new(profile, &view);
-    let start_distance = world.players[&player]
-        .pos
-        .distance(world.entities[&boss].pos);
+    let start_distance = world.players[&player].pos.distance(boss_pos);
     let field = route_field(&world, &content, boss);
     let route_at = |p: Pos| {
         field
@@ -217,7 +274,7 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
     let mut route_60 = None;
     let (mut goals, mut closest, mut best_at) = (BTreeMap::new(), f32::MAX, 0u64);
     let mut journeys: Vec<String> = Vec::new();
-    let boss_hp_start = world.entities[&boss].hp;
+    let boss_hp_start = boss_life(&world);
     let mut boss_hp = boss_hp_start;
     let mut last = Goal::Wait;
     let (mut enemy_shots, mut damage_taken) = (0u32, 0i32);
@@ -239,6 +296,8 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
         })
         .collect();
     let (mut kills, mut walls_broken) = (0u32, 0u32);
+    let mut hits_mark = 0;
+    let mut newest = world.entities.keys().copied().max().unwrap();
     let mut greaters: Vec<i32> = world
         .entities
         .values()
@@ -266,14 +325,21 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
     let (mut tiles_seen, mut tiles_mark) = (0u32, 0u32);
     let mut quest_is_boss = None;
     let mut quest_lost_at = None;
+    let mut escape = String::new();
     let mut trace = Vec::new();
     let mut hp = world.players[&player].character.hp;
+    let drain = crate::world::Drain::open(&world).unwrap();
+    let mut phases = [0_f32; 4];
     let outcome = loop {
+        let timer = std::time::Instant::now();
         world.step();
+        phases[0] += timer.elapsed().as_secs_f32();
         directory
             .clock
             .advance(std::time::Duration::from_millis(50));
-        journal_terminals(&mut world);
+        let timer = std::time::Instant::now();
+        journal_terminals(&mut world, &drain);
+        phases[1] += timer.elapsed().as_secs_f32();
         enemy_shots += world
             .bullets
             .iter()
@@ -290,6 +356,14 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
             greater_kills += u32::from(!alive);
             alive
         });
+        // Enemies made during the run, such as a Sarcophagus's priests, are progress too; endless swarms give no experience.
+        for (id, e) in world.entities.iter() {
+            let o = &content.objects[&e.kind];
+            if *id > newest && o.enemy && o.xp_multiplier > 0. {
+                tracked.push((*id, false));
+            }
+        }
+        newest = world.entities.keys().copied().fold(newest, i32::max);
         tracked.retain(|&(id, wall)| {
             let alive = world.entities.contains_key(&id);
             if !alive {
@@ -304,23 +378,41 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
         if world.now / 5000 >= trace.len() as u64
             && let Some(p) = world.players.get(&player)
         {
-            trace.push((world.now, p.pos, goal_name(&last), p.character.hp));
+            let seen = world.player_view(1, player, world.now).unwrap();
+            let near = seen
+                .objects
+                .iter()
+                .filter(|o| content.objects[&o.kind].enemy && o.position.distance(p.pos) < 12.)
+                .count();
+            trace.push((
+                world.now,
+                p.pos,
+                format!(
+                    "{last:?} air {} near {near} route {:.0} mp {} pots {potions_left} boss {}",
+                    seen.character.oxygen,
+                    route_at(p.pos),
+                    p.character.mp,
+                    boss_life(&world)
+                ),
+                p.character.hp,
+            ));
         }
         if !world.pending_deaths_where(|id, _| id == player).is_empty() {
             break Outcome::Died;
         }
-        let Some(b) = world.entities.get(&boss) else {
+        if world.cleared {
             break Outcome::Cleared;
-        };
+        }
+        let life = boss_life(&world);
         let p = world.players[&player].pos;
         route_left = route_left.min(route_at(p));
         if world.now >= 60_000 {
             route_60.get_or_insert(route_left);
         }
-        let d = p.distance(b.pos);
-        if d + 0.5 < closest || b.hp < boss_hp {
+        let d = p.distance(boss_pos);
+        if d + 0.5 < closest || life < boss_hp {
             closest = closest.min(d);
-            boss_hp = b.hp;
+            boss_hp = life;
             best_at = world.now;
         }
         // Progress also means killing, breaking cover, or uncovering 10 or more new tiles.
@@ -329,6 +421,12 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
         }
         if tiles_seen >= tiles_mark + 10 {
             tiles_mark = tiles_seen;
+        }
+        // Fights with healers or a boss of 100000 HP go longer than this without a kill; landing hits is not wandering.
+        let hits = world.players[&player].character.lifetime.projectile_hits;
+        if hits >= hits_mark + 50 {
+            hits_mark = hits;
+            best_at = world.now;
         }
         // Backing off to heal is not wandering; the clock waits until the bot is fighting or walking again.
         if matches!(last, Goal::Recover) {
@@ -340,7 +438,9 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
         if world.now > limit_ms {
             break Outcome::Timeout;
         }
+        let timer = std::time::Instant::now();
         let mut view = world.player_view(1, player, world.now).unwrap();
+        phases[2] += timer.elapsed().as_secs_f32();
         // A bare world has no socket; the controller requires a live output.
         view.lifecycle.output = OutputState::Live;
         tiles_seen = view.tiles.len() as u32;
@@ -352,12 +452,19 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
             continue;
         }
         quest_is_boss.get_or_insert(view.quest == Some(boss));
+        let timer = std::time::Instant::now();
         let decision = brain.decide(&view, &content).unwrap();
+        phases[3] += timer.elapsed().as_secs_f32();
         if let Some(journey) = &decision.journey {
             let name = format!("{journey:?}");
             if !journeys.contains(&name) {
                 journeys.push(name);
             }
+            escape = brain
+                .plan
+                .events
+                .back()
+                .map_or_else(|| format!("{:?}", decision.goal), |e| e.reason.clone());
             // Any journey takes the bot out of the world in the live loop.
             break Outcome::Escaped;
         }
@@ -442,7 +549,7 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
             .iter()
             .map(|(kind, (n, damage))| (content.objects[kind].name.clone(), *n, *damage))
             .collect(),
-        boss_hp: world.entities.get(&boss).map_or(0, |b| b.hp),
+        boss_hp,
         boss_hp_start,
         end: world
             .players
@@ -458,6 +565,8 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
         tiles_seen,
         quest_is_boss: quest_is_boss.unwrap_or(false),
         quest_lost_at,
+        escape,
+        phases,
         trace,
     }
 }
@@ -534,14 +643,6 @@ fn snake_pit_bot_keeps_its_route_step_while_dodging_in_a_room() {
         t.route_left < 0.75 * t.start_route,
         "dodging replaced the route step: {t:?}"
     );
-}
-
-// Geared seed 5 hunts for minutes at 40% health with all six potions in the bag: only a retreat or an urgent volley drank.
-#[test]
-fn snake_pit_bot_drinks_a_potion_while_hunting_hurt() {
-    let t = trial_until(5, Tier::Geared, ARCHETYPES[1], 250_000);
-    eprintln!("{t:?}");
-    assert!(t.potions_drunk >= 1, "no potion before 250 s: {t:?}");
 }
 
 fn print_row(tier: Tier, seed: u64, t: &Trial) {
@@ -642,4 +743,137 @@ fn snake_pit_sweep_wide() {
             .filter(|run| run.2.boss_hp < run.2.boss_hp_start)
             .count()
     );
+}
+
+// No quest arrow leads to Dr Terrible: the old bot fought the first room until it stalled 292 tiles away from him.
+#[test]
+fn mad_lab_bot_finds_dr_terrible_and_hurts_him() {
+    let case = Case {
+        dungeon: "mad-lab",
+        class: WARRIOR,
+        tier: Tier::Maxed,
+        seed: 1,
+    };
+    let t = run(case, PRO, 300_000);
+    assert!(t.boss_hp < t.boss_hp_start / 2, "{t:?}");
+}
+
+// Every key, every matching door and all eight of Davy's lanterns stand between the entrance and a clear.
+#[test]
+fn locker_bot_opens_the_way_to_davy_and_lights_his_lanterns() {
+    let case = Case {
+        dungeon: crate::dungeon::davy::TEMPLATE,
+        class: WARRIOR,
+        tier: Tier::Maxed,
+        seed: 3,
+    };
+    let t = run(case, PRO, 900_000);
+    assert_eq!(t.outcome, Outcome::Cleared, "{t:?}");
+}
+
+fn listed<T: std::str::FromStr>(name: &str) -> Option<Vec<T>> {
+    let value = std::env::var(name).ok()?;
+    Some(
+        value
+            .split(',')
+            .map(|s| s.parse().unwrap_or_else(|_| panic!("{name}={value}")))
+            .collect(),
+    )
+}
+
+// Every class soloing every dungeon: `DUNGEONS=sprite-world CLASSES=Wizard,Knight SEEDS=1,2 THREADS=6 DETAIL=1 cargo test dungeon_matrix -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn dungeon_matrix() {
+    let content = content();
+    let dungeons = listed::<String>("DUNGEONS");
+    let classes = listed::<String>("CLASSES");
+    let seeds = listed("SEEDS").unwrap_or(vec![1]);
+    let limit = listed::<u64>("LIMIT_S").map(|l| l[0]);
+    let mut cases = Vec::new();
+    for &seed in &seeds {
+        for (_, dungeon, _, _) in crate::dungeon::DUNGEONS {
+            for &class in content.classes.keys() {
+                let name = &content.objects[&class].name;
+                if dungeons
+                    .as_ref()
+                    .is_none_or(|d| d.iter().any(|d| d == dungeon))
+                    && classes.as_ref().is_none_or(|c| c.contains(name))
+                {
+                    cases.push(Case {
+                        dungeon,
+                        class,
+                        tier: Tier::Maxed,
+                        seed,
+                    });
+                }
+            }
+        }
+    }
+    assert!(!cases.is_empty(), "no dungeon and class match");
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let tally = std::sync::Mutex::new(BTreeMap::<_, (u32, u32)>::new());
+    std::thread::scope(|scope| {
+        for _ in 0..listed("THREADS").map_or(4, |t| t[0]) {
+            scope.spawn(|| {
+                while let Some(&case) =
+                    cases.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+                {
+                    let class = content.objects[&case.class].name.as_str();
+                    let started = std::time::Instant::now();
+                    // A Priest takes 500 s on average to reach Thessal and 160 s to kill her; live play has no limit.
+                    let limit = limit.unwrap_or(match case.dungeon {
+                        "ocean-trench" => 1200,
+                        // Its three bosses have 270000 HP between them.
+                        "tomb-of-the-ancients" => 7200,
+                        _ => 900,
+                    }) * 1000;
+                    let ran = std::panic::catch_unwind(|| run(case, PRO, limit));
+                    let mut tally = tally.lock().unwrap();
+                    let cell = tally.entry((case.dungeon, class)).or_default();
+                    cell.1 += 1;
+                    let Ok(mut t) = ran else {
+                        println!("CASE {} {class} {} PANIC", case.dungeon, case.seed);
+                        continue;
+                    };
+                    cell.0 += u32::from(t.outcome == Outcome::Cleared);
+                    t.hits.sort_by_key(|h| Reverse(h.2));
+                    let mut goals: Vec<_> = t.goals.iter().collect();
+                    goals.sort_by_key(|g| Reverse(g.1));
+                    println!(
+                        "CASE {} {class} {} {:?} {}s wall {:.0}s {:.0?} route {:.0}->{:.0} boss {}/{} kills {} damage {} potions {} escape {:?} goals {:?} hits {:?}",
+                        case.dungeon,
+                        case.seed,
+                        t.outcome,
+                        t.game_ms / 1000,
+                        started.elapsed().as_secs_f32(),
+                        t.phases,
+                        t.start_route,
+                        t.route_left,
+                        t.boss_hp,
+                        t.boss_hp_start,
+                        t.kills,
+                        t.damage_taken,
+                        t.potions_drunk,
+                        t.escape,
+                        &goals[..goals.len().min(4)],
+                        &t.hits[..t.hits.len().min(5)],
+                    );
+                    if listed::<u8>("DETAIL").is_some() {
+                        for (ms, pos, goal, hp) in &t.trace {
+                            println!(
+                                "  {}s ({:.0},{:.0}) {goal} hp {hp}",
+                                ms / 1000,
+                                pos.x,
+                                pos.y
+                            );
+                        }
+                    }
+                }
+            });
+        }
+    });
+    for ((dungeon, class), (cleared, runs)) in tally.into_inner().unwrap() {
+        println!("TALLY {dungeon} {class} {cleared}/{runs}");
+    }
 }

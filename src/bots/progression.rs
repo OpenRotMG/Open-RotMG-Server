@@ -173,7 +173,12 @@ pub(super) fn can_fight(
     damage - v.character.stats[3]
         <= (v.character.stats[0] as f32 * if shared_ready { 0.65 } else { 0.4 }) as i32
         // Realm events are crowd fights nobody solos; refusing them left bots shooting only minions.
-        && (enemy.max_hp <= v.character.stats[0] * 50 || shared_ready || definition.encounter)
+        && (enemy.max_hp <= v.character.stats[0] * 50
+            || shared_ready
+            || definition.encounter
+            // Whoever enters a dungeon came for its bosses, and nothing there leaves before it dies.
+            || !events::shared(v.map.template.as_deref())
+                && (Brain::dungeon_quest(v, enemy.id) || tomb::here(v)))
         && (!events::shared(v.map.template.as_deref())
             || !matches!(
                 enemy.kind,
@@ -181,6 +186,15 @@ pub(super) fn can_fight(
                     | crate::dungeon::lab::DEHEXXER
                     | crate::dungeon::lab::BUBBLE
             ))
+}
+
+/// Too strong to be near. Boss props such as Limon's elements only look unbeatable: nothing can hurt them.
+pub(super) fn outmatches(
+    v: &PlayerView,
+    content: &Content,
+    enemy: &crate::world::view::VisibleObject,
+) -> bool {
+    content.objects[&enemy.kind].defense < 1000 && !can_fight(v, content, enemy)
 }
 
 pub(super) fn stash(v: &PlayerView, content: &Content, future: Option<u16>) -> Result<bool> {

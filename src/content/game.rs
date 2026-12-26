@@ -208,6 +208,16 @@ pub struct Behavior {
     pub fields: BTreeMap<Field, Value>,
     pub source: Source,
 }
+pub struct Volley {
+    pub projectile: u8,
+    pub shots: f32,
+    pub gap: f32,
+    pub cooldown: f32,
+    pub range: f32,
+    pub aimed: bool,
+    /// Tiles per second at which the shooter charges its target meanwhile.
+    pub charge: f32,
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Transition {
     /// Source list order and repeats survive linking; uniform entry choice is authored.
@@ -780,6 +790,104 @@ impl GameData {
     }
     pub fn load(data: &Path, content: &Content) -> Result<Self> {
         compile::load(data, content)
+    }
+    /// Bot advisory only: `kind` heals `target` in some state.
+    pub fn heals(&self, kind: u16, target: u16) -> bool {
+        self.definitions.get(&kind).is_some_and(|d| {
+            d.states.iter().flat_map(|s| &s.behaviors).any(|b| {
+                b.kind == BehaviorKind::Heal
+                    && [Field::TargetIds, Field::TargetGroups].iter().any(|f| {
+                        matches!(b.fields.get(f), Some(Value::Objects(ids)) if ids.contains(&target))
+                    })
+            })
+        })
+    }
+    /// Bot advisory only: the shots players learned to expect from `kind`, for each state including its ancestors.
+    pub fn volleys(&self, kind: u16) -> Vec<Vec<Volley>> {
+        let Some(d) = self.definitions.get(&kind) else {
+            return vec![];
+        };
+        let number = |b: &Behavior, f| match b.fields.get(&f) {
+            Some(Value::Number(n) | Value::Radians(n)) => *n as f32,
+            Some(Value::Integer(n)) => *n as f32,
+            other => panic!("shot of {kind:#x} has no compiled {f:?}: {other:?}"),
+        };
+        d.states
+            .iter()
+            .map(|state| {
+                let behaviors: Vec<_> = std::iter::successors(Some(state), |s| {
+                    d.states.iter().find(|p| Some(p.id) == s.parent)
+                })
+                .flat_map(|s| &s.behaviors)
+                .collect();
+                let charge = (behaviors.iter())
+                    .filter(|b| b.kind == BehaviorKind::Charge)
+                    .map(|b| 5. * number(b, Field::Speed))
+                    .fold(0., f32::max);
+                // A state left at once starts its shots afresh each time round, so its cooldown never holds.
+                let hurried = (state.transitions.iter())
+                    .any(|t| matches!(t.predicates[..], [Predicate::After(0)]));
+                (behaviors.into_iter())
+                    .filter_map(|b| {
+                        let Some(Emission::Projectile(projectile)) = b.emission else {
+                            return None;
+                        };
+                        let shots = number(b, Field::NumShots);
+                        let explodes = b.kind == BehaviorKind::Explode;
+                        if shots == 0. {
+                            return None;
+                        }
+                        Some(Volley {
+                            projectile,
+                            shots,
+                            gap: if explodes {
+                                number(b, Field::ArcDegrees) / shots
+                            } else {
+                                number(b, Field::Angle)
+                            },
+                            cooldown: match b.fields.get(&Field::Cooldown) {
+                                _ if hurried => 0.2,
+                                Some(Value::Millis(ms)) => (*ms as f32 / 1000.).max(0.2),
+                                _ => 1.,
+                            },
+                            range: number(b, Field::Range),
+                            aimed: !explodes
+                                && matches!(
+                                    b.fields.get(&Field::Type),
+                                    Some(Value::Mode(Mode::Targeted))
+                                ),
+                            charge,
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+    /// Bot advisory only: how long a thrown bomb such as a Green Potion lies before it bursts, and its shots.
+    pub fn fuse(&self, kind: u16) -> Option<(u64, i32, u8)> {
+        let d = self.definitions.get(&kind)?;
+        if d.states.iter().any(|s| !s.transitions.is_empty()) {
+            return None;
+        }
+        d.states.iter().flat_map(|s| &s.behaviors).find_map(|b| {
+            let field = |f| b.fields.get(&f);
+            match (
+                b.kind,
+                field(Field::Range),
+                field(Field::InitialDelay),
+                field(Field::NumShots),
+                &b.emission,
+            ) {
+                (
+                    BehaviorKind::Explode,
+                    Some(Value::Number(0.)),
+                    Some(Value::Millis(delay)),
+                    Some(Value::Integer(shots)),
+                    Some(Emission::Projectile(shot)),
+                ) => Some((*delay, *shots as i32, *shot)),
+                _ => None,
+            }
+        })
     }
     /// Bot advisory only: some compiled MetamorphoseAtDeath row of `kind` can birth `child` (prob > 0).
     pub fn births_at_death(&self, kind: u16, child: u16) -> bool {

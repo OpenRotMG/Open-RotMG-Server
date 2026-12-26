@@ -48,7 +48,7 @@ impl Class {
             .count()
     }
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Projectile {
     pub speed: f32,
     pub lifetime: f32,
