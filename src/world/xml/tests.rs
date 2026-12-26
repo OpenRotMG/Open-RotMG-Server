@@ -364,6 +364,52 @@ fn npc_collision_ignores_the_crowd_but_tracks_solids_and_reservations() -> Resul
 }
 
 #[test]
+fn bes_orbit_clears_a_pillar_when_both_directions_aim_into_it() -> Result<()> {
+    use crate::dungeon::tomb::{ANCHOR, BES};
+    let content = Arc::new(crate::world::test_content());
+    let map = crate::dungeon::generate_selected(&content, "tomb-of-the-ancients", 12351)?;
+    let mut w = World::in_domain(content, Arc::new(map), WorldDomain::NonRealm)?;
+    w.set_test_template("tomb-of-the-ancients");
+    w.prepared_seed = Some(1767);
+    crate::world::movement_tests::test_player(&mut w);
+    let center = w.entities.of_kind(ANCHOR).next().unwrap().pos;
+    // Replay the observed NW contact and its quarter-turn using Waiting's slower radius-four Orbit.
+    let actors = [
+        spawn(&mut w, BES, 73.77124, 72.93928),
+        spawn(&mut w, BES, 72.93928, 87.22876),
+    ];
+    w.xml_step()?;
+    for tick in 1..=12 {
+        let before = actors.map(|id| w.entities[&id].pos);
+        w.now += 50;
+        w.xml_step()?;
+        for (id, from) in actors.into_iter().zip(before) {
+            let to = w.entities[&id].pos;
+            let (_, orbit) = w
+                .xml
+                .motions
+                .iter()
+                .find(|(t, _)| t.scope.identity.actor == id)
+                .context("Bes Orbit")?;
+            assert!(w.xml_birth_placeable(BES, to, &[id])?);
+            assert!(
+                from.distance(to) <= orbit.speed as f32 * 0.05 + 0.0001,
+                "over budget: {from:?} → {to:?}"
+            );
+            if tick == 1 {
+                assert_eq!(from.distance(to), 0.);
+                assert_eq!(orbit.direction, 1., "must reverse at {from:?}");
+            }
+        }
+    }
+    for id in actors {
+        let pos = w.entities[&id].pos;
+        assert!(pos.distance(center) < 9., "Bes pinned at {pos:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn sea_mare_orders_separate_the_sea_horses_at_the_authored_orbit_radius() -> Result<()> {
     let mut w = flat_nonrealm(Arc::new(crate::world::test_content()));
     w.prepared_seed = Some(12351);

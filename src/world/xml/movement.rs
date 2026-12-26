@@ -343,6 +343,7 @@ impl World {
             })
         });
         let mut goal = m.goal;
+        let mut orbit_axis = None;
         match b.kind {
             K::Follow | K::Shadow | K::Circle | K::KeepDistance | K::StayBack => {
                 let Some((player, mut target)) =
@@ -458,7 +459,9 @@ impl World {
                     } else if radius == 0. {
                         center
                     } else {
-                        let angle = heading(center, pos) + m.direction * speed * elapsed / radius;
+                        let radial = heading(center, pos);
+                        orbit_axis = Some((center, radial));
+                        let angle = radial + m.direction * speed * elapsed / radius;
                         ensure!(angle.is_finite(), "Orbit angular displacement overflow");
                         point(center, angle, radius)
                     };
@@ -602,7 +605,7 @@ impl World {
             }
             return Ok(false);
         }
-        let next = point(pos, angle, distance);
+        let mut next = point(pos, angle, distance);
         ensure!(
             next.x.is_finite() && next.y.is_finite(),
             "unrepresentable native motion endpoint x={} y={}",
@@ -634,27 +637,45 @@ impl World {
                 .is_some_and(|c| self.content.sinking_grounds.contains(&c.ground))
         };
         let avoid_water = b.kind == K::Wander && flag(b, F::AvoidWater);
-        let mut clear = true;
-        for i in 1..=samples {
-            let p = if i == samples {
-                next
-            } else {
-                Pos {
-                    x: pos.x + (next.x - pos.x) * i as f32 / samples as f32,
-                    y: pos.y + (next.y - pos.y) * i as f32 / samples as f32,
+        let first_blocker = |next: Pos| -> Result<Option<(f32, f32)>> {
+            let mut previous = walkable_tile;
+            for i in 1..=samples {
+                let p = if i == samples {
+                    next
+                } else {
+                    Pos {
+                        x: pos.x + (next.x - pos.x) * i as f32 / samples as f32,
+                        y: pos.y + (next.y - pos.y) * i as f32 / samples as f32,
+                    }
+                };
+                // Terrain, activation and obstructions are unchanged within this motion attempt.
+                let sample_tile = Some(tile(p));
+                if (previous != sample_tile && !self.xml_motion_walkable(e, p)?)
+                    || (avoid_water && water(p))
+                {
+                    return Ok(sample_tile);
                 }
-            };
-            // Terrain, activation and obstructions are unchanged within this motion attempt.
-            let sample_tile = Some(tile(p));
-            if (walkable_tile != sample_tile && !self.xml_motion_walkable(e, p)?)
-                || (avoid_water && water(p))
-            {
-                clear = false;
-                break;
+                previous = sample_tile;
             }
-            walkable_tile = sample_tile;
+            Ok(None)
+        };
+        let mut blocked = first_blocker(next)?;
+        // MoveToward isn't preserved. Off the ring both directions can hit the same tile;
+        // sliding must advance the requested turn or we'd drift backwards instead of reversing.
+        if let (Some(wall), Some((center, radial))) = (blocked, orbit_axis)
+            && first_blocker(point(pos, 2. * radial - angle, distance))? == Some(wall)
+        {
+            for slide in [Pos { x: next.x, ..pos }, Pos { y: next.y, ..pos }] {
+                let turn =
+                    (pos.x - center.x) * (slide.y - pos.y) - (pos.y - center.y) * (slide.x - pos.x);
+                if turn * m.direction as f32 > 0. && first_blocker(slide)?.is_none() {
+                    next = slide;
+                    blocked = None;
+                    break;
+                }
+            }
         }
-        if !clear {
+        if blocked.is_some() {
             // Recovered behavior.cc:1625 reverses at a blocked endpoint without resetting the center.
             if b.kind == K::BackAndForth {
                 m.direction = -m.direction;
