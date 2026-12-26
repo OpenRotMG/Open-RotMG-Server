@@ -1588,14 +1588,17 @@ impl Brain {
             .map(|e| e.position)
             .collect();
         let grid = self.navigation_grid(v, content, &avoid);
+        let recovering = matches!(self.goal, Goal::Recover);
+        let (hunted, comes) =
+            oryx::hunted(v, content, &grid, &enemies, &perception.drift, recovering);
+        if comes {
+            // Turning back the moment it was out of sight met it at the corner.
+            self.recover_until = self.recover_until.max(v.tick + 20);
+        }
         let retreat = retreat
-            || oryx::swamped(
-                v,
-                content,
-                &grid,
-                &enemies,
-                matches!(self.goal, Goal::Recover),
-            );
+            || hunted
+            || (recovering || !pressed) && oryx::winded(v, content, &enemies)
+            || oryx::swamped(v, content, &grid, &enemies, recovering);
         if retreat && oryx::castle(v) && self.entrance.distance(v.position) > 3. {
             // Whatever lives in the Castle is ahead, and every room behind is empty.
             perception.back = grid.steps_to(tile(self.entrance));
@@ -2704,6 +2707,7 @@ impl Brain {
             choices.push((200., Goal::Fight(id), position));
         }
         let mut greaters = Vec::new();
+        let sleepers = oryx::sleepers(v, enemies);
         for enemy in enemies {
             if focus.is_some_and(|(id, _)| id == enemy.id)
                 || tomb::spared(v, enemy)
@@ -2716,6 +2720,9 @@ impl Brain {
                     || content.objects[&enemy.kind].encounter)
                     && !progression::vulnerable(enemy)
             {
+                continue;
+            }
+            if sleepers.iter().any(|s| s.id == enemy.id) {
                 continue;
             }
             // Stheno remakes her pets and swarm every few seconds, so chasing them only pulls the bot off the queen.
@@ -2779,7 +2786,13 @@ impl Brain {
                     0.
                 }
                 // The insects around a commander are replaced as fast as they are shot.
-                + if enemy.kind == oryx::COMMANDER { 20. } else { 0. }
+                + if enemy.kind == oryx::COMMANDER
+                    || enemy.kind == oryx::KNIGHT && oryx::unaided(v)
+                {
+                    20.
+                } else {
+                    0.
+                }
                 // His cages refill at once while he hides, but a turret gone is gone.
                 + if hiding && enemy.kind == crate::dungeon::lab::TURRET {
                     70.

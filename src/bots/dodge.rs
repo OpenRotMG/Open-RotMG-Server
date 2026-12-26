@@ -52,6 +52,8 @@ struct Chaser {
     /// How near it has to be, and how many ticks pass between its hits.
     reach: f32,
     every: usize,
+    /// Seconds its shots take to get that far: whoever runs from it outruns them.
+    lag: f32,
     /// Hurts once and is gone.
     bursts: bool,
 }
@@ -72,7 +74,6 @@ fn worth(v: &PlayerView, damage: i32, shot: &Projectile) -> f32 {
             let per_second = match *effect {
                 PARALYZED => 300.,
                 STUNNED | BLEEDING => 20.,
-                // Nobody slowed gets away from a Brute.
                 SLOWED if oryx::castle(v) => 60.,
                 SLOWED | QUIET | ARMOR_BROKEN => 10.,
                 // Oryx's lasts a minute.
@@ -286,6 +287,7 @@ pub(super) fn walk(
     });
     // Beginners follow a handful of shots at once, the best a screen full.
     flying.truncate((2 * perception.attention.pow(2)).min(SHOTS));
+    let unaided = oryx::unaided(v);
     let worths: Vec<_> = flying
         .iter()
         .map(|b| {
@@ -296,7 +298,9 @@ pub(super) fn walk(
                 if puddle {
                     damage as f32
                 } else {
-                    worth(v, b.damage, &b.spec)
+                    // Nobody slowed gets away from a Brute, and Knights keep them company.
+                    let slows = b.spec.effects.iter().any(|(e, _)| *e == SLOWED);
+                    worth(v, b.damage, &b.spec) * if slows && unaided { 3. } else { 1. }
                 },
                 damage,
             )
@@ -441,13 +445,12 @@ pub(super) fn walk(
             });
         if let Some((charge, shot, cooldown)) = touch {
             chasers[chasing.len()] = e.position;
+            let brute = e.kind == oryx::BRUTE;
+            let runs = brute && unaided;
             chasing.push(Chaser {
-                pace: charge * TICK,
-                dash: if e.kind == oryx::BRUTE {
-                    oryx::DASH
-                } else {
-                    charge
-                } * TICK,
+                pace: if runs { oryx::pace(e) } else { charge } * TICK,
+                lag: if runs { shot.lifetime / 1000. } else { 0. },
+                dash: if brute { oryx::DASH } else { charge } * TICK,
                 worth: worth(v, shot.max, shot),
                 damage: cost(v, shot.max, shot.armor_piercing),
                 reach: if shot.reach() < 1. {
@@ -474,11 +477,13 @@ pub(super) fn walk(
                 damage,
                 dash: 9. * TICK,
                 reach: 0.6,
+                lag: 0.,
                 every: 1,
                 bursts: true,
             });
         }
     }
+    let sleepers = oryx::sleepers(v, enemies);
     let mut beam = vec![Node {
         chasers,
         pos: v.position,
@@ -526,6 +531,7 @@ pub(super) fn walk(
                 };
                 let mut n = *node;
                 for tick in step * reaction..(step + 1) * reaction {
+                    let was = n.pos;
                     let to = if tick < stuck {
                         n.pos
                     } else {
@@ -552,11 +558,12 @@ pub(super) fn walk(
                     }
                     for (at, chaser) in n.chasers.iter_mut().zip(&chasing) {
                         let gap = at.distance(n.pos);
+                        let fled = (gap - at.distance(was)) / TICK;
                         let pace = if gap > 5. { chaser.dash } else { chaser.pace };
                         let f = (pace / gap.max(0.001)).min(1.);
                         at.x += (n.pos.x - at.x) * f;
                         at.y += (n.pos.y - at.y) * f;
-                        if gap - pace <= chaser.reach {
+                        if gap - pace <= (chaser.reach - chaser.lag * fled).max(0.6) {
                             n.cost += chaser.worth * discount(tick);
                             // It may tire before it gets here, so only contact about to happen is worth fleeing the dungeon for.
                             if tick < 2 * reaction && tick % chaser.every == 0 {
@@ -649,6 +656,9 @@ pub(super) fn walk(
                     .iter()
                     .filter(|t| t.lands_ms > v.time_ms)
                     .map(|t| (t.radius + 0.5 - t.position.distance(n.pos)).max(0.))
+                    .sum::<f32>();
+                n.cost += (sleepers.iter())
+                    .map(|at| 60. * seconds * (7. - at.position.distance(n.pos)).max(0.))
                     .sum::<f32>();
                 let away = astray(n.pos);
                 // Distance is time to dodge what a boss aims, so long weapons are used at their length.

@@ -296,7 +296,7 @@ pub(super) fn target<'a>(
         .max_by(|a, b| {
             let worth = |e: &VisibleObject| {
                 let health = if oryx::castle(v) {
-                    oryx::nuisance(e)
+                    oryx::nuisance(v, e)
                 } else {
                     e.max_hp as f32
                 };
