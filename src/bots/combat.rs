@@ -17,6 +17,8 @@ pub(super) struct Perception {
     pub held_up: bool,
     /// How far to keep from bosses while fighting, and how much each tile closer matters.
     pub berth: Option<(f32, f32)>,
+    /// Look for a place with the way back open and nobody else in the line of fire at the boss.
+    pub flank: bool,
     /// Whatever it costs, get to the target.
     pub rush: bool,
     /// The ability is wanted for what comes next.
@@ -40,6 +42,7 @@ impl Perception {
             drift: BTreeMap::new(),
             held_up: false,
             berth: None,
+            flank: false,
             rush: false,
             saving: false,
             spared: vec![],
@@ -536,7 +539,7 @@ fn support_construct(
     }
 }
 
-fn ready_ability<'a>(
+pub(super) fn ready_ability<'a>(
     v: &PlayerView,
     content: &'a Content,
 ) -> Result<Option<&'a crate::content::Object>> {
@@ -665,6 +668,7 @@ pub(super) fn ability(
             }
             // Area abilities land at the cursor, not after the weapon's flight time.
             Ability::Nova => progression::vulnerable(enemy) && worthwhile(14., false),
+            Ability::Drain { .. } if cellar::here(v) => false,
             Ability::Poison { .. }
             | Ability::Drain { .. }
             | Ability::Lightning { .. }
@@ -808,6 +812,7 @@ mod tests {
             drift: BTreeMap::new(),
             held_up: false,
             berth: None,
+            flank: false,
             rush: false,
             saving: false,
             spared: vec![],

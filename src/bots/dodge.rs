@@ -1,7 +1,9 @@
 use super::combat::{self, Perception, cost};
 use super::*;
 use crate::{
-    condition::{ARMOR_BROKEN, BLEEDING, PARALYZED, QUIET, SLOWED, STASIS, STUNNED, WEAK, bit},
+    condition::{
+        ARMOR_BROKEN, BLEEDING, INVISIBLE, PARALYZED, QUIET, SLOWED, STASIS, STUNNED, WEAK, bit,
+    },
     content::Projectile,
     world::view::VisibleObject,
 };
@@ -50,6 +52,8 @@ struct Chaser {
     /// How near it has to be, and how many ticks pass between its hits.
     reach: f32,
     every: usize,
+    /// Hurts once and is gone.
+    bursts: bool,
 }
 struct Shot {
     // Where the shot is at the end of a tick and of the one before.
@@ -71,6 +75,8 @@ fn worth(v: &PlayerView, damage: i32, shot: &Projectile) -> f32 {
                 // Nobody slowed gets away from a Brute.
                 SLOWED if oryx::castle(v) => 60.,
                 SLOWED | QUIET | ARMOR_BROKEN => 10.,
+                // Oryx's lasts a minute.
+                WEAK if *ms > 20_000 => 40.,
                 WEAK => 5.,
                 _ => 0.,
             };
@@ -99,6 +105,7 @@ pub(super) struct Foe {
 fn threat(v: &PlayerView, content: &Content, e: &VisibleObject) -> Foe {
     let kind = e.kind;
     let volleys = volleys(content, kind);
+    let unseen = cellar::here(v) && v.character.conditions & bit(INVISIBLE) != 0;
     let volley = volleys
         .iter()
         .flatten()
@@ -121,7 +128,10 @@ fn threat(v: &PlayerView, content: &Content, e: &VisibleObject) -> Foe {
                             return worth(v, shot.max, shot) / volley.cooldown
                                 * (1.6 - 0.4 * d).clamp(0., 1.);
                         }
-                        if d > shot.reach() + 0.5 || volley.aimed && d > volley.range + 1. {
+                        if unseen && volley.aimed
+                            || d > shot.reach() + 0.5
+                            || volley.aimed && d > volley.range + 1.
+                        {
                             return 0.;
                         }
                         let spread = 1. / (d * volley.gap.max(0.01));
@@ -147,7 +157,7 @@ fn threat(v: &PlayerView, content: &Content, e: &VisibleObject) -> Foe {
         position: e.position,
         rate,
         volley,
-        grabs: kind == tomb::SCARAB,
+        grabs: matches!(kind, tomb::SCARAB | cellar::SCARAB),
     }
 }
 
@@ -279,9 +289,16 @@ pub(super) fn walk(
     let worths: Vec<_> = flying
         .iter()
         .map(|b| {
+            let damage = cost(v, b.damage, b.spec.armor_piercing);
+            // Whoever runs in for a few strokes cannot walk round every puddle.
+            let puddle = perception.rush && cellar::here(v) && b.spec.speed == 0.;
             (
-                worth(v, b.damage, &b.spec),
-                cost(v, b.damage, b.spec.armor_piercing),
+                if puddle {
+                    damage as f32
+                } else {
+                    worth(v, b.damage, &b.spec)
+                },
+                damage,
             )
         })
         .collect();
@@ -444,6 +461,21 @@ pub(super) fn walk(
                 } else {
                     1
                 },
+                bursts: false,
+            });
+        } else if e.kind == cellar::SCARAB && weapon.reach() > 7. {
+            // Short weapons have to stay among them.
+            let shot = &content.objects[&e.kind].projectiles[&0];
+            let damage = 12 * cost(v, shot.max, shot.armor_piercing);
+            chasers[chasing.len()] = e.position;
+            chasing.push(Chaser {
+                pace: 9. * TICK,
+                worth: damage as f32,
+                damage,
+                dash: 9. * TICK,
+                reach: 0.6,
+                every: 1,
+                bursts: true,
             });
         }
     }
@@ -529,6 +561,9 @@ pub(super) fn walk(
                             // It may tire before it gets here, so only contact about to happen is worth fleeing the dungeon for.
                             if tick < 2 * reaction && tick % chaser.every == 0 {
                                 n.hurt += chaser.damage;
+                            }
+                            if chaser.bursts {
+                                *at = Pos { x: 1e6, y: 1e6 };
                             }
                         }
                     }
@@ -630,6 +665,33 @@ pub(super) fn walk(
                         * seconds
                         * weight;
                 }
+                if perception.flank
+                    && let Some(boss) = foes.iter().find(|f| v.quest == Some(f.id))
+                {
+                    let gap = boss.position.distance(n.pos).max(0.1);
+                    let (x, y) = (
+                        (boss.position.x - n.pos.x) / gap,
+                        (boss.position.y - n.pos.y) / gap,
+                    );
+                    let shut = [3., 7.].iter().filter(|tiles| {
+                        let back = Pos {
+                            x: n.pos.x - x * **tiles,
+                            y: n.pos.y - y * **tiles,
+                        };
+                        !grid.walkable.contains(&tile(back))
+                    });
+                    n.cost += seconds * 12. * shut.count() as f32;
+                    // Every other step is enough to find a line, and the crowd is large.
+                    let blocked = !weapon.multi_hit
+                        && step % 2 == 1
+                        && enemies.iter().take(24).any(|e| {
+                            let (dx, dy) = (e.position.x - n.pos.x, e.position.y - n.pos.y);
+                            e.id != boss.id
+                                && (0.5..gap - 0.5).contains(&(dx * x + dy * y))
+                                && (dx * y - dy * x).abs() < 0.7
+                        });
+                    n.cost += if blocked { seconds * 50. } else { 0. };
+                }
                 if let Some(Aim::Near(at, _)) = aim
                     && !perception.spared.is_empty()
                     && perception.strays(n.pos, at, weapon)
@@ -649,7 +711,11 @@ pub(super) fn walk(
                     n.cost += 8. * haste * away;
                     // With a charging enemy at the heels the walk only looks clean until its last step.
                     n.cost += (n.chasers.iter().zip(&chasing))
-                        .map(|(at, c)| c.worth * 4. * (c.reach + 2.4 - at.distance(n.pos)).max(0.))
+                        .map(|(at, c)| {
+                            c.worth
+                                * if c.bursts { 0.2 } else { 4. }
+                                * (c.reach + 2.4 - at.distance(n.pos)).max(0.)
+                        })
                         .sum::<f32>();
                     // Circling a god on its own side of the fight spread one train over 20 tiles.
                     n.cost += steering
