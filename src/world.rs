@@ -4641,7 +4641,12 @@ impl World {
         recipients
     }
     fn visible(&self, id: i32) -> BTreeSet<i32> {
-        self.visible_with(id, self.quest_target(id))
+        let pos = self.players[&id].pos;
+        self.visible_entities(id, self.quest_target(id))
+            .chain(self.players.iter().filter_map(|(&peer, p)| {
+                (p.pos.distance(pos) < PLAYER_VIEW_RADIUS).then_some(peer)
+            }))
+            .collect()
     }
     fn entity_visible_to(e: &Entity, player: &Player) -> bool {
         e.accessible(player.character.account)
@@ -4650,7 +4655,7 @@ impl World {
                 .as_ref()
                 .is_none_or(|sight| sight.contains(&(e.pos.x as i16, e.pos.y as i16)))
     }
-    fn visible_with(&self, id: i32, quest: Option<i32>) -> BTreeSet<i32> {
+    fn visible_entities(&self, id: i32, quest: Option<i32>) -> impl Iterator<Item = i32> + '_ {
         let player = &self.players[&id];
         let pos = player.pos;
         self.entities_near(pos, PLAYER_VIEW_RADIUS)
@@ -4660,16 +4665,9 @@ impl World {
                     .iter()
                     .filter_map(|id| self.entities.get(id)),
             )
-            .filter(|e| Self::entity_visible_to(e, player))
+            .filter(move |e| Self::entity_visible_to(e, player))
             .map(|e| e.id)
             .chain(quest)
-            .chain(
-                self.players
-                    .iter()
-                    .filter(|(_, p)| p.pos.distance(pos) < PLAYER_VIEW_RADIUS)
-                    .map(|(i, _)| *i),
-            )
-            .collect()
     }
     fn player_markers(&self, id: i32) -> impl Iterator<Item = (i32, &Player)> {
         self.players
@@ -4706,9 +4704,11 @@ impl World {
         }
         // Nothing below changes quest eligibility, so one evaluation serves visibility and the quest arrow.
         let quest = self.quest_target(id);
-        let mut visible = self.visible_with(id, quest);
         // The native minimap tracks players across this world, including outside explored terrain.
-        visible.extend(self.players.keys().copied());
+        let visible: BTreeSet<_> = self
+            .visible_entities(id, quest)
+            .chain(self.players.keys().copied())
+            .collect();
         let previous = &self.players[&id].known;
         let mut added: Vec<i32> = visible.difference(previous).copied().collect();
         // Private-container owner stats dereference the native map's self player.

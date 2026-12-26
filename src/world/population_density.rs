@@ -854,7 +854,7 @@ fn natural_replenishment_respects_the_view_boundary() {
         assert_eq!(world.population.len(), expected);
         if expected == 1 {
             let id = world.population[0].entity.unwrap();
-            assert!(!world.visible_with(player, None).contains(&id));
+            assert!(!world.visible_entities(player, None).any(|e| e == id));
         }
     }
 }
@@ -873,7 +873,7 @@ fn natural_replenishment_places_zero_offset_minions_on_the_parent_tile() -> Resu
     world.population_regions[1].sites = vec![pos];
     assert_eq!(world.spawn_population_group(1, 0x652)?, 1);
     let root = world.oryx_counted(1)[0];
-    assert!(!world.visible_with(player, None).contains(&root));
+    assert!(!world.visible_entities(player, None).any(|e| e == root));
 
     world.players.get_mut(&player).unwrap().pos = pos;
     world.now = 50;
