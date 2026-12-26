@@ -89,7 +89,7 @@ impl Shield {
                         _ => true,
                     })
             };
-            if let Some(step) = dodge::refuge(v, grid, enemies, clear) {
+            if let Some(step) = dodge::refuge(v, grid, enemies, 5., clear) {
                 self.corner = None;
                 return Aim::Near(step, 0.);
             }

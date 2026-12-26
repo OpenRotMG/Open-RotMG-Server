@@ -325,6 +325,10 @@ struct Brain {
     preparing: bool,
     /// When Oryx's last weakening ring was seen in the Wine Cellar.
     ring: Option<u64>,
+    /// When the ability was last used in the Wine Cellar.
+    cast: Option<u64>,
+    /// Where this player stood a decision ago.
+    before: Option<Pos>,
     /// Until when to walk on through fire that held this player up.
     pushing: u64,
     stationary: u64,
@@ -449,6 +453,8 @@ impl Brain {
             paralyzed: None,
             preparing: false,
             ring: None,
+            cast: None,
+            before: None,
             pushing: 0,
             stationary: view.tick,
             destination: None,
@@ -1400,6 +1406,10 @@ impl Brain {
         if decision.item.is_none() {
             decision.item = cellar::ability(v, content, &enemies)?;
         }
+        self.cast = cellar::close::cast(v, content).or(self.cast);
+        if decision.item.is_none() && !self.preparing && !matches!(self.goal, Goal::Recover) {
+            decision.item = cellar::close::ability(v, content, self.cast);
+        }
         // Only a practised player knows the rhythm of a boss.
         if self.mind.cognition.directions >= 8
             && let Some(boss) = enemies.iter().find(|e| v.quest == Some(e.id))
@@ -1538,6 +1548,9 @@ impl Brain {
                 },
             ),
         );
+        // Out of Oryx's crowd it is a long way, and nobody helps.
+        let alone = range < 5. && cellar::close::cover(v, content).is_some();
+        let wounded = if alone { 0.7 * max } else { wounded };
         let healthy = (wounded + hits(3.))
             .max(
                 max * if oryx::castle(v) {
@@ -1559,7 +1572,7 @@ impl Brain {
         let mana = v.character.mp as f32 / v.character.stats[1] as f32;
         if tomb::on_the_brink(v) && (hp < 0.85 * max || mana < 0.8)
             || tomb::wild(v) && hp < 0.7 * max
-            || cellar::pointless(v, content)
+            || cellar::pointless(v, content, self.cast)
         {
             self.preparing = true;
         } else if hp >= 0.95 * max && mana >= 0.95 {
@@ -1588,14 +1601,17 @@ impl Brain {
             .map(|e| e.position)
             .collect();
         let grid = self.navigation_grid(v, content, &avoid);
+        let recovering = matches!(self.goal, Goal::Recover);
+        let (hunted, comes) =
+            oryx::hunted(v, content, &grid, &enemies, &perception.drift, recovering);
+        if comes {
+            // Turning back the moment it was out of sight met it at the corner.
+            self.recover_until = self.recover_until.max(v.tick + 20);
+        }
         let retreat = retreat
-            || oryx::swamped(
-                v,
-                content,
-                &grid,
-                &enemies,
-                matches!(self.goal, Goal::Recover),
-            );
+            || hunted
+            || (recovering || !pressed) && oryx::winded(v, content, &enemies)
+            || oryx::swamped(v, content, &grid, &enemies, recovering);
         if retreat && oryx::castle(v) && self.entrance.distance(v.position) > 3. {
             // Whatever lives in the Castle is ahead, and every room behind is empty.
             perception.back = grid.steps_to(tile(self.entrance));
@@ -1646,7 +1662,8 @@ impl Brain {
             self.boss_clear = v.time_ms;
         }
         let idle = v.time_ms - self.boss_clear > 3000;
-        perception.rush = tomb::worth_a_rush(v, idle) || cellar::dive(v, range);
+        perception.rush = tomb::worth_a_rush(v, idle) || cellar::dive(v, content, range);
+        perception.fleeing = retreat;
         self.ring = cellar::ring(v).or(self.ring);
         perception.flank = cellar::here(v);
         perception.berth =
@@ -1663,7 +1680,7 @@ impl Brain {
             reach: if tomb::here(v) {
                 tomb::reach(v, range, idle)
             } else if cellar::here(v) {
-                cellar::stand(range) / 0.8
+                cellar::stand(v, range) / 0.8
             } else if dungeon {
                 range.min(projectile.speed * 0.025 / 0.9)
             } else {
@@ -1709,6 +1726,8 @@ impl Brain {
         {
             return Ok((Activity::Survive, decision));
         }
+        let before = self.before.replace(v.position);
+        cellar::close::stage(v, content, &s.grid, self.cast, before, &mut decision);
         self.tactics(v, content, &s, &mut decision)?;
         // The cursor walks along with the screen, so shots fired on the move need aiming from further along.
         if let (Some(aim), Some(to)) = (&mut decision.aim, decision.movement) {
@@ -1767,7 +1786,7 @@ impl Brain {
         // Tomb they kill; elsewhere some, like Arachna's web, have to be crossed.
         let walking = decision.movement.is_some()
             && (v.character.oxygen >= 0
-                || cellar::looming(v)
+                || cellar::looming(v, s.range)
                 || tomb::here(v)
                     && (tomb::looming(v) || v.projectiles.iter().any(|b| hostile(v, b.owner))));
         if s.perception.held_up
@@ -1801,7 +1820,7 @@ impl Brain {
         // Standing still can be threatened even when the held route already dodges the shot.
         if v.throws.is_empty()
             && !tomb::looming(v)
-            && !cellar::looming(v)
+            && !cellar::looming(v, s.range)
             && let Some(step) = decision.movement.and_then(|waypoint| {
                 runtime::held_movement(
                     &s.grid,
@@ -2317,7 +2336,7 @@ impl Brain {
                 if let Some(step) = grid.descend(v.position, &perception.back) {
                     return dodge::Aim::Back(step);
                 }
-                match dodge::refuge(v, grid, enemies, |p| {
+                match dodge::refuge(v, grid, enemies, 5., |p| {
                     enemies
                         .iter()
                         .all(|e| p.distance(e.position) >= quiet.max(cellar::retreat(e)))
@@ -2704,6 +2723,7 @@ impl Brain {
             choices.push((200., Goal::Fight(id), position));
         }
         let mut greaters = Vec::new();
+        let sleepers = oryx::sleepers(v, enemies);
         for enemy in enemies {
             if focus.is_some_and(|(id, _)| id == enemy.id)
                 || tomb::spared(v, enemy)
@@ -2716,6 +2736,9 @@ impl Brain {
                     || content.objects[&enemy.kind].encounter)
                     && !progression::vulnerable(enemy)
             {
+                continue;
+            }
+            if sleepers.iter().any(|s| s.id == enemy.id) {
                 continue;
             }
             // Stheno remakes her pets and swarm every few seconds, so chasing them only pulls the bot off the queen.
@@ -2779,7 +2802,13 @@ impl Brain {
                     0.
                 }
                 // The insects around a commander are replaced as fast as they are shot.
-                + if enemy.kind == oryx::COMMANDER { 20. } else { 0. }
+                + if enemy.kind == oryx::COMMANDER
+                    || enemy.kind == oryx::KNIGHT && oryx::unaided(v)
+                {
+                    20.
+                } else {
+                    0.
+                }
                 // His cages refill at once while he hides, but a turret gone is gone.
                 + if hiding && enemy.kind == crate::dungeon::lab::TURRET {
                     70.

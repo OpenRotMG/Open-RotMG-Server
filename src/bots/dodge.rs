@@ -1,3 +1,4 @@
+use super::cellar::close::Cover;
 use super::combat::{self, Perception, cost};
 use super::*;
 use crate::{
@@ -52,6 +53,8 @@ struct Chaser {
     /// How near it has to be, and how many ticks pass between its hits.
     reach: f32,
     every: usize,
+    /// Seconds its shots take to get that far: whoever runs from it outruns them.
+    lag: f32,
     /// Hurts once and is gone.
     bursts: bool,
 }
@@ -72,7 +75,6 @@ fn worth(v: &PlayerView, damage: i32, shot: &Projectile) -> f32 {
             let per_second = match *effect {
                 PARALYZED => 300.,
                 STUNNED | BLEEDING => 20.,
-                // Nobody slowed gets away from a Brute.
                 SLOWED if oryx::castle(v) => 60.,
                 SLOWED | QUIET | ARMOR_BROKEN => 10.,
                 // Oryx's lasts a minute.
@@ -102,10 +104,10 @@ pub(super) struct Foe {
     /// Runs up to paralyze, like a Scarab.
     grabs: bool,
 }
-fn threat(v: &PlayerView, content: &Content, e: &VisibleObject) -> Foe {
+fn threat(v: &PlayerView, content: &Content, e: &VisibleObject, lured: bool) -> Foe {
     let kind = e.kind;
     let volleys = volleys(content, kind);
-    let unseen = cellar::here(v) && v.character.conditions & bit(INVISIBLE) != 0;
+    let unseen = lured || cellar::here(v) && v.character.conditions & bit(INVISIBLE) != 0;
     let volley = volleys
         .iter()
         .flatten()
@@ -169,6 +171,7 @@ pub(super) fn turret(content: &Content, o: &VisibleObject) -> bool {
 /// Everything awake nearby that can shoot.
 pub(super) fn foes(v: &PlayerView, content: &Content, enemies: &[&VisibleObject]) -> Vec<Foe> {
     let mut kinds = BTreeMap::new();
+    let alone = cellar::close::cover(v, content).is_some();
     enemies
         .iter()
         .copied()
@@ -182,13 +185,17 @@ pub(super) fn foes(v: &PlayerView, content: &Content, enemies: &[&VisibleObject]
                 && e.condition_mask.is_none_or(|m| m & bit(STASIS) == 0)
         })
         .map(|e| {
-            let known = kinds.entry(e.kind).or_insert_with(|| threat(v, content, e));
+            let lured = cellar::close::lured(v, content, e);
+            let known =
+                (kinds.entry((e.kind, lured))).or_insert_with(|| threat(v, content, e, lured));
             let stunned = e.condition_mask.is_some_and(|m| m & bit(STUNNED) != 0);
             Foe {
                 id: e.id,
                 position: e.position,
                 // Its volley still counts: a Knight stood on a Djinn he had stunned when it woke, and 24 shots landed at once.
                 rate: if stunned { [0.; _] } else { known.rate },
+                // Unless the player is gone by then, as a Knight is from Oryx.
+                volley: if stunned && alone { 0. } else { known.volley },
                 ..*known
             }
         })
@@ -199,7 +206,7 @@ pub(super) fn foes(v: &PlayerView, content: &Content, enemies: &[&VisibleObject]
                 .filter(|o| tomb::sleeps(v, o))
                 .map(|o| Foe {
                     rate: [0.; REACH as usize + 1],
-                    ..threat(v, content, o)
+                    ..threat(v, content, o, false)
                 }),
         )
         .filter(|foe| foe.volley > 0.)
@@ -286,17 +293,26 @@ pub(super) fn walk(
     });
     // Beginners follow a handful of shots at once, the best a screen full.
     flying.truncate((2 * perception.attention.pow(2)).min(SHOTS));
+    let unaided = oryx::unaided(v);
+    let cover = cellar::close::cover(v, content);
     let worths: Vec<_> = flying
         .iter()
         .map(|b| {
             let damage = cost(v, b.damage, b.spec.armor_piercing);
-            // Whoever runs in for a few strokes cannot walk round every puddle.
-            let puddle = perception.rush && cellar::here(v) && b.spec.speed == 0.;
+            let puddle = cellar::here(v) && b.spec.speed == 0.;
             (
-                if puddle {
-                    damage as f32
-                } else {
-                    worth(v, b.damage, &b.spec)
+                match cover {
+                    // Whoever runs in for a few strokes cannot walk round every puddle.
+                    None if puddle && perception.rush => damage as f32,
+                    // Slowed among Oryx's guards, nobody gets away.
+                    Some((kind, _)) if puddle && (perception.fleeing || kind == Cover::Decoy) => {
+                        200.
+                    }
+                    _ if unaided && b.spec.effects.iter().any(|(e, _)| *e == SLOWED) => {
+                        // Nobody slowed gets away from a Brute.
+                        3. * worth(v, b.damage, &b.spec)
+                    }
+                    _ => worth(v, b.damage, &b.spec),
                 },
                 damage,
             )
@@ -441,13 +457,12 @@ pub(super) fn walk(
             });
         if let Some((charge, shot, cooldown)) = touch {
             chasers[chasing.len()] = e.position;
+            let brute = e.kind == oryx::BRUTE;
+            let runs = brute && unaided;
             chasing.push(Chaser {
-                pace: charge * TICK,
-                dash: if e.kind == oryx::BRUTE {
-                    oryx::DASH
-                } else {
-                    charge
-                } * TICK,
+                pace: if runs { oryx::pace(e) } else { charge } * TICK,
+                lag: if runs { shot.lifetime / 1000. } else { 0. },
+                dash: if brute { oryx::DASH } else { charge } * TICK,
                 worth: worth(v, shot.max, shot),
                 damage: cost(v, shot.max, shot.armor_piercing),
                 reach: if shot.reach() < 1. {
@@ -474,11 +489,13 @@ pub(super) fn walk(
                 damage,
                 dash: 9. * TICK,
                 reach: 0.6,
+                lag: 0.,
                 every: 1,
                 bursts: true,
             });
         }
     }
+    let sleepers = oryx::sleepers(v, enemies);
     let mut beam = vec![Node {
         chasers,
         pos: v.position,
@@ -526,6 +543,7 @@ pub(super) fn walk(
                 };
                 let mut n = *node;
                 for tick in step * reaction..(step + 1) * reaction {
+                    let was = n.pos;
                     let to = if tick < stuck {
                         n.pos
                     } else {
@@ -552,11 +570,12 @@ pub(super) fn walk(
                     }
                     for (at, chaser) in n.chasers.iter_mut().zip(&chasing) {
                         let gap = at.distance(n.pos);
+                        let fled = (gap - at.distance(was)) / TICK;
                         let pace = if gap > 5. { chaser.dash } else { chaser.pace };
                         let f = (pace / gap.max(0.001)).min(1.);
                         at.x += (n.pos.x - at.x) * f;
                         at.y += (n.pos.y - at.y) * f;
-                        if gap - pace <= chaser.reach {
+                        if gap - pace <= (chaser.reach - chaser.lag * fled).max(0.6) {
                             n.cost += chaser.worth * discount(tick);
                             // It may tire before it gets here, so only contact about to happen is worth fleeing the dungeon for.
                             if tick < 2 * reaction && tick % chaser.every == 0 {
@@ -649,6 +668,9 @@ pub(super) fn walk(
                     .iter()
                     .filter(|t| t.lands_ms > v.time_ms)
                     .map(|t| (t.radius + 0.5 - t.position.distance(n.pos)).max(0.))
+                    .sum::<f32>();
+                n.cost += (sleepers.iter())
+                    .map(|at| 60. * seconds * (7. - at.position.distance(n.pos)).max(0.))
                     .sum::<f32>();
                 let away = astray(n.pos);
                 // Distance is time to dodge what a boss aims, so long weapons are used at their length.
@@ -753,6 +775,7 @@ pub(super) fn refuge(
     v: &PlayerView,
     grid: &Grid,
     enemies: &[&VisibleObject],
+    room: f32,
     safe: impl Fn(Pos) -> bool,
 ) -> Option<Pos> {
     let clear = |t: TilePoint, reach: f32| {
@@ -780,7 +803,7 @@ pub(super) fn refuge(
             if parent.len() < 1500
                 && !parent.contains_key(&next)
                 && grid.walkable.contains(&next)
-                && clear(next, 5.)
+                && clear(next, room)
             {
                 parent.insert(next, at);
                 queue.push_back(next);
