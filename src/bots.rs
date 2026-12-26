@@ -16,6 +16,7 @@ use std::{
 pub(crate) mod adventures;
 mod calls;
 pub(crate) mod cctv;
+mod cellar;
 mod combat;
 mod composer;
 mod crowds;
@@ -27,6 +28,7 @@ mod entries;
 mod events;
 mod intentions;
 mod locker;
+mod oryx;
 
 mod bands;
 mod bosses;
@@ -321,6 +323,8 @@ struct Brain {
     entrance: Pos,
     paralyzed: Option<u64>,
     preparing: bool,
+    /// When Oryx's last weakening ring was seen in the Wine Cellar.
+    ring: Option<u64>,
     /// Until when to walk on through fire that held this player up.
     pushing: u64,
     stationary: u64,
@@ -444,6 +448,7 @@ impl Brain {
             entrance: view.position,
             paralyzed: None,
             preparing: false,
+            ring: None,
             pushing: 0,
             stationary: view.tick,
             destination: None,
@@ -774,6 +779,7 @@ impl Brain {
         enemy: &crate::world::view::VisibleObject,
         decision: &mut Decision,
     ) -> Result<()> {
+        let enemy = cellar::urgent(v, &s.grid, &s.enemies, s.range, enemy);
         let (velocity, turn) = (self.tracks.get(&enemy.id))
             .map_or((Pos { x: 0., y: 0. }, 0.), |track| (track.2, track.3));
         combat::attack(
@@ -907,7 +913,7 @@ impl Brain {
             && (v.quest.is_some()
                 || matches!(
                     v.map.template.as_deref(),
-                    Some("mad-lab") | Some("tomb-of-the-ancients")
+                    Some("mad-lab") | Some("tomb-of-the-ancients") | Some(crate::endgame::CASTLE)
                 ))
     }
     fn heals_quest(v: &PlayerView, content: &Content, o: &VisibleObject) -> bool {
@@ -977,6 +983,28 @@ impl Brain {
             .iter()
             .take_while(|p| grid.walkable.contains(p))
             .count();
+        // A crowd waits behind the Castle's walls, so they are shot down from afar.
+        if oryx::castle(v)
+            && walk > 0
+            && let Some(wall) = path.get(walk).filter(|p| self.breakable.contains(p))
+            && center(*wall).distance(v.position) < range * 0.9
+            // Something may stand in the way; a few steps on it no longer does.
+            && (self.breaking).is_none_or(|(_, _, until)| v.time_ms + 16_000 < until)
+            && let Some(digging) = progression::clear_cover(
+                v,
+                content,
+                grid,
+                destination,
+                range,
+                passes_cover,
+                &self.goal,
+                &self.unreachable,
+                Some(*wall),
+            )
+            && digging.movement.is_none()
+        {
+            return Some(Err(digging));
+        }
         if walk > 0 {
             let step = grid.follow(v.position, &path[..walk]);
             // Dodging can leave the player where the kept route's next tile cannot be entered.
@@ -1356,6 +1384,7 @@ impl Brain {
                 content.objects[&o.kind].enemy
                     && o.hp > 0
                     && !crate::dungeon::lab::SCENERY.contains(&o.kind)
+                    && !cellar::SCENERY.contains(&o.kind)
                     && o.kind != crate::dungeon::manor::GRAVE
                     && o.kind != crate::dungeon::davy::LIT
                     // A Kage Kami nobody has hit is still disguised as a grave; bots do not dig graveyards up, so players find him.
@@ -1368,6 +1397,9 @@ impl Brain {
                 .distance(v.position)
                 .total_cmp(&b.position.distance(v.position))
         });
+        if decision.item.is_none() {
+            decision.item = cellar::ability(v, content, &enemies)?;
+        }
         // Only a practised player knows the rhythm of a boss.
         if self.mind.cognition.directions >= 8
             && let Some(boss) = enemies.iter().find(|e| v.quest == Some(e.id))
@@ -1391,7 +1423,11 @@ impl Brain {
             self.last_encounter = v.time_ms;
         }
         // Scarabs and wild Geb outrun anything in the Realm.
-        let fastest = if tomb::here(v) { 14. } else { 8. };
+        let fastest = if tomb::here(v) || cellar::here(v) {
+            14.
+        } else {
+            8.
+        };
         self.tracks
             .retain(|_, (_, seen, ..)| v.time_ms.saturating_sub(*seen) < 1000);
         for enemy in enemies
@@ -1493,13 +1529,25 @@ impl Brain {
                 max * if tomb::here(v) {
                     // Bolts land in pairs, and a paralysis takes the choice away, so the last of the health is no reserve.
                     0.85
+                } else if oryx::chamber(v) || oryx::castle(v) {
+                    0.75
+                } else if cellar::here(v) {
+                    0.7
                 } else {
                     0.4 + 0.5 * recovery
                 },
             ),
         );
         let healthy = (wounded + hits(3.))
-            .max(max * if dungeon { 0.9 } else { recovery + 0.15 })
+            .max(
+                max * if oryx::castle(v) {
+                    0.95
+                } else if dungeon {
+                    0.9
+                } else {
+                    recovery + 0.15
+                },
+            )
             .min(max * 0.95);
         if hp < wounded {
             self.recover_until = v.tick + 60;
@@ -1511,6 +1559,7 @@ impl Brain {
         let mana = v.character.mp as f32 / v.character.stats[1] as f32;
         if tomb::on_the_brink(v) && (hp < 0.85 * max || mana < 0.8)
             || tomb::wild(v) && hp < 0.7 * max
+            || cellar::pointless(v, content)
         {
             self.preparing = true;
         } else if hp >= 0.95 * max && mana >= 0.95 {
@@ -1524,7 +1573,9 @@ impl Brain {
         let retreat = outmatched
             || self.preparing
             || v.tick < self.recover_until && !enemies.is_empty()
-            || (pressed || dungeon) && matches!(self.goal, Goal::Recover) && hp < healthy;
+            || (pressed || dungeon)
+                && matches!(self.goal, Goal::Recover)
+                && (hp < healthy || cellar::here(v) && mana < 0.9);
         let avoid: Vec<_> = enemies
             .iter()
             .filter(|enemy| !retreat && progression::outmatches(v, content, enemy))
@@ -1537,6 +1588,18 @@ impl Brain {
             .map(|e| e.position)
             .collect();
         let grid = self.navigation_grid(v, content, &avoid);
+        let retreat = retreat
+            || oryx::swamped(
+                v,
+                content,
+                &grid,
+                &enemies,
+                matches!(self.goal, Goal::Recover),
+            );
+        if retreat && oryx::castle(v) && self.entrance.distance(v.position) > 3. {
+            // Whatever lives in the Castle is ahead, and every room behind is empty.
+            perception.back = grid.steps_to(tile(self.entrance));
+        }
         let remedy = self
             .mind
             .events
@@ -1583,8 +1646,11 @@ impl Brain {
             self.boss_clear = v.time_ms;
         }
         let idle = v.time_ms - self.boss_clear > 3000;
-        perception.rush = tomb::worth_a_rush(v, idle);
-        perception.berth = tomb::berth(v, range, perception.rush);
+        perception.rush = tomb::worth_a_rush(v, idle) || cellar::dive(v, range);
+        self.ring = cellar::ring(v).or(self.ring);
+        perception.flank = cellar::here(v);
+        perception.berth =
+            tomb::berth(v, range, perception.rush).or_else(|| cellar::berth(v, range, self.ring));
         let air = self.air(v, content, &grid, &enemies, retreat);
         let mut s = Scene {
             nearest: nearest.copied(),
@@ -1596,6 +1662,8 @@ impl Brain {
             // Dungeon monsters turn twice a second; only a shot that lands within a quarter hits more than it misses.
             reach: if tomb::here(v) {
                 tomb::reach(v, range, idle)
+            } else if cellar::here(v) {
+                cellar::stand(range) / 0.8
             } else if dungeon {
                 range.min(projectile.speed * 0.025 / 0.9)
             } else {
@@ -1657,6 +1725,8 @@ impl Brain {
         if decision.item.is_none()
             && s.health < 0.65
             && dungeon
+            // Oryx takes many rests to wear down, so there potions only save lives.
+            && !cellar::here(v)
             && (v.bot_damage_3s > 150
                 || s.enemies.iter().any(|e| {
                     Self::dungeon_quest(v, e.id)
@@ -1697,6 +1767,7 @@ impl Brain {
         // Tomb they kill; elsewhere some, like Arachna's web, have to be crossed.
         let walking = decision.movement.is_some()
             && (v.character.oxygen >= 0
+                || cellar::looming(v)
                 || tomb::here(v)
                     && (tomb::looming(v) || v.projectiles.iter().any(|b| hostile(v, b.owner))));
         if s.perception.held_up
@@ -1730,6 +1801,7 @@ impl Brain {
         // Standing still can be threatened even when the held route already dodges the shot.
         if v.throws.is_empty()
             && !tomb::looming(v)
+            && !cellar::looming(v)
             && let Some(step) = decision.movement.and_then(|waypoint| {
                 runtime::held_movement(
                     &s.grid,
@@ -1745,7 +1817,8 @@ impl Brain {
         // Near the planned fight, keep weapon range from it; otherwise keep making way toward the plan.
         let engaged = s.enemies.iter().find(|e| {
             matches!(decision.goal, Goal::Fight(id) | Goal::Hunt(id) if id == e.id)
-                && e.position.distance(v.position) < s.range * 1.3
+                && e.position.distance(v.position)
+                    < if cellar::here(v) { 14. } else { s.range * 1.3 }
         });
         let aim = match engaged {
             Some(enemy) => Some(locker::stand(v, enemy.id, enemy.position, s.reach)),
@@ -2223,27 +2296,38 @@ impl Brain {
         if retreat || threatened {
             let hp = v.character.hp;
             let reachable =
-                nearest.is_some_and(|e| e.position.distance(v.position) < combat::OUT_OF_REACH);
+                (enemies.iter()).any(|e| e.position.distance(v.position) < cellar::retreat(e));
             // Live: 32 of 32 sampled Recover frames never fired. A 2012 player backing off kept shooting.
             let opponent = combat::target(v, content, grid, enemies, range, s.passes_cover);
             let pressured = threatened
                 || nearest.is_some_and(|e| e.position.distance(v.position) < range * 1.3);
             let holding = enemies.iter().any(|e| self.shield.holding(v, e, enemies));
+            let quiet = if oryx::chamber(v) {
+                oryx::QUIET
+            } else {
+                combat::OUT_OF_REACH
+            };
+            let resting = reachable
+                || oryx::chamber(v)
+                    && nearest.is_some_and(|e| e.position.distance(v.position) < quiet);
             let mut away = || {
                 if holding {
                     return self.shield.wait(v, grid, enemies);
                 }
+                if let Some(step) = grid.descend(v.position, &perception.back) {
+                    return dodge::Aim::Back(step);
+                }
                 match dodge::refuge(v, grid, enemies, |p| {
                     enemies
                         .iter()
-                        .all(|e| p.distance(e.position) >= combat::OUT_OF_REACH)
+                        .all(|e| p.distance(e.position) >= quiet.max(cellar::retreat(e)))
                 }) {
                     Some(step) => dodge::Aim::Near(step, 0.),
                     None => dodge::Aim::Away,
                 }
             };
             let aim = if retreat {
-                reachable.then(&mut away)
+                resting.then(&mut away)
             } else if let Some(blue) = remedy {
                 Some(dodge::Aim::Near(blue.position, 0.))
             } else {
@@ -2276,7 +2360,7 @@ impl Brain {
             }
             if let Some(vent) = s.air.as_ref().filter(|_| emergency) {
                 decision.movement = self.vent_step(v, content, s, vent);
-            } else if retreat && (reachable || threatened) || remedy.is_some() && pressured {
+            } else if retreat && (resting || threatened) || remedy.is_some() && pressured {
                 decision.movement = walk.step;
             }
             let potion = combat::health_potion(v, content);
@@ -2500,7 +2584,15 @@ impl Brain {
             && enemies
                 .iter()
                 .any(|e| events::objective(e.kind) && !progression::vulnerable(e));
-        if let Some(area) = event_area {
+        if let Some(oryx) = oryx::foe(v) {
+            // Between his openings, what he summons comes first.
+            let score = if progression::vulnerable(oryx) {
+                200.
+            } else {
+                97.
+            };
+            choices.push((score, Goal::Fight(oryx.id), oryx.position));
+        } else if let Some(area) = event_area {
             let (x, y) = tile(area);
             choices.push((if hiding { 20. } else { 97. }, Goal::Survey(x, y), area));
         }
@@ -2512,6 +2604,7 @@ impl Brain {
             && !hiding
             // Whatever is passed in the Tomb follows, and the next room brings two Lords.
             && !tomb
+            && !oryx::castle(v)
             // Walking on through a crowd that hits this hard ends in the middle of it.
             // Short weapons fight a crowd from its middle, so in Ocean Trench they go round it.
             && (v.character.oxygen >= 0 && range < 5.
@@ -2579,6 +2672,29 @@ impl Brain {
             };
             choices.push((97., goal, at));
         }
+        // Walking on into what is already charging ends in the middle of it; it comes by itself.
+        if oryx::castle(v)
+            && enemies.iter().any(|e| {
+                let gap = e.position.distance(v.position);
+                (range..9.).contains(&gap)
+                    && self.tracks.get(&e.id).is_some_and(|(_, _, to, _)| {
+                        let (x, y) = (v.position.x - e.position.x, v.position.y - e.position.y);
+                        to.x * x + to.y * y > 2. * gap
+                    })
+                    && shot_clear(v, grid, e.position, false)
+            })
+        {
+            let (x, y) = tile(v.position);
+            choices.push((100., Goal::Survey(x, y), v.position));
+        }
+        // The way on opens where the statues stood, once somebody is near; the last one may have died far from there.
+        if oryx::castle(v)
+            && v.quest.is_none()
+            && let Some(home) = self.shield.home()
+        {
+            let (x, y) = tile(home);
+            choices.push((97., Goal::Survey(x, y), home));
+        }
         // The statues in the entrance hall come alive once every Sarcophagus is gone and someone stands near them.
         if tomb && v.quest.is_none() {
             let (x, y) = tile(self.entrance);
@@ -2589,7 +2705,10 @@ impl Brain {
         }
         let mut greaters = Vec::new();
         for enemy in enemies {
-            if focus.is_some_and(|(id, _)| id == enemy.id) || tomb::spared(v, enemy) {
+            if focus.is_some_and(|(id, _)| id == enemy.id)
+                || tomb::spared(v, enemy)
+                || cellar::spared(v, enemy)
+            {
                 continue;
             }
             if !progression::can_fight(v, content, enemy)
@@ -2659,6 +2778,8 @@ impl Brain {
                 } else {
                     0.
                 }
+                // The insects around a commander are replaced as fast as they are shot.
+                + if enemy.kind == oryx::COMMANDER { 20. } else { 0. }
                 // His cages refill at once while he hides, but a turret gone is gone.
                 + if hiding && enemy.kind == crate::dungeon::lab::TURRET {
                     70.
@@ -3025,7 +3146,7 @@ impl Brain {
         // Keep the detour filter cheap; line of fire is checked for selected or excluded targets.
         let detour = |goal: &Goal, p: Pos| match goal {
             Goal::Venture | Goal::Revisit(..) | Goal::Explore(..) => true,
-            Goal::Survey(..) => p.distance(v.position) > 8.,
+            Goal::Survey(..) => p.distance(v.position) > oryx::approach(v),
             Goal::Hunt(_) | Goal::Fight(_) => p.distance(v.position) >= range,
             Goal::Loot(_) => p.distance(v.position) >= LOOT_REACH,
             _ => false,
@@ -3285,7 +3406,7 @@ impl Brain {
                     None
                 }
                 Goal::Gather(_) if v.position.distance(destination) < 0.7 => None,
-                Goal::Survey(..) if v.position.distance(destination) <= 8. => None,
+                Goal::Survey(..) if v.position.distance(destination) <= oryx::approach(v) => None,
                 Goal::Portal(id) if v.position.distance(destination) <= 2. => {
                     decision.journey = Some(Journey::Portal(id));
                     None
