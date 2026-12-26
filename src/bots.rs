@@ -3,13 +3,13 @@ use crate::{
     wire::{self, Packet, Reader},
     world::{
         Action, Pos, Slot,
-        view::{OutputState, PlayerView},
+        view::{OutputState, PlayerView, VisibleObject},
     },
 };
 use anyhow::{Context, Result, ensure};
 use rand::{Rng, SeedableRng, seq::IteratorRandom};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -21,12 +21,15 @@ mod composer;
 mod crowds;
 pub(crate) mod dialogue;
 mod director;
+mod dodge;
 pub(crate) use director::HUMAN_HEADROOM;
 mod entries;
 mod events;
 mod intentions;
+mod locker;
 
 mod bands;
+mod bosses;
 pub(crate) use bands::REMEMBERED as REMEMBERED_GODLANDS;
 mod holiday;
 mod persona;
@@ -42,6 +45,7 @@ mod trial_tests;
 mod realms;
 
 mod social;
+mod tomb;
 
 /// Who a bot is: identity, temperament and skill. Built from `persona::PERSONAS`.
 #[derive(Clone, Copy)]
@@ -181,6 +185,7 @@ enum Goal {
     Recover,
     Remedy(i32),
     Dodge,
+    Breathe(i16, i16),
     Fight(i32),
     Hunt(i32),
     Venture,
@@ -251,6 +256,8 @@ struct Scene<'a> {
     perception: combat::Perception,
     inspecting: bool,
     range: f32,
+    /// How far off to fight.
+    reach: f32,
     passes_cover: bool,
     health: f32,
     threatened: bool,
@@ -260,6 +267,8 @@ struct Scene<'a> {
     outmatched: bool,
     grid: Arc<Grid>,
     remedy: Option<&'a crate::world::view::VisibleObject>,
+    /// The vent to breathe at now and the way there.
+    air: Option<(TilePoint, Vec<TilePoint>)>,
 }
 struct Brain {
     draft: Option<composer::Draft>,
@@ -297,9 +306,23 @@ struct Brain {
     /// The kept cover wall, its last seen HP and when the attempt expires unless that HP drops.
     breaking: Option<(i32, i32, u64)>,
     loot_crossing: Option<i32>,
+    /// The rest of the dungeon route being walked.
+    trip: Vec<TilePoint>,
+    /// The route is taking this player through damaging ground.
+    wading: bool,
     hazard_movement: Option<Arc<Grid>>,
+    shield: bosses::Shield,
     last_aim: u64,
+    /// When a Tomb boss could last be shot.
+    boss_clear: u64,
+    /// The Sarcophagus being walked to, and where the quest arrow showed it.
+    sarcophagus: Option<(i32, Pos)>,
     previous: Pos,
+    entrance: Pos,
+    paralyzed: Option<u64>,
+    preparing: bool,
+    /// Until when to walk on through fire that held this player up.
+    pushing: u64,
     stationary: u64,
     destination: Option<Pos>,
     blocked: BTreeMap<(i16, i16), u64>,
@@ -312,7 +335,23 @@ struct Brain {
     next_snapshot: u64,
     cover: BTreeMap<TilePoint, bool>,
     breakable: BTreeSet<TilePoint>,
+    turrets: BTreeSet<TilePoint>,
+    /// Middles of the green pools seen so far.
+    pools: BTreeSet<TilePoint>,
+    /// Until when to run through green pools, because no way leads round them.
+    braving_pools: u64,
+    /// Keys and coloured doors seen in Davy Jones's Locker.
+    locks: BTreeMap<TilePoint, u16>,
     visits: BTreeMap<(i16, i16), u64>,
+    /// Extra steps a tile is worth walking round for the fire expected on it.
+    perils: HashMap<TilePoint, (u32, u64)>,
+    /// Ocean Trench vents and the enemies last seen around each.
+    vents: BTreeMap<TilePoint, u32>,
+    /// Steps to walk past vents already used, which lie behind.
+    breaths: BTreeMap<TilePoint, u32>,
+    /// The vent chosen to breathe at.
+    vent: Option<TilePoint>,
+
     companion: Option<i32>,
     calls: calls::Calls,
     entries: entries::Entries,
@@ -320,7 +359,8 @@ struct Brain {
     invitation_until: u64,
     next_decision: u64,
     recover_until: u64,
-    tracks: BTreeMap<i32, (Pos, u64, Pos)>,
+    /// Where and when each enemy was last seen, its velocity, and how fast that turns.
+    tracks: BTreeMap<i32, (Pos, u64, Pos, f32)>,
     next_teleport: u64,
     plan: plan::Plan,
     nexus_until: u64,
@@ -340,9 +380,7 @@ struct Brain {
     navigation_version: Option<(u64, u64)>,
     ground_hazards: BTreeMap<TilePoint, i32>,
     ground_protection: BTreeSet<TilePoint>,
-    crossable_hazards: BTreeSet<TilePoint>,
-    navigation_blockers: BTreeSet<TilePoint>,
-    navigation_removed: BTreeSet<TilePoint>,
+    crossable_hazards: Scratch,
     navigation_rebuilds: u64,
     navigation_reuses: u64,
     performance: Arc<Mutex<crate::performance::Window>>,
@@ -395,9 +433,18 @@ impl Brain {
             unreachable: BTreeMap::new(),
             breaking: None,
             loot_crossing: None,
+            trip: Vec::new(),
+            wading: false,
             hazard_movement: None,
+            shield: bosses::Shield::default(),
             last_aim: 0,
+            boss_clear: 0,
+            sarcophagus: None,
             previous: view.position,
+            entrance: view.position,
+            paralyzed: None,
+            preparing: false,
+            pushing: 0,
             stationary: view.tick,
             destination: None,
             blocked: BTreeMap::new(),
@@ -407,7 +454,15 @@ impl Brain {
             next_snapshot: 0,
             cover: BTreeMap::new(),
             breakable: BTreeSet::new(),
+            turrets: BTreeSet::new(),
+            pools: BTreeSet::new(),
+            braving_pools: 0,
+            locks: BTreeMap::new(),
             visits: BTreeMap::new(),
+            perils: HashMap::new(),
+            vents: BTreeMap::new(),
+            breaths: BTreeMap::new(),
+            vent: None,
             companion: None,
             calls: calls::Calls::default(),
             entries: entries::Entries::default(),
@@ -436,9 +491,7 @@ impl Brain {
             navigation_version: None,
             ground_hazards: BTreeMap::new(),
             ground_protection: BTreeSet::new(),
-            crossable_hazards: BTreeSet::new(),
-            navigation_blockers: BTreeSet::new(),
-            navigation_removed: BTreeSet::new(),
+            crossable_hazards: Scratch::default(),
             navigation_rebuilds: 0,
             navigation_reuses: 0,
             performance: Arc::default(),
@@ -490,75 +543,118 @@ impl Brain {
         let observed: BTreeMap<_, _> = v
             .objects
             .iter()
-            .filter(|o| o.blocks && !content.objects[&o.kind].enemy)
+            .filter(|o| {
+                let object = &content.objects[&o.kind];
+                o.blocks && (object.static_object || !object.enemy)
+            })
             .fold(BTreeMap::new(), |mut observed, o| {
                 *observed.entry(tile(o.position)).or_insert(false) |=
                     content.objects[&o.kind].full_occupy;
                 observed
             });
         // Only nearby observed absence clears remembered cover, not an out-of-view removal.
-        self.cover.retain(|point, _| {
-            center(*point).distance(v.position) >= 19. || observed.contains_key(point)
-        });
+        self.breakable
+            .retain(|point| hidden(v, &self.cover, *point));
+        self.locks.retain(|point, _| hidden(v, &self.cover, *point));
+        let x = tile(v.position).0;
+        let gone: Vec<_> = (self.cover.range((x - 20, 0)..(x + 21, 0)))
+            .map(|(p, _)| *p)
+            .filter(|p| !observed.contains_key(p) && !hidden(v, &self.cover, *p))
+            .collect();
+        for point in gone {
+            self.cover.remove(&point);
+        }
         self.cover.extend(observed);
         if !matches!(v.map.name.as_str(), "Realm" | "Nexus" | "Vault") {
             // Walls the bot may need to dig through; unlike `cover` this keeps enemy-flagged ones, until seen gone.
+            use crate::condition;
             let seen: BTreeSet<_> = v
                 .objects
                 .iter()
                 .filter(|o| {
-                    o.blocks && content.objects[&o.kind].destructible && progression::vulnerable(o)
+                    // Stasis passes; a wall last seen frozen by a Mystic is still the way through.
+                    o.blocks
+                        && content.objects[&o.kind].destructible
+                        && o.condition_mask.is_none_or(|m| {
+                            m & (condition::bit(condition::INVINCIBLE)
+                                | condition::bit(condition::INVULNERABLE))
+                                == 0
+                        })
                 })
                 .map(|o| tile(o.position))
                 .collect();
-            self.breakable
-                .retain(|point| center(*point).distance(v.position) >= 19. || seen.contains(point));
+            for o in v.objects.iter().filter(|_| tomb::here(v)) {
+                let pack = tomb::rough(o)
+                    && (self.turrets.iter()).all(|t| center(*t).distance(o.position) > 6.);
+                if (pack || dodge::turret(content, o)) && self.turrets.insert(tile(o.position)) {
+                    self.trip.clear();
+                }
+            }
             self.breakable.extend(seen);
         }
-        let full_occupy: BTreeSet<_> = self
-            .cover
-            .iter()
-            .filter_map(|(point, full)| full.then_some(*point))
-            .chain(
-                v.objects
-                    .iter()
-                    .filter(|o| content.objects[&o.kind].full_occupy)
-                    .map(|o| tile(o.position)),
-            )
-            .collect();
-        let mut blockers: BTreeSet<_> = self
-            .cover
-            .keys()
-            .chain(self.blocked.keys())
-            .filter(|point| **point != tile(v.position))
-            .copied()
-            .collect();
-        blockers.extend(
-            v.objects
+        let size = v.tiles.dimensions();
+        let full_occupy = Scratch::of(
+            size,
+            self.cover
                 .iter()
-                .filter(|o| o.blocks)
-                .map(|o| tile(o.position)),
+                .filter_map(|(point, full)| full.then_some(*point))
+                .chain(
+                    v.objects
+                        .iter()
+                        .filter(|o| content.objects[&o.kind].full_occupy)
+                        .map(|o| tile(o.position)),
+                ),
         );
+        let mut blockers = Scratch::of(
+            size,
+            self.cover
+                .keys()
+                .chain(self.blocked.keys())
+                .chain(&self.breakable)
+                .copied()
+                .filter(|point| *point != tile(v.position))
+                .chain(
+                    v.objects
+                        .iter()
+                        .filter(|o| o.blocks)
+                        .map(|o| tile(o.position)),
+                ),
+        );
+        for door in self.openable(v) {
+            blockers.remove(&door);
+        }
         for enemy in avoid {
             let (x, y) = tile(*enemy);
             for x in x.saturating_sub(9)..=x.saturating_add(9) {
                 for y in y.saturating_sub(9)..=y.saturating_add(9) {
-                    if center((x, y)).distance(*enemy) < 8. {
+                    if center((x, y)).distance(*enemy) < 8. && v.tiles.contains(&(x, y)) {
                         blockers.insert((x, y));
                     }
                 }
             }
         }
-        if self.mind.events.knows_blue && v.map.template.as_deref() == Some("mad-lab") {
-            for pool in v.objects.iter().filter(|p| {
-                p.kind == crate::dungeon::lab::HEXXER
-                    && ((v.position.x as i32 - p.position.x as i32).abs() >= 2
-                        || (v.position.y as i32 - p.position.y as i32).abs() >= 2)
-            }) {
-                let (x, y) = tile(pool.position);
-                for x in x.saturating_sub(1)..=x.saturating_add(1) {
-                    for y in y.saturating_sub(1)..=y.saturating_add(1) {
-                        blockers.insert((x, y));
+        if self.mind.events.knows_blue
+            && v.map.template.as_deref() == Some("mad-lab")
+            && v.character.conditions & crate::condition::bit(crate::condition::HEXED) == 0
+        {
+            let here = center(tile(v.position));
+            // Forgetting pools out of sight sent bots back and forth between a door and the room behind it.
+            self.pools.extend(
+                (v.objects.iter())
+                    .filter(|p| p.kind == crate::dungeon::lab::HEXXER)
+                    .map(|p| tile(p.position)),
+            );
+            for &(x, y) in self
+                .pools
+                .iter()
+                .filter(|_| v.time_ms >= self.braving_pools)
+            {
+                let pool = center((x, y));
+                for t in (x - 2..=x + 2).flat_map(|x| (y - 2..=y + 2).map(move |y| (x, y))) {
+                    // The pool hexes two tiles from its middle; from inside, only outward steps are open.
+                    let reach = center(t).distance(pool);
+                    if reach < 2.5 && reach <= here.distance(pool) && v.tiles.contains(&t) {
+                        blockers.insert(t);
                     }
                 }
             }
@@ -567,108 +663,81 @@ impl Brain {
         let version = v.tiles.version();
         let terrain_changed = self.navigation_version != Some(version);
         if terrain_changed {
-            self.ground_hazards = v
-                .tiles
-                .iter()
-                .filter_map(|t| Some(((t.x, t.y), content.hazards.get(&t.ground)?.max)))
-                .collect();
+            let before = self
+                .navigation
+                .as_ref()
+                .filter(|_| {
+                    self.navigation_version
+                        .is_some_and(|(id, _)| id == version.0)
+                })
+                .map(|grid| &*grid.known);
+            if before.is_none() {
+                self.ground_hazards.clear();
+            }
+            self.ground_hazards.extend(
+                v.tiles
+                    .discovered(before)
+                    .filter_map(|t| Some(((t.x, t.y), content.hazards.get(&t.ground)?.max))),
+            );
         }
-        self.ground_protection = v
+        let bridges: BTreeSet<_> = v
             .objects
             .iter()
             .filter(|o| content.objects[&o.kind].protects_ground)
             .map(|o| tile(o.position))
             .collect();
+        // Forgetting a bridge at the edge of sight turned trips back and forth across the Abyss.
+        self.ground_protection
+            .retain(|point| center(*point).distance(v.position) >= 19. || bridges.contains(point));
+        self.ground_protection.extend(bridges);
         let here = tile(v.position);
-        self.crossable_hazards = self
-            .ground_hazards
-            .keys()
-            .filter(|p| **p != here && !self.ground_protection.contains(p) && !blockers.contains(p))
-            .copied()
-            .collect();
-        blockers.extend(&self.crossable_hazards);
-        let obstacles_changed = self.navigation_blockers != blockers;
-        let terrain_reusable = self
-            .navigation
-            .as_ref()
-            .is_some_and(|grid| !terrain_changed && grid.dimensions == (v.map.width, v.map.height));
-        let equivalent = terrain_reusable
-            && self
-                .navigation
-                .as_ref()
-                .expect("reusable navigation missing")
-                .full_occupy
-                == full_occupy
-            && (!obstacles_changed || {
-                let grid = self
-                    .navigation
-                    .as_ref()
-                    .expect("reusable navigation missing");
-                let removed: BTreeSet<_> = blockers
-                    .iter()
-                    .filter(|p| grid.walkable.contains(p) || self.navigation_removed.contains(p))
-                    .copied()
-                    .collect();
-                removed == self.navigation_removed
-            });
+        self.crossable_hazards = Scratch::of(
+            size,
+            self.ground_hazards.keys().copied().filter(|p| {
+                *p != here && !self.ground_protection.contains(p) && !blockers.contains(p)
+            }),
+        );
+        for point in self.crossable_hazards.points() {
+            blockers.insert(point);
+        }
+        let mut grid = match self.navigation.take() {
+            Some(grid) if !terrain_changed => grid,
+            _ => Arc::new(Grid::terrain(v)),
+        };
         self.performance
             .lock()
             .expect("bot timings poisoned")
             .work("navigation_input", measuring);
-        if equivalent {
-            self.navigation_reuses += 1;
-            self.navigation_blockers = blockers;
-            let mut p = self.performance.lock().expect("bot timings poisoned");
-            p.count("navigation_reuses", 1);
-            p.count("equivalent_obstacle_reuses", u64::from(obstacles_changed));
-            return self
-                .navigation
-                .as_ref()
-                .expect("equivalent navigation missing")
-                .clone();
-        }
         let measuring = crate::performance::Measure::start();
-        let mut grid = if terrain_reusable {
-            let mut grid = self.navigation.take().expect("reusable navigation missing");
-            let g = Arc::make_mut(&mut grid);
-            for point in &self.navigation_removed {
-                g.walkable.insert(*point);
-            }
-            g.invalidate();
-            grid
-        } else {
-            Arc::new(Grid::terrain(v))
-        };
+        let walkable = Walkable::new(grid.known.clone(), blockers);
+        if !terrain_changed && grid.full_occupy == full_occupy && grid.walkable == walkable {
+            self.navigation_reuses += 1;
+            self.navigation = Some(grid.clone());
+            self.performance
+                .lock()
+                .expect("bot timings poisoned")
+                .count("navigation_reuses", 1);
+            return grid;
+        }
         let g = Arc::make_mut(&mut grid);
+        g.walkable = walkable;
         g.full_occupy = full_occupy;
         g.performance = self.performance.clone();
-        self.navigation_removed.clear();
-        for point in &blockers {
-            if g.walkable.remove(point) {
-                self.navigation_removed.insert(*point);
-            }
-        }
+        g.invalidate();
         {
             let mut p = self.performance.lock().expect("bot timings poisoned");
             p.work("navigation_build", measuring);
-            p.count("navigation_tiles_built", 0);
-            p.count("navigation_terrain_reuses", u64::from(terrain_reusable));
             p.count("terrain_invalidations", u64::from(terrain_changed));
-            p.count("obstacle_invalidations", u64::from(obstacles_changed));
         }
         self.navigation_rebuilds += 1;
         self.navigation_version = Some(version);
-        self.navigation_blockers = blockers;
         self.navigation = Some(grid.clone());
         grid
     }
     fn hazardous_grid(&self, grid: &Grid) -> Grid {
         let mut grid = grid.clone();
-        for point in self
-            .crossable_hazards
-            .intersection(&self.navigation_removed)
-        {
-            grid.walkable.insert(*point);
+        for point in self.crossable_hazards.points() {
+            grid.walkable.open(&point);
         }
         grid
     }
@@ -678,8 +747,12 @@ impl Brain {
         grid: &Grid,
         decision: &mut Decision,
     ) -> Result<bool> {
+        let wading = std::mem::take(&mut self.wading) && v.character.hp >= half_hp(v);
         let (x, y) = tile(v.position);
-        if !self.ground_hazards.contains_key(&(x, y)) || self.ground_protection.contains(&(x, y)) {
+        if wading
+            || !self.ground_hazards.contains_key(&(x, y))
+            || self.ground_protection.contains(&(x, y))
+        {
             return Ok(false);
         }
         let shore = (x - 8..=x + 8)
@@ -693,13 +766,185 @@ impl Brain {
         self.hazard_movement = Some(Arc::new(self.hazardous_grid(grid)));
         Ok(true)
     }
+    fn shoot(
+        &self,
+        v: &PlayerView,
+        content: &Content,
+        s: &Scene,
+        enemy: &crate::world::view::VisibleObject,
+        decision: &mut Decision,
+    ) -> Result<()> {
+        let (velocity, turn) = (self.tracks.get(&enemy.id))
+            .map_or((Pos { x: 0., y: 0. }, 0.), |track| (track.2, track.3));
+        combat::attack(
+            v,
+            content,
+            &s.grid,
+            enemy,
+            (velocity, turn),
+            &s.perception,
+            decision,
+        )
+    }
+    /// Ocean Trench: a full bar lasts 14 s and a vent refills it in 2, so leave in time, drink deep and rest only there.
+    fn air(
+        &mut self,
+        v: &PlayerView,
+        content: &Content,
+        grid: &Grid,
+        enemies: &[&crate::world::view::VisibleObject],
+        retreat: bool,
+    ) -> Option<(TilePoint, Vec<TilePoint>)> {
+        const DRAIN: f32 = 7.25;
+        let oxygen = v.character.oxygen as f32;
+        if oxygen < 0. {
+            return None;
+        }
+        let enemies = enemies
+            .iter()
+            .filter(|e| content.objects[&e.kind].xp_multiplier > 0.);
+        for vent in v
+            .objects
+            .iter()
+            .filter(|o| o.kind == crate::dungeon::trench::VENT)
+        {
+            let crowd = enemies.clone().filter(|e| {
+                let reach = if v.quest == Some(e.id) { 22. } else { 9. };
+                e.position.distance(vent.position) < reach
+            });
+            self.vents
+                .insert(tile(vent.position), crowd.count().min(8) as u32);
+        }
+        if !retreat && (self.vent.is_none() && oxygen > 60. || oxygen >= 95.) {
+            if let Some(vent) = self.vent.take()
+                && !v
+                    .objects
+                    .iter()
+                    .any(|o| v.quest == Some(o.id) && o.position.distance(v.position) < 25.)
+            {
+                // The spawn room alone has 21 vents, and taking them in turn went nowhere.
+                for near in (self.vents.keys()).filter(|p| center(**p).distance(center(vent)) < 8.)
+                {
+                    *self.breaths.entry(*near).or_insert(0) += 10;
+                }
+            }
+            return None;
+        }
+        let left = |steps: usize| oxygen - DRAIN * steps as f32 / combat::speed(v).max(1.);
+        let (vent, _, path) = grid
+            .walks_to(v.position, 200, &self.perils, |t| {
+                self.vents.contains_key(t)
+            })
+            .into_iter()
+            .min_by_key(|(vent, cost, path)| {
+                let crowd = self.vents[vent];
+                let drowning = !path.is_empty() && left(path.len()) < 5.;
+                // A longer walk to a quiet vent beats standing still in a crowd; a chosen one is kept.
+                let cost = if drowning {
+                    path.len() as u32
+                } else {
+                    cost + 6 * crowd
+                        + 8 * self.perils.get(vent).map_or(0, |p| p.0)
+                        + if retreat {
+                            0
+                        } else {
+                            self.breaths.get(vent).copied().unwrap_or(0)
+                        }
+                };
+                (
+                    drowning,
+                    !drowning && retreat && crowd > 0,
+                    cost + if self.vent == Some(*vent) { 0 } else { 25 },
+                )
+            })?;
+        let quiet = self.vents[&vent] == 0;
+        let near = path.len() <= 6 && quiet;
+        if retreat && quiet
+            || self.vent.is_some()
+            || left(path.len()) < if near { 60. } else { 35. }
+        {
+            self.vent = Some(vent);
+            return Some((vent, path));
+        }
+        None
+    }
+    /// Toward the vent, or staying on it.
+    fn vent_step(
+        &self,
+        v: &PlayerView,
+        content: &Content,
+        s: &Scene,
+        (vent, path): &(TilePoint, Vec<TilePoint>),
+    ) -> Option<Pos> {
+        let vent = center(*vent);
+        let step = s.grid.follow(v.position, path);
+        let pressed = s
+            .nearest
+            .is_some_and(|e| e.position.distance(v.position) < 8.);
+        // In some corners no dodge leads on, and bots drowned there waiting for one.
+        let stuck = step.is_some() && v.tick.saturating_sub(self.stationary) >= 10;
+        if pressed && !stuck {
+            // Drowning costs 66 HP a second, and a second on a vent buys six.
+            let haste = 1. + (70 - v.character.oxygen).max(0) as f32 / 10.;
+            let aim = Some(dodge::Aim::Vent(step.unwrap_or(vent), haste));
+            return dodge::walk(v, content, &s.grid, &s.enemies, aim, &s.perception, None).step;
+        }
+        step.or_else(|| (v.position.distance(vent) > 0.4).then_some(vent))
+    }
     /// The boss is the point of a dungeon, so a blocked route never sets it aside; Break and Explore are the fallback.
     fn dungeon_quest(v: &PlayerView, id: i32) -> bool {
-        !matches!(v.map.name.as_str(), "Realm" | "Nexus" | "Vault") && v.quest == Some(id)
+        Self::in_dungeon(v)
+            && (v.quest == Some(id)
+                || locker::lantern(v, id)
+                // No quest arrow points to Dr Terrible.
+                || v.objects
+                    .iter()
+                    .any(|o| o.id == id && o.kind == crate::dungeon::lab::BOSS))
     }
-    /// Dungeon boss hunt: the cheapest route through remembered breakable cover. Err digs the next wall.
-    fn cover_route(
+    /// In a dungeon whose boss still lives, as far as this player knows.
+    fn raiding(v: &PlayerView) -> bool {
+        Self::in_dungeon(v)
+            && (v.quest.is_some()
+                || matches!(
+                    v.map.template.as_deref(),
+                    Some("mad-lab") | Some("tomb-of-the-ancients")
+                ))
+    }
+    fn heals_quest(v: &PlayerView, content: &Content, o: &VisibleObject) -> bool {
+        v.objects.iter().any(|quest| {
+            content.objects[&quest.kind].quest
+                && quest.hp > 0
+                && quest.id != o.id
+                && quest.position.distance(o.position) < 20.
+                && (content.game.as_ref())
+                    .expect("validated GameData")
+                    .heals(o.kind, quest.kind)
+        })
+    }
+    fn in_dungeon(v: &PlayerView) -> bool {
+        !matches!(v.map.name.as_str(), "Realm" | "Nexus" | "Vault")
+    }
+    fn route(
         &self,
+        v: &PlayerView,
+        grid: &Grid,
+        done: impl Fn(&TilePoint) -> bool,
+    ) -> Option<Vec<TilePoint>> {
+        // Every square of lava entered costs about a twentieth of a player's health.
+        let covered =
+            |p: &TilePoint| (self.turrets.iter()).any(|t| center(*t).distance(center(*p)) < 6.5);
+        let through = |p: &TilePoint| {
+            // A turret's room, like others `turrets` remembers, is worth a long way round.
+            (grid.walkable.contains(p) && covered(p))
+                .then_some(8)
+                .or_else(|| self.breakable.contains(p).then_some(4))
+                .or_else(|| self.crossable_hazards.contains(p).then_some(20))
+        };
+        grid.cover_search(tile(v.position), &self.perils, through, done)
+    }
+    /// Dungeon trip: the cheapest route through remembered breakable cover. Err digs the next wall.
+    fn cover_route(
+        &mut self,
         v: &PlayerView,
         content: &Content,
         grid: &Grid,
@@ -707,15 +952,59 @@ impl Brain {
         range: f32,
         passes_cover: bool,
     ) -> Option<Result<Pos, Decision>> {
-        let (path, _) = grid.cover_path(tile(v.position), tile(destination), &self.breakable)?;
+        let (x, y) = tile(v.position);
+        let passed = self.trip.iter().take(6).rposition(|p| *p == (x, y));
+        self.trip.drain(..passed.map_or(0, |i| i + 1));
+        let finish = tile(destination);
+        let next = |p: &TilePoint| (p.0 - x).abs().max((p.1 - y).abs()) == 1;
+        // Walking beside the route is progress too; going back for its next tile and out again never ended.
+        let beside = (self.trip.iter().take(6))
+            .rposition(|p| next(p) && grid.segment(v.position, center(*p)));
+        self.trip.drain(..beside.unwrap_or(0));
+        let kept = self.trip.first().is_some_and(next)
+            && self.trip.last() == Some(&finish)
+            && (self.trip.iter()).all(|p| grid.walkable.contains(p) || !grid.known.contains(p))
+            && (self.trip.iter().take(12))
+                .filter_map(|p| self.perils.get(p))
+                .map(|p| p.0)
+                .sum::<u32>()
+                < 6;
+        if !kept {
+            self.trip = self.route(v, grid, |p| *p == finish).unwrap_or_default();
+        }
+        let path = self.trip.clone();
         let walk = path
             .iter()
             .take_while(|p| grid.walkable.contains(p))
             .count();
         if walk > 0 {
-            return Some(Ok(grid.next(v.position, center(path[walk.min(5) - 1]))?));
+            let step = grid.follow(v.position, &path[..walk]);
+            // Dodging can leave the player where the kept route's next tile cannot be entered.
+            if step.is_none() && kept {
+                self.trip.clear();
+                return self.cover_route(v, content, grid, destination, range, passes_cover);
+            }
+            return Some(Ok(step?));
         }
-        let wall = path[0];
+        let wall = *path.first()?;
+        if self.crossable_hazards.contains(&wall) {
+            let damage: i32 = path
+                .iter()
+                .map_while(|p| {
+                    self.crossable_hazards
+                        .contains(p)
+                        .then(|| self.ground_hazards[p])
+                })
+                .sum();
+            if v.character.hp - damage < half_hp(v) {
+                return None;
+            }
+            let hazardous = self.hazardous_grid(grid);
+            let step = hazardous.path_step(v.position, wall)?;
+            self.wading = true;
+            self.hazard_movement = Some(Arc::new(hazardous));
+            return Some(Ok(step));
+        }
         self.breakable.contains(&wall).then_some(())?;
         progression::clear_cover(
             v,
@@ -828,7 +1117,7 @@ impl Brain {
         ensure!(
             v.projectiles
                 .iter()
-                .all(|b| b.speed >= 0. && b.lifetime_ms > 0.),
+                .all(|b| b.spec.speed >= 0. && b.spec.lifetime > 0.),
             "projectile trajectory cannot be inferred from observation"
         );
         self.last_tick = Some(v.tick);
@@ -846,11 +1135,13 @@ impl Brain {
             self.companion = None;
             self.agreement = None;
         }
-        if self.previous.distance(v.position) > 0.15 {
+        let paralyzed = v.character.conditions & crate::content::PARALYZED != 0;
+        if self.previous.distance(v.position) > 0.15 || paralyzed {
             self.stationary = v.tick;
         }
         if v.tick.saturating_sub(self.stationary) > 30
             && let Some(destination) = self.destination
+            && !self.vents.contains_key(&tile(destination))
         {
             // Live: one bot re-chose the same unreachable tile 123 times an hour; repeats back off exponentially.
             self.stalls
@@ -1058,73 +1349,126 @@ impl Brain {
         if equipping {
             decision.item = equipment;
         }
-        let enemies: Vec<_> = v
+        let mut enemies: Vec<_> = v
             .objects
             .iter()
             .filter(|o| {
                 content.objects[&o.kind].enemy
                     && o.hp > 0
-                    && !matches!(
-                        o.kind,
-                        crate::dungeon::lab::HEXXER
-                            | crate::dungeon::lab::DEHEXXER
-                            | crate::dungeon::lab::BUBBLE
-                            | crate::dungeon::manor::GRAVE
-                    )
+                    && !crate::dungeon::lab::SCENERY.contains(&o.kind)
+                    && o.kind != crate::dungeon::manor::GRAVE
+                    && o.kind != crate::dungeon::davy::LIT
                     // A Kage Kami nobody has hit is still disguised as a grave; bots do not dig graveyards up, so players find him.
                     && !(o.kind == crate::dungeon::manor::KAGE && o.hp >= o.max_hp)
+                    && !tomb::sleeps(v, o)
             })
             .collect();
-        let perception = combat::Perception::of(&self.mind.cognition);
-        let nearest = enemies.iter().min_by(|a, b| {
+        enemies.sort_by(|a, b| {
             a.position
                 .distance(v.position)
                 .total_cmp(&b.position.distance(v.position))
         });
-        let quarry = enemies
-            .iter()
-            .filter(|enemy| {
-                progression::can_fight(v, content, enemy)
-                    && enemy.position.distance(v.position) <= 32.
-            })
-            .min_by(|a, b| {
-                a.position
-                    .distance(v.position)
-                    .total_cmp(&b.position.distance(v.position))
-            });
+        // Only a practised player knows the rhythm of a boss.
+        if self.mind.cognition.directions >= 8
+            && let Some(boss) = enemies.iter().find(|e| v.quest == Some(e.id))
+        {
+            self.shield.observe(boss, v.time_ms);
+        }
+        let mut perception = combat::Perception::of(&self.mind.cognition, self.profile.reaction);
+        if v.character.conditions & crate::content::PARALYZED == 0 || !Self::in_dungeon(v) {
+            self.paralyzed = None;
+        } else {
+            // Players know a paralysis by its length, mostly a second or less and partly over when noticed.
+            let since = *self.paralyzed.get_or_insert(v.time_ms);
+            perception.stuck = (0.8 - (v.time_ms - since) as f32 / 1000.).max(0.2);
+        }
+        let nearest = enemies.first();
+        let quarry = enemies.iter().find(|enemy| {
+            progression::can_fight(v, content, enemy) && enemy.position.distance(v.position) <= 32.
+        });
         if let Some(enemy) = quarry {
             self.hunting = Some(enemy.position);
             self.last_encounter = v.time_ms;
         }
+        // Scarabs and wild Geb outrun anything in the Realm.
+        let fastest = if tomb::here(v) { 14. } else { 8. };
         self.tracks
-            .retain(|_, (_, seen, _)| v.time_ms.saturating_sub(*seen) < 1000);
-        for enemy in enemies.iter().take(self.mind.cognition.attention) {
+            .retain(|_, (_, seen, ..)| v.time_ms.saturating_sub(*seen) < 1000);
+        for enemy in enemies
+            .iter()
+            .copied()
+            .take(self.mind.cognition.attention)
+            .chain(v.objects.iter().filter(|o| tomb::sleeps(v, o)))
+        {
             let mut velocity = Pos { x: 0., y: 0. };
-            if let Some((previous, time, _)) = self.tracks.get(&enemy.id) {
+            let mut turn = 0.;
+            if let Some((previous, time, before, turned)) = self.tracks.get(&enemy.id) {
                 let elapsed = v.time_ms.saturating_sub(*time) as f32 / 1000.;
-                if elapsed > 0. && elapsed < 1. && previous.distance(enemy.position) < elapsed * 8.
+                if elapsed > 0.
+                    && elapsed < 1.
+                    && previous.distance(enemy.position) < elapsed * fastest
                 {
                     velocity = Pos {
                         x: (enemy.position.x - previous.x) / elapsed,
                         y: (enemy.position.y - previous.y) / elapsed,
                     };
+                    // Bosses circle something, so a practised shot allows for the bend.
+                    if perception.directions >= 8
+                        && Self::in_dungeon(v)
+                        && before.x.hypot(before.y) > 1.
+                    {
+                        let (from, to) = (before.y.atan2(before.x), velocity.y.atan2(velocity.x));
+                        let half = std::f32::consts::PI;
+                        let bend = (to - from + half).rem_euclid(2. * half) - half;
+                        turn = (turned + (bend / elapsed).clamp(-3., 3.)) / 2.;
+                    }
                 }
             }
             self.tracks.insert(
                 enemy.id,
-                (enemy.position, v.time_ms, perception.velocity(velocity)),
+                (
+                    enemy.position,
+                    v.time_ms,
+                    perception.velocity(velocity),
+                    turn,
+                ),
             );
             if self.tracks.len() > 32 {
                 let first = *self.tracks.keys().next().expect("bounded tracks");
                 self.tracks.remove(&first);
             }
         }
+        // Expected fire is no reason to stand in a corridor for good.
+        if tomb::here(v)
+            && !matches!(self.goal, Goal::Recover | Goal::Wait)
+            && tomb::foe(v).is_none_or(|foe| foe.position.distance(v.position) > 20.)
+            && self.trail.front().is_some_and(|(since, from, _, _)| {
+                v.time_ms - since > 8000 && from.distance(v.position) < 3.
+            })
+        {
+            self.pushing = v.time_ms + 2500;
+        }
+        perception.held_up = v.time_ms < self.pushing && v.character.hp * 2 > v.character.stats[0];
+        perception.saving = tomb::on_the_brink(v) || self.preparing;
+        perception.drift = self.tracks.iter().map(|(id, t)| (*id, t.2)).collect();
         let weapon = content.get(v.character.items[0] as u16)?;
+        perception.spared = v
+            .objects
+            .iter()
+            .filter(|o| tomb::boss(o.kind) && tomb::spared(v, o))
+            // Two bosses can walk round together for good.
+            .filter(|_| v.time_ms - self.last_aim < 6000)
+            .map(|o| {
+                let still = Pos { x: 0., y: 0. };
+                (o.position, *perception.drift.get(&o.id).unwrap_or(&still))
+            })
+            .collect();
+        perception.spread = (weapon.arc.to_radians() * (weapon.shots - 1) as f32 / 2.).tan();
         let projectile = weapon
             .projectiles
             .get(&0)
             .context("weapon projectile missing")?;
-        let range = projectile.speed * projectile.lifetime / 10000.;
+        let range = combat::range(v, projectile);
         let health = v.character.hp as f32 / v.character.stats[0] as f32;
         let threatened = combat::clearance(v, v.position) < self.mind.cognition.pickup_clearance
             || v.throws.iter().any(|t| combat::bombed(t, v.position));
@@ -1142,28 +1486,48 @@ impl Brain {
         let (hp, max) = (v.character.hp as f32, v.character.stats[0] as f32);
         let recovery = self.profile.recovery;
         let hits = |n: f32| n * hit as f32;
-        let wounded =
-            (max * recovery).max(hits(1.5 + 5. * recovery).min(max * (0.4 + 0.5 * recovery)));
+        // Dungeon enemies wait where they are, so a hurt player walks back out and rests instead of spending potions.
+        let dungeon = Self::raiding(v);
+        let wounded = (max * recovery.max(if dungeon { 0.5 } else { 0. })).max(
+            hits(1.5 + 5. * recovery).min(
+                max * if tomb::here(v) {
+                    // Bolts land in pairs, and a paralysis takes the choice away, so the last of the health is no reserve.
+                    0.85
+                } else {
+                    0.4 + 0.5 * recovery
+                },
+            ),
+        );
         let healthy = (wounded + hits(3.))
-            .max(max * (recovery + 0.15))
+            .max(max * if dungeon { 0.9 } else { recovery + 0.15 })
             .min(max * 0.95);
         if hp < wounded {
             self.recover_until = v.tick + 60;
         }
         let outmatched = enemies.iter().any(|enemy| {
-            !progression::can_fight(v, content, enemy) && enemy.position.distance(v.position) < 8.
+            progression::outmatches(v, content, enemy) && enemy.position.distance(v.position) < 8.
         });
+        // A Tomb boss's wild last stretch takes full health and an ability to spare.
+        let mana = v.character.mp as f32 / v.character.stats[1] as f32;
+        if tomb::on_the_brink(v) && (hp < 0.85 * max || mana < 0.8)
+            || tomb::wild(v) && hp < 0.7 * max
+        {
+            self.preparing = true;
+        } else if hp >= 0.95 * max && mana >= 0.95 {
+            self.preparing = false;
+        }
         // Live: bots "backed off" in the Nexus with nothing near; away from enemies a hurt player keeps its plan while it heals.
         let pressed = enemies
             .iter()
             .any(|e| e.position.distance(v.position) < 15.);
         // A wounded player stays out of reach while enemies are in sight instead of walking back into them.
         let retreat = outmatched
+            || self.preparing
             || v.tick < self.recover_until && !enemies.is_empty()
-            || pressed && matches!(self.goal, Goal::Recover) && hp < healthy;
+            || (pressed || dungeon) && matches!(self.goal, Goal::Recover) && hp < healthy;
         let avoid: Vec<_> = enemies
             .iter()
-            .filter(|enemy| !retreat && !progression::can_fight(v, content, enemy))
+            .filter(|enemy| !retreat && progression::outmatches(v, content, enemy))
             // A level 20 does not route around the Realm quest it has chosen to take on.
             .filter(|enemy| {
                 !self
@@ -1195,6 +1559,33 @@ impl Brain {
                 "autonomous event safety observation"
             );
         }
+        // Elsewhere nothing makes a player stop beside a crowd, and rushing past works.
+        if v.character.oxygen >= 0 {
+            let foes = dodge::foes(v, content, &enemies);
+            let (x, y) = tile(v.position);
+            // Forgotten the moment it was out of sight, a crowd turned trips back and forth.
+            self.perils.retain(|p, (_, until)| {
+                v.time_ms < *until && (p.0 - x).abs().max((p.1 - y).abs()) > 14
+            });
+            for (x, y) in (x - 14..=x + 14).flat_map(|x| (y - 14..=y + 14).map(move |y| (x, y))) {
+                // A tile takes an eighth of a second to cross, and a detour of one tile is worth 2 health.
+                let steps = dodge::exposure(&foes, center((x, y))) / 16.;
+                if steps >= 1. {
+                    self.perils
+                        .insert((x, y), (steps.min(4.) as u32, v.time_ms + 30_000));
+                }
+            }
+        }
+        if tomb::foe(v).is_none_or(|foe| {
+            foe.position.distance(v.position) < range
+                && shot_clear(v, &grid, foe.position, projectile.passes_cover)
+        }) {
+            self.boss_clear = v.time_ms;
+        }
+        let idle = v.time_ms - self.boss_clear > 3000;
+        perception.rush = tomb::worth_a_rush(v, idle);
+        perception.berth = tomb::berth(v, range, perception.rush);
+        let air = self.air(v, content, &grid, &enemies, retreat);
         let mut s = Scene {
             nearest: nearest.copied(),
             quarry: quarry.copied(),
@@ -1202,6 +1593,14 @@ impl Brain {
             perception,
             inspecting,
             range,
+            // Dungeon monsters turn twice a second; only a shot that lands within a quarter hits more than it misses.
+            reach: if tomb::here(v) {
+                tomb::reach(v, range, idle)
+            } else if dungeon {
+                range.min(projectile.speed * 0.025 / 0.9)
+            } else {
+                range
+            },
             passes_cover: projectile.passes_cover,
             health,
             threatened,
@@ -1210,6 +1609,7 @@ impl Brain {
             outmatched,
             grid,
             remedy,
+            air,
         };
         if self.reflex(v, content, &s, &mut decision)? {
             return Ok((Activity::Survive, decision));
@@ -1221,8 +1621,18 @@ impl Brain {
         {
             s.perception.construct = Some(target.id);
         }
-        let (activity, mut decision) =
-            self.choose(v, content, &s, decision, now, reserved, equipping)?;
+        let (activity, mut decision) = if let Some(vent) = &s.air {
+            decision.goal = Goal::Breathe(vent.0.0, vent.0.1);
+            decision.movement = self.vent_step(v, content, &s, vent);
+            if let Some(enemy) =
+                combat::target(v, content, &s.grid, &s.enemies, s.range, s.passes_cover)
+            {
+                self.shoot(v, content, &s, enemy, &mut decision)?;
+            }
+            (Activity::Survive, decision)
+        } else {
+            self.choose(v, content, &s, decision, now, reserved, equipping)?
+        };
         if self
             .loot_crossing
             .is_some_and(|id| decision.goal != Goal::Loot(id))
@@ -1232,13 +1642,26 @@ impl Brain {
             return Ok((Activity::Survive, decision));
         }
         self.tactics(v, content, &s, &mut decision)?;
+        // The cursor walks along with the screen, so shots fired on the move need aiming from further along.
+        if let (Some(aim), Some(to)) = (&mut decision.aim, decision.movement) {
+            let (reaction, length) = (self.profile.reaction as f32, v.position.distance(to));
+            let ahead = (combat::speed(v) * reaction * 0.05).min(length) * (reaction + 1.)
+                / (2. * reaction * length.max(0.01));
+            aim.x -= (to.x - v.position.x) * ahead;
+            aim.y -= (to.y - v.position.y) * ahead;
+        }
         if decision.item.is_none() && decision.journey.is_none() && !reserved {
             decision.item = self.holiday.celebrate(v, content);
         }
-        // In a dungeon the reflex drinks only while retreating, so a hunt can sit at half health with potions unused.
+        // The boss fight is what the potions were carried for, and a crowd can outpace any retreat.
         if decision.item.is_none()
-            && s.health < 0.5
-            && v.quest.is_some_and(|id| Self::dungeon_quest(v, id))
+            && s.health < 0.65
+            && dungeon
+            && (v.bot_damage_3s > 150
+                || s.enemies.iter().any(|e| {
+                    Self::dungeon_quest(v, e.id)
+                        && e.position.distance(v.position) < combat::OUT_OF_REACH
+                }))
             && let Some((slot, heal)) = combat::health_potion(v, content)
             && v.character.stats[0] - v.character.hp >= heal
         {
@@ -1258,20 +1681,33 @@ impl Brain {
         s: &Scene,
         decision: &mut Decision,
     ) -> Result<()> {
-        if !s.threatened {
+        // A route can lead into shots that would miss a player standing still. In Ocean Trench those paralyze and in the
+        // Tomb they kill; elsewhere some, like Arachna's web, have to be crossed.
+        let walking = decision.movement.is_some()
+            && (v.character.oxygen >= 0
+                || tomb::here(v)
+                    && (tomb::looming(v) || v.projectiles.iter().any(|b| hostile(v, b.owner))));
+        if s.perception.held_up
+            || !s.threatened && !walking
+            || self.steering.is_some()
+            || self.wading
+            || s.air.is_some()
+        {
             return Ok(());
         }
-        // Standing still can be threatened even when the hunter's held route already dodges the shot.
-        // A healthy dungeon boss hunt keeps its route step too: with a dozen snakes near, dodging alone never leaves the room.
-        if (v.map.template.as_deref() == Some("realm")
-            || s.health >= 0.5
-                && matches!(decision.goal, Goal::Hunt(id) if Self::dungeon_quest(v, id)))
-            && matches!(decision.goal, Goal::Hunt(_))
-            && self
-                .travel
-                .as_ref()
-                .is_some_and(|(goal, _, _)| *goal == decision.goal)
-            && v.throws.is_empty()
+        // Lining up with a one-tile corridor takes a step too small for dodging to respect; in Ocean Trench it plans them.
+        if v.throws.is_empty()
+            && v.character.oxygen < 0
+            && s.health >= 0.5
+            && decision
+                .movement
+                .is_some_and(|step| step.distance(v.position) < 0.5)
+        {
+            return Ok(());
+        }
+        // Standing still can be threatened even when the held route already dodges the shot.
+        if v.throws.is_empty()
+            && !tomb::looming(v)
             && let Some(step) = decision.movement.and_then(|waypoint| {
                 runtime::held_movement(
                     &s.grid,
@@ -1289,28 +1725,18 @@ impl Brain {
             matches!(decision.goal, Goal::Fight(id) | Goal::Hunt(id) if id == e.id)
                 && e.position.distance(v.position) < s.range * 1.3
         });
-        let pull = match engaged {
-            Some(enemy) => Some((enemy.position, s.range)),
-            None => decision.movement.map(|step| (step, 0.)),
+        let aim = match engaged {
+            Some(enemy) => Some(locker::stand(v, enemy.id, enemy.position, s.reach)),
+            None => decision.movement.map(|step| dodge::Aim::Near(step, 0.)),
         };
         self.hazard_movement = None;
         decision.movement =
-            combat::movement(v, &s.grid, &s.enemies, pull, false, &s.perception, None);
+            dodge::walk(v, content, &s.grid, &s.enemies, aim, &s.perception, None).step;
         if decision.aim.is_none()
             && let Some(enemy) =
                 combat::target(v, content, &s.grid, &s.enemies, s.range, s.passes_cover)
         {
-            combat::attack(
-                v,
-                content,
-                &s.grid,
-                enemy,
-                self.tracks
-                    .get(&enemy.id)
-                    .map_or(Pos { x: 0., y: 0. }, |track| track.2),
-                &s.perception,
-                decision,
-            )?;
+            self.shoot(v, content, s, enemy, decision)?;
         }
         Ok(())
     }
@@ -1503,8 +1929,9 @@ impl Brain {
         };
         Ok(match owner {
             plan::Owner::Trade => {
+                // A dungeon left for a sale has to be fought again from its door.
                 if !matches!(v.map.template.as_deref(), Some("nexus") | Some("vault"))
-                    && (!peaceful || self.committed(v))
+                    && (!peaceful || self.committed(v) || Self::in_dungeon(v))
                 {
                     return Ok(Yield);
                 }
@@ -1773,23 +2200,51 @@ impl Brain {
         }
         if retreat || threatened {
             let hp = v.character.hp;
-            let incoming = combat::incoming(v);
             let reachable =
                 nearest.is_some_and(|e| e.position.distance(v.position) < combat::OUT_OF_REACH);
-            // The next shots can land before the Nexus transfer commits, even after dodging the first volley.
+            // Live: 32 of 32 sampled Recover frames never fired. A 2012 player backing off kept shooting.
+            let opponent = combat::target(v, content, grid, enemies, range, s.passes_cover);
+            let pressured = threatened
+                || nearest.is_some_and(|e| e.position.distance(v.position) < range * 1.3);
+            let holding = enemies.iter().any(|e| self.shield.holding(v, e, enemies));
+            let mut away = || {
+                if holding {
+                    return self.shield.wait(v, grid, enemies);
+                }
+                match dodge::refuge(v, grid, enemies, |p| {
+                    enemies
+                        .iter()
+                        .all(|e| p.distance(e.position) >= combat::OUT_OF_REACH)
+                }) {
+                    Some(step) => dodge::Aim::Near(step, 0.),
+                    None => dodge::Aim::Away,
+                }
+            };
+            let aim = if retreat {
+                reachable.then(&mut away)
+            } else if let Some(blue) = remedy {
+                Some(dodge::Aim::Near(blue.position, 0.))
+            } else {
+                opponent.map(|e| dodge::Aim::Near(e.position, range))
+            };
+            let mut walk = dodge::walk(v, content, grid, enemies, aim, perception, None);
+            // Only what the best walk cannot dodge counts, plus one shot nobody has seen yet.
+            let incoming = walk.hurt;
             let reserve = if incoming > 0 || retreat && reachable {
-                2 * s.hit
+                // A swarm's small hits add up faster than any single shot suggests, but those in sight are counted already.
+                let dungeon = Self::raiding(v);
+                // Live: volleys overlap in the Realm while a player is still leaving it.
+                (s.hit * if dungeon { 1 } else { 2 }).max(v.bot_damage_3s as i32 / 4 - incoming)
             } else {
                 0
             };
             let risk = incoming + reserve;
             let urgent = risk >= hp;
+            if urgent && !retreat {
+                walk = dodge::walk(v, content, grid, enemies, Some(away()), perception, None);
+            }
             let retreat = retreat || urgent;
             let emergency = retreat || remedy.is_some();
-            // Live: 32 of 32 sampled Recover frames never fired. A 2012 player backing off kept shooting.
-            let opponent = combat::target(v, content, grid, enemies, range, s.passes_cover);
-            let pressured = threatened
-                || nearest.is_some_and(|e| e.position.distance(v.position) < range * 1.3);
             if emergency {
                 decision.goal = if retreat {
                     Goal::Recover
@@ -1797,28 +2252,10 @@ impl Brain {
                     Goal::Remedy(remedy.expect("emergency remedy").id)
                 };
             }
-            if retreat && reachable || remedy.is_some() && pressured {
-                let focus = if retreat {
-                    nearest.map(|e| e.position)
-                } else if let Some(blue) = remedy {
-                    Some(blue.position)
-                } else {
-                    opponent.map(|e| e.position)
-                };
-                let spacing = if !retreat && remedy.is_some() {
-                    0.
-                } else {
-                    range
-                };
-                decision.movement = combat::movement(
-                    v,
-                    grid,
-                    enemies,
-                    focus.map(|p| (p, spacing)),
-                    retreat,
-                    perception,
-                    None,
-                );
+            if let Some(vent) = s.air.as_ref().filter(|_| emergency) {
+                decision.movement = self.vent_step(v, content, s, vent);
+            } else if retreat && (reachable || threatened) || remedy.is_some() && pressured {
+                decision.movement = walk.step;
             }
             let potion = combat::health_potion(v, content);
             let mut healing = combat::selected_heal(v, content, decision.item.as_ref());
@@ -1846,7 +2283,7 @@ impl Brain {
                     } else {
                         "under_fire_low_health"
                     })
-                } else if potion.is_none() && hp <= s.hit && !urgent {
+                } else if potion.is_none() && reachable && hp <= s.hit && !urgent {
                     Some("next_hit_lethal")
                 } else {
                     None
@@ -1882,10 +2319,14 @@ impl Brain {
                 decision.journey = Some(Journey::Nexus);
                 return Ok(true);
             }
+            // In a dungeon resting is free, so potions wait until two more hits would kill.
             if retreat
                 && decision.item.is_none()
                 && let Some((slot, heal)) = potion
                 && v.character.stats[0] - hp >= (heal as f32 * 0.35) as i32
+                && (hp <= risk + reserve
+                    || hp <= half_hp(v) && v.bot_damage_3s > 150
+                    || !Self::raiding(v))
             {
                 decision.item = Some(Action::Use {
                     slot,
@@ -1893,24 +2334,18 @@ impl Brain {
                     y: v.position.y,
                 });
             }
+            if retreat && decision.item.is_none() {
+                decision.item = combat::mend(v, content)?;
+            }
             if retreat
                 && decision.item.is_none()
+                && !perception.saving
                 && let Some(enemy) = nearest
             {
-                decision.item = combat::ability(v, content, grid, enemy)?;
+                combat::cast(v, content, grid, enemy, decision)?;
             }
             if emergency && let Some(enemy) = opponent {
-                combat::attack(
-                    v,
-                    content,
-                    grid,
-                    enemy,
-                    self.tracks
-                        .get(&enemy.id)
-                        .map_or(Pos { x: 0., y: 0. }, |track| track.2),
-                    perception,
-                    decision,
-                )?;
+                self.shoot(v, content, s, enemy, decision)?;
             }
             return Ok(emergency);
         }
@@ -1930,10 +2365,6 @@ impl Brain {
         let (nearest, quarry, range, health) = (s.nearest, s.quarry, s.range, s.health);
         let mut choices = Vec::new();
         let event_area = self.mind.events.area(v);
-        if let Some(area) = event_area {
-            let (x, y) = tile(area);
-            choices.push((97., Goal::Survey(x, y), area));
-        }
         let farmer = self.farms_godlands(v);
         let approaching_godlands = farmer && !bands::in_godlands(v, v.position);
         let reaction_distance = combat::held_distance(v, self.profile.reaction);
@@ -2039,18 +2470,106 @@ impl Brain {
         }
         // Live: level 20s heading for the Godlands or their arrow stopped for every enemy in range until the trip timed out.
         let heading = realm_quest.is_some() || choices.iter().any(|(_, g, _)| *g == Goal::Venture);
+        let tomb = tomb::here(v);
         // Grated rooms cannot stay cleared; geared players push past snakes: https://whyigame.wordpress.com/2012/05/31/rotmg-oops-1-snakes-in-a-pit/
-        let dungeon = !matches!(
-            v.map.template.as_deref(),
-            Some("realm") | Some("nexus") | Some("vault")
-        ) && v.quest.is_some();
-        let rushing = dungeon
-            && health >= 0.75
-            && v.character.level == 20
+        let dungeon = Self::raiding(v);
+        // Dr Terrible hides for 20 seconds at a time; what he left behind is the fight until he returns.
+        let hiding = v.map.template.as_deref() == Some("mad-lab")
+            && enemies
+                .iter()
+                .any(|e| events::objective(e.kind) && !progression::vulnerable(e));
+        if let Some(area) = event_area {
+            let (x, y) = tile(area);
+            choices.push((if hiding { 20. } else { 97. }, Goal::Survey(x, y), area));
+        }
+        let seasoned = v.character.level == 20
             && v.character.stats[3] >= 20
             && self.mind.cognition.directions >= 8;
+        let rushing = dungeon
+            && seasoned
+            && !hiding
+            // Whatever is passed in the Tomb follows, and the next room brings two Lords.
+            && !tomb
+            // Walking on through a crowd that hits this hard ends in the middle of it.
+            // Short weapons fight a crowd from its middle, so in Ocean Trench they go round it.
+            && (v.character.oxygen >= 0 && range < 5.
+                || dodge::exposure(&dodge::foes(v, content, enemies), v.position) < 100.)
+            && health >= 0.75;
+        // Nothing dies while it is being healed, so the quest's healers go first, one at a time and the weakest soonest.
+        let healers: Vec<_> = enemies
+            .iter()
+            .filter(|e| tomb && progression::vulnerable(e) && Self::heals_quest(v, content, e))
+            .collect();
+        let weakest = |foes: &[&&VisibleObject]| {
+            let rank = |e: &VisibleObject| {
+                e.position.distance(v.position) + 10. * e.hp as f32 / e.max_hp as f32
+                    - if self.goal == Goal::Fight(e.id) {
+                        5.
+                    } else {
+                        0.
+                    }
+            };
+            foes.iter()
+                .min_by(|a, b| rank(a).total_cmp(&rank(b)))
+                .map(|e| (e.id, e.position))
+        };
+        let foe = enemies
+            .iter()
+            .find(|e| tomb::boss(e.kind) && !tomb::spared(v, e));
+        let urgent: Vec<_> = enemies
+            .iter()
+            .filter(|e| {
+                tomb && progression::vulnerable(e)
+                    && tomb::urgent(v, foe.is_some(), e, range)
+                    && grid.walkable.contains(&tile(e.position))
+                    && shot_clear(v, grid, e.position, s.passes_cover)
+            })
+            .collect();
+        let focus = weakest(&urgent)
+            .or_else(|| weakest(&healers))
+            .or_else(|| foe.map(|e| (e.id, e.position)));
+        // A boss set aside loses the quest arrow too, even if it only walked out of sight.
+        let essential = |goal: &Goal| {
+            matches!(goal, Goal::Hunt(id) | Goal::Fight(id)
+            if Self::dungeon_quest(v, *id)
+                || tomb
+                    && v.objects.iter().find(|o| o.id == *id).is_none_or(|o| {
+                        content.objects[&o.kind].quest || Self::heals_quest(v, content, o)
+                    }))
+        };
+        // The arrow jumps to whichever Sarcophagus is nearer; following it, bots walked back and forth between two for good.
+        self.sarcophagus = self.sarcophagus.filter(|(id, at)| {
+            v.quest.is_some()
+                && (at.distance(v.position) > 12. || v.objects.iter().any(|o| o.id == *id))
+        });
+        if tomb && self.sarcophagus.is_none() {
+            self.sarcophagus = (v.objects.iter())
+                .find(|o| v.quest == Some(o.id) && !tomb::boss(o.kind))
+                .map(|o| (o.id, o.position));
+        }
+        let elsewhere = self.sarcophagus.filter(|(id, _)| v.quest != Some(*id));
+        if let Some((id, at)) = elsewhere {
+            let (x, y) = tile(at);
+            let goal = if v.objects.iter().any(|o| o.id == id) {
+                Goal::Hunt(id)
+            } else {
+                Goal::Survey(x, y)
+            };
+            choices.push((97., goal, at));
+        }
+        // The statues in the entrance hall come alive once every Sarcophagus is gone and someone stands near them.
+        if tomb && v.quest.is_none() {
+            let (x, y) = tile(self.entrance);
+            choices.push((97., Goal::Survey(x, y), self.entrance));
+        }
+        if let Some((id, position)) = focus {
+            choices.push((200., Goal::Fight(id), position));
+        }
         let mut greaters = Vec::new();
         for enemy in enemies {
+            if focus.is_some_and(|(id, _)| id == enemy.id) || tomb::spared(v, enemy) {
+                continue;
+            }
             if !progression::can_fight(v, content, enemy)
                 || (events::shared(v.map.template.as_deref())
                     || content.objects[&enemy.kind].encounter)
@@ -2068,10 +2587,26 @@ impl Brain {
                 continue;
             }
             let d = enemy.position.distance(v.position);
-            if event_area.is_some() && !events::objective(enemy.kind) && d > range {
+            // Lil' Ghost Pirates rise again where they fall; the rest only trap a runner once they give chase.
+            if locker::locked(v)
+                && (enemy.kind == locker::LIL_GHOST_PIRATE
+                    || d > 10.
+                    || !grid.segment(v.position, enemy.position))
+            {
+                continue;
+            }
+            if event_area.is_some() && !hiding && !events::objective(enemy.kind) && d > range {
                 continue;
             }
             let protected = !progression::vulnerable(enemy);
+            if bosses::spared(enemy.kind, enemies) {
+                continue;
+            }
+            // Running past what hurts brings all of it along to the next room.
+            let hard_hitting = content.objects[&enemy.kind]
+                .projectiles
+                .values()
+                .any(|p| combat::cost(v, p.max, p.armor_piercing) * 25 > v.character.stats[0]);
             // Travellers shoot what is below their band in passing instead of stopping for it.
             let passing = heading
                 && (approaching_godlands && !bands::in_godlands(v, enemy.position)
@@ -2082,16 +2617,29 @@ impl Brain {
                 + if d < range
                     && !passing
                     && (!dungeon
-                        || !rushing && content.objects[&enemy.kind].xp_multiplier > 0.
-                        || v.quest == Some(enemy.id))
+                        // Going round to an enemy behind cover undid the trip's last steps, over and over.
+                        || (!rushing || hard_hitting && v.quest.is_some())
+                            && content.objects[&enemy.kind].xp_multiplier > 0.
+                            && shot_clear(v, grid, enemy.position, s.passes_cover)
+                        || Self::dungeon_quest(v, enemy.id)
+                        || bosses::stray(enemy.kind, enemies))
                 {
                     60. + (enemy.max_hp as f32).sqrt().min(20.)
                 } else {
                     0.
                 }
                 // Live: bots at a Cube God shot its Overseers for minutes; the chosen quest is the fight.
-                + if d < range && realm_quest == Some(Goal::Hunt(enemy.id)) {
+                + if d < range
+                    && (realm_quest == Some(Goal::Hunt(enemy.id))
+                        || Self::dungeon_quest(v, enemy.id))
+                {
                     30.
+                } else {
+                    0.
+                }
+                // His cages refill at once while he hides, but a turret gone is gone.
+                + if hiding && enemy.kind == crate::dungeon::lab::TURRET {
+                    70.
                 } else {
                     0.
                 };
@@ -2101,8 +2649,10 @@ impl Brain {
             }
             // Live: Greater snakes stand just past a sword's reach and deal most of a grate room's damage; they die before the push goes on.
             if dungeon
-                && v.map.template.as_deref() == Some("snake-pit")
-                && content.objects[&enemy.kind].name.starts_with("Greater Pit")
+                && (v.map.template.as_deref() == Some("snake-pit")
+                    && content.objects[&enemy.kind].name.starts_with("Greater Pit")
+                    // It would follow to the next vent, where a player has to stand still.
+                    || content.objects[&enemy.kind].name == "Giant Squid" && range >= 5.)
                 && d < range * 2.
             {
                 greaters.push(enemy.id);
@@ -2137,16 +2687,19 @@ impl Brain {
             {
                 choices.push((110., Goal::Hunt(enemy.id), enemy.position));
             }
-            // Stheno's shield cannot prevent approaching the quest that wakes her encounter.
+            // Davy cannot be hurt while any of his lanterns is out.
+            if enemy.kind == crate::dungeon::davy::UNLIT {
+                choices.push((130. - d, Goal::Fight(enemy.id), enemy.position));
+            }
+            // Most dungeon bosses sleep shielded until someone comes near, and shield again between attacks.
             if v.quest == Some(enemy.id)
+                && elsewhere.is_none()
                 && !veteran_realm
-                && (!protected || v.map.template.as_deref() == Some("snake-pit"))
+                && (!protected || Self::in_dungeon(v) && !locker::locked(v))
                 && (v.character.level >= 3 || d <= 48.)
             {
                 choices.push((
-                    if v.map.template.as_deref() == Some("snake-pit")
-                        || events::shared(v.map.template.as_deref())
-                    {
+                    if Self::in_dungeon(v) {
                         97.
                     } else if v.map.template.as_deref() == Some("realm") {
                         70. + self.profile.resources
@@ -2465,16 +3018,14 @@ impl Brain {
                 choice.2 = to;
             }
             let offered = choices.iter().find(|(_, g, _)| *g == kept).map(|c| c.2);
+            let boss = essential(&kept);
             if v.time_ms >= deadline
+                && !boss
                 && !(matches!(kept, Goal::Hunt(_) | Goal::Fight(_))
                     && offered.is_some_and(can_shoot))
             {
                 self.travel = None;
-                let boss =
-                    matches!(kept, Goal::Hunt(id) | Goal::Fight(id) if Self::dungeon_quest(v, id));
-                if let Goal::Hunt(id) | Goal::Fight(id) | Goal::Loot(id) = kept
-                    && !boss
-                {
+                if let Goal::Hunt(id) | Goal::Fight(id) | Goal::Loot(id) = kept {
                     self.unreachable.insert(id, v.time_ms + 300_000);
                 }
                 if matches!(kept, Goal::Hunt(_) | Goal::Fight(_)) {
@@ -2503,6 +3054,7 @@ impl Brain {
                         || !(detour(g, *p) || approaching && matches!(g, Goal::Fight(_)))
                         || matches!(g, Goal::Loot(_)) && !matches!(kept, Goal::Loot(_))
                         || Some(g) == realm_quest.as_ref()
+                        || matches!(g, Goal::Hunt(id) if Self::dungeon_quest(v, *id))
                         || matches!(g, Goal::Fight(id) if greaters.contains(id))
                 });
             }
@@ -2516,7 +3068,9 @@ impl Brain {
         }
         self.unreachable.retain(|_, until| v.time_ms < *until);
         choices.retain(|(_, g, p)| match g {
-            Goal::Hunt(id) | Goal::Fight(id) => !self.unreachable.contains_key(id) || can_shoot(*p),
+            Goal::Hunt(id) | Goal::Fight(id) => {
+                essential(g) || !self.unreachable.contains_key(id) || can_shoot(*p)
+            }
             // A single kite past weapon range is not a disengagement; pick up nearby loot without a detour.
             Goal::Loot(id) => {
                 !self.unreachable.contains_key(id) && (!fighting_nearby || !detour(g, *p))
@@ -2524,16 +3078,43 @@ impl Brain {
             _ => true,
         });
         let mut explore_objective = None;
+        // Without a quest arrow the boss has to be found; a healthy player runs on past what it can dodge.
+        let searching =
+            dungeon && seasoned && v.quest.is_none() && event_area.is_none() && health >= 0.7;
+        if event_area.is_some() && matches!(self.travel, Some((Goal::Explore(..), ..))) {
+            self.travel = None;
+        }
         // Exploration's maximum score is 20; a clear higher-ranked route makes its full-map search irrelevant.
         // A farmer with ground ahead waits where it stands; wandering would lead those who follow walkers nowhere.
         if leg.is_none()
-            && !choices.iter().any(|(score, goal, position)| {
-                score + if *goal == self.goal { 8. } else { 0. } > 20.
-                    && !self.blocked.contains_key(&tile(*position))
-                    && grid.segment(v.position, *position)
-            })
+            && (searching
+                || !choices.iter().any(|(score, goal, position)| {
+                    score + if *goal == self.goal { 8. } else { 0. } > 20.
+                        && !self.blocked.contains_key(&tile(*position))
+                        && grid.segment(v.position, *position)
+                }))
         {
-            if let Goal::Explore(x, y) = self.goal
+            if Self::in_dungeon(v) {
+                let unseen =
+                    |p: &TilePoint| !grid.known.contains(p) && !self.blocked.contains_key(p);
+                // Two edges equally far off would otherwise take turns.
+                let kept = match self.goal {
+                    Goal::Explore(x, y) if unseen(&(x, y)) => self.route(v, grid, |p| *p == (x, y)),
+                    _ => None,
+                };
+                let edge = self
+                    .unlocked(v, grid)
+                    .or_else(|| kept.or_else(|| self.route(v, grid, unseen))?.pop());
+                if let Some((x, y)) = edge {
+                    choices.push((
+                        if searching { 60. } else { 12. },
+                        Goal::Explore(x, y),
+                        center((x, y)),
+                    ));
+                } else if !self.pools.is_empty() && v.quest.is_none() {
+                    self.braving_pools = v.time_ms + 30_000;
+                }
+            } else if let Goal::Explore(x, y) = self.goal
                 && tile(v.position) != (x, y)
                 && grid.walkable.contains(&(x, y))
                 && !self.blocked.contains_key(&(x, y))
@@ -2555,35 +3136,38 @@ impl Brain {
                         && reachable.contains(t)
                 });
                 let next = self.nexus_explore_objective.or_else(|| {
+                    let frontier = grid.frontier_tiles();
+                    let worse = |a: &TilePoint, b: &TilePoint| {
+                        (frontier.contains(a).cmp(&frontier.contains(b)))
+                            .then_with(|| self.visits.get(b).cmp(&self.visits.get(a)))
+                            .then_with(|| {
+                                let value = |t| {
+                                    let p = center(t);
+                                    quarry.map_or_else(
+                                        || {
+                                            (p.x - v.position.x) * self.heading.cos()
+                                                + (p.y - v.position.y) * self.heading.sin()
+                                        },
+                                        |enemy| -p.distance(enemy.position),
+                                    )
+                                };
+                                value(*a).total_cmp(&value(*b))
+                            })
+                            .is_le()
+                    };
                     reachable
-                        .iter()
-                        .copied()
+                        .points()
                         .filter(|t| {
                             let distance = center(*t).distance(v.position);
                             !self.blocked.contains_key(t)
-                                && self.crowd.bands.survivable(v, center(*t))
                                 && distance > 3.
                                 && (!nexus || distance < 24.)
                         })
-                        .max_by(|a, b| {
-                            let frontier = |t| grid.frontier(t, v.map.width, v.map.height);
-                            let priority = frontier(*a)
-                                .cmp(&frontier(*b))
-                                .then_with(|| self.visits.get(b).cmp(&self.visits.get(a)));
-                            if !priority.is_eq() {
-                                return priority;
-                            }
-                            let value = |t| {
-                                let p = center(t);
-                                quarry.map_or_else(
-                                    || {
-                                        (p.x - v.position.x) * self.heading.cos()
-                                            + (p.y - v.position.y) * self.heading.sin()
-                                    },
-                                    |enemy| -p.distance(enemy.position),
-                                )
-                            };
-                            value(*a).total_cmp(&value(*b))
+                        // Asking of every tile whether it is survivable cost more than the search itself.
+                        .fold(None, |best, t| {
+                            let better = best.is_none_or(|best| worse(&best, &t))
+                                && self.crowd.bands.survivable(v, center(t));
+                            if better { Some(t) } else { best }
                         })
                 });
                 if let Some(objective) = next {
@@ -2624,14 +3208,19 @@ impl Brain {
             } else {
                 None
             };
-            if shortcut.is_none() && self.blocked.contains_key(&tile(destination)) {
+            let boss = essential(&goal);
+            if shortcut.is_none() && !boss && self.blocked.contains_key(&tile(destination)) {
                 if self.agreement.as_ref().is_some_and(|a| a.waiting.is_some()) {
                     return Ok(decision);
                 }
                 continue;
             }
             let combat = matches!(goal, Goal::Fight(_) | Goal::Hunt(_));
-            let can_engage = combat && can_shoot(destination);
+            // Between Ruthven's openings, keep off him instead of standing in his bats.
+            let holding = enemies
+                .iter()
+                .any(|e| goal == Goal::Hunt(e.id) && self.shield.holding(v, e, enemies));
+            let can_engage = holding || combat && can_shoot(destination);
             // Hermit and his tentacles stand in water nobody can enter; walk to where they are in reach.
             let destination = if combat && !can_engage {
                 grid.beside(v.position, destination, range * 0.9)
@@ -2645,9 +3234,10 @@ impl Brain {
                 detour(&goal, destination)
             };
             let routed = match goal {
-                Goal::Hunt(quest)
-                    if shortcut.is_none() && !can_engage && Self::dungeon_quest(v, quest) =>
-                {
+                Goal::Hunt(_) | Goal::Fight(_) if boss && shortcut.is_none() && !can_engage => {
+                    self.cover_route(v, content, grid, destination, range, s.passes_cover)
+                }
+                Goal::Explore(..) | Goal::Survey(..) if Self::in_dungeon(v) => {
                     self.cover_route(v, content, grid, destination, range, s.passes_cover)
                 }
                 _ => None,
@@ -2679,7 +3269,9 @@ impl Brain {
                     None
                 }
                 // Live: unthreatened bots strafed out of weapon range and walked back, over and over; 2012 players stood and shot.
-                Goal::Fight(_) | Goal::Hunt(_) if can_engage && combat::undisturbed(v, enemies) => {
+                Goal::Fight(_) | Goal::Hunt(_)
+                    if can_engage && !Self::in_dungeon(v) && combat::undisturbed(v, enemies) =>
+                {
                     // A target strolls about a tile between decisions; leave that much reach to spare.
                     let slack = v.position.distance(destination) - (range - 1.5);
                     (slack > 0.75)
@@ -2702,27 +3294,42 @@ impl Brain {
                         },
                         |(_, heading)| heading,
                     );
-                    let movement = combat::movement(
+                    let aim = if holding {
+                        self.shield.wait(v, grid, enemies)
+                    } else {
+                        // A short weapon never reaches a target that backs away unless it is met where it is going.
+                        let ahead = match self.tracks.get(&target) {
+                            // Priests circle a Sarcophagus faster than anyone trailing them can catch up.
+                            Some(track) if tomb => combat::meeting(v, content, destination, track),
+                            Some(track) => Pos {
+                                x: destination.x + track.2.x * 0.5,
+                                y: destination.y + track.2.y * 0.5,
+                            },
+                            None => destination,
+                        };
+                        locker::stand(v, target, ahead, s.reach)
+                    };
+                    let movement = dodge::walk(
                         v,
+                        content,
                         grid,
                         enemies,
-                        Some((destination, range)),
-                        false,
+                        Some(aim),
                         perception,
                         Some(combat::Steering {
                             heading,
-                            distance: (combat::speed(v) * self.profile.reaction as f32 * 0.05
-                                + 0.5)
-                                .max(1.25),
-                            clearance: self.mind.cognition.pickup_clearance,
                             cohesion: train
                                 .as_ref()
                                 .filter(|t| t.aboard && t.members.len() >= 2)
                                 .map(|t| t.centre),
                         }),
-                    );
-                    self.steering =
-                        movement.map(|p| (target, (p.y - v.position.y).atan2(p.x - v.position.x)));
+                    )
+                    .step;
+                    self.steering = Some((
+                        target,
+                        movement
+                            .map_or(heading, |p| (p.y - v.position.y).atan2(p.x - v.position.x)),
+                    ));
                     movement
                 }
                 Goal::Follow(_) if v.position.distance(destination) < crowds::FOLLOW_REACH => None,
@@ -2759,7 +3366,7 @@ impl Brain {
                     }
                     None
                 }
-                Goal::Hunt(_) if routed.is_some() => routed,
+                _ if routed.is_some() => routed,
                 _ => match if matches!(goal, Goal::Hunt(_) | Goal::Venture | Goal::Survey(..)) {
                     grid.towards_kept(v.position, destination, &mut self.edge)
                 } else {
@@ -2790,14 +3397,14 @@ impl Brain {
                             return Ok(clearing);
                         }
                         // An unreachable trip stays set aside long enough for the bot to do something else.
-                        let boss = matches!(goal, Goal::Hunt(id) | Goal::Fight(id) if Self::dungeon_quest(v, id));
-                        let aside = if boss {
-                            100
-                        } else if travelling && !matches!(goal, Goal::Loot(_)) {
-                            6000
-                        } else {
-                            100
-                        };
+                        let aside =
+                            if boss || matches!(goal, Goal::Explore(..)) && Self::in_dungeon(v) {
+                                100
+                            } else if travelling && !matches!(goal, Goal::Loot(_)) {
+                                6000
+                            } else {
+                                100
+                            };
                         // Cover on the route to the boss is dug through, not set aside, whatever a Fight on it found;
                         // a blocked tile would also keep the hole closed once the wall is gone.
                         let cover = self.breakable.contains(&tile(destination))
@@ -2930,21 +3537,14 @@ impl Brain {
             decision.movement = movement;
             if (self.agreement.is_some()
                 && matches!(decision.goal, Goal::Follow(_) | Goal::Gather(_))
-                || matches!(decision.goal, Goal::Survey(..) | Goal::Venture))
+                || matches!(
+                    decision.goal,
+                    Goal::Survey(..) | Goal::Venture | Goal::Explore(..)
+                ))
                 && let Some(enemy) =
                     combat::target(v, content, grid, enemies, range, s.passes_cover)
             {
-                combat::attack(
-                    v,
-                    content,
-                    grid,
-                    enemy,
-                    self.tracks
-                        .get(&enemy.id)
-                        .map_or(Pos { x: 0., y: 0. }, |track| track.2),
-                    perception,
-                    &mut decision,
-                )?;
+                self.shoot(v, content, s, enemy, &mut decision)?;
             }
             if let Goal::Fight(id) | Goal::Hunt(id) = decision.goal {
                 let enemy = enemies
@@ -2953,24 +3553,15 @@ impl Brain {
                     .copied()
                     .context("selected enemy missing")?;
                 let enemy = if matches!(decision.goal, Goal::Hunt(_))
-                    && v.position.distance(enemy.position) >= range
+                    && (v.position.distance(enemy.position) >= range
+                        || !progression::vulnerable(enemy))
                 {
                     combat::target(v, content, grid, enemies, range, s.passes_cover)
                 } else {
                     Some(enemy)
                 };
                 if let Some(enemy) = enemy {
-                    combat::attack(
-                        v,
-                        content,
-                        grid,
-                        enemy,
-                        self.tracks
-                            .get(&enemy.id)
-                            .map_or(Pos { x: 0., y: 0. }, |track| track.2),
-                        perception,
-                        &mut decision,
-                    )?;
+                    self.shoot(v, content, s, enemy, &mut decision)?;
                 }
             }
             // A crowd fighting gods advertises itself, as 2012 trains did with "train here".
@@ -3030,18 +3621,22 @@ fn sight(
     endpoint: Option<i32>,
 ) -> bool {
     let steps = (v.position.distance(target) * 8.).ceil().max(1.) as u32;
+    let mut last = None;
     (0..=steps).all(|step| {
         let f = step as f32 / steps as f32;
         let point = tile(Pos {
             x: v.position.x + (target.x - v.position.x) * f,
             y: v.position.y + (target.y - v.position.y) * f,
         });
-        grid.known.contains(&point)
-            && (passes_cover
-                || !v
-                    .objects
-                    .iter()
-                    .any(|o| o.blocks && Some(o.id) != endpoint && tile(o.position) == point))
+        last.replace(point) == Some(point)
+            || grid.known.contains(&point)
+                && (passes_cover
+                    // An enemy pressed against a wall is hit by what reaches the wall.
+                    || Brain::in_dungeon(v) && point == tile(target)
+                    || !v
+                        .objects
+                        .iter()
+                        .any(|o| o.blocks && Some(o.id) != endpoint && tile(o.position) == point))
     })
 }
 fn own(v: &PlayerView, slot: usize) -> Slot {
@@ -3052,10 +3647,27 @@ fn own(v: &PlayerView, slot: usize) -> Slot {
     }
 }
 type TilePoint = (i16, i16);
+/// Whether something remembered at this tile could have gone without the player seeing it.
+fn hidden(v: &PlayerView, walls: &BTreeMap<TilePoint, bool>, point: TilePoint) -> bool {
+    let (from, to) = (v.position, center(point));
+    let distance = from.distance(to);
+    let steps = (distance * 2.) as i32;
+    distance >= 19.
+        || v.map.dark_rooms
+            && (1..steps).any(|step| {
+                let f = step as f32 / steps as f32;
+                let between = tile(Pos {
+                    x: from.x + (to.x - from.x) * f,
+                    y: from.y + (to.y - from.y) * f,
+                });
+                between != point && walls.contains_key(&between)
+            })
+}
 fn half_hp(v: &PlayerView) -> i32 {
     (v.character.stats[0] + 1) / 2
 }
 mod movement;
+use crate::navigation::{Scratch, Walkable};
 use movement::Grid;
 
 pub(crate) mod runtime;

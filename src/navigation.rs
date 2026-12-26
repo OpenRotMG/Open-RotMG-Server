@@ -122,11 +122,7 @@ impl<P: Page> Bits<P> {
             return None;
         }
         let (x, y) = (x as usize, y as usize);
-        Some((
-            x / SIDE * (self.dimensions.1 as usize).div_ceil(SIDE) + y / SIDE,
-            x % SIDE,
-            1 << (y % SIDE),
-        ))
+        Some((x / SIDE * self.tall() + y / SIDE, x % SIDE, 1 << (y % SIDE)))
     }
     pub(crate) fn contains(&self, point: &Point) -> bool {
         self.address(*point).is_some_and(|(page, word, bit)| {
@@ -139,13 +135,61 @@ impl<P: Page> Bits<P> {
         let (page, word, bit) = self
             .address(point)
             .expect("knowledge outside navigation geometry");
-        let p = self.pages[page].get_or_insert_with(P::zero);
-        if p[word] & bit != 0 {
-            return false;
+        self.add(page, word, bit) != 0
+    }
+    /// The points on the map; whatever lies off it is dropped.
+    pub(crate) fn of(dimensions: (i32, i32), points: impl IntoIterator<Item = Point>) -> Self {
+        let mut bits = Self::new(dimensions);
+        for point in points {
+            if let Some((page, word, bit)) = bits.address(point) {
+                bits.add(page, word, bit);
+            }
         }
-        p.edit()[word] |= bit;
-        self.len += 1;
-        true
+        bits
+    }
+    fn word(&self, page: usize, word: usize) -> u64 {
+        self.pages[page].as_ref().map_or(0, |p| p[word])
+    }
+    /// Which of `bits` were missing.
+    fn add(&mut self, page: usize, word: usize, bits: u64) -> u64 {
+        let fresh = bits & !self.word(page, word);
+        if fresh != 0 {
+            self.pages[page].get_or_insert_with(P::zero).edit()[word] |= fresh;
+            self.len += fresh.count_ones() as usize;
+        }
+        fresh
+    }
+    fn tall(&self) -> usize {
+        (self.dimensions.1 as usize).div_ceil(SIDE).max(1)
+    }
+    /// Points beside a missing one; there is nothing to miss off the map.
+    pub(crate) fn edge(&self) -> Scratch {
+        let (width, height) = (self.dimensions.0 as usize, self.dimensions.1 as usize);
+        let tall = self.tall();
+        let filled = |x: usize, page: usize| {
+            if x >= width || page >= tall {
+                return !0;
+            }
+            let outside = if (page + 1) * SIDE > height {
+                !0 << (height % SIDE)
+            } else {
+                0
+            };
+            self.word(x / SIDE * tall + page, x % SIDE) | outside
+        };
+        let mut edge = Scratch::new(self.dimensions);
+        for index in (0..self.pages.len()).filter(|i| self.pages[*i].is_some()) {
+            for word in 0..SIDE {
+                let (x, y) = (index / tall * SIDE + word, index % tall);
+                let own = filled(x, y);
+                let inside = filled(x.wrapping_sub(1), y)
+                    & filled(x + 1, y)
+                    & (own << 1 | filled(x, y.wrapping_sub(1)) >> 63)
+                    & (own >> 1 | filled(x, y + 1) << 63);
+                edge.add(index, word, self.word(index, word) & !inside);
+            }
+        }
+        edge
     }
     pub(crate) fn remove(&mut self, point: &Point) -> bool {
         let Some((page, word, bit)) = self.address(*point) else {
@@ -165,8 +209,12 @@ impl<P: Page> Bits<P> {
         self.len
     }
     pub(crate) fn points(&self) -> impl Iterator<Item = Point> + '_ {
+        self.beyond(None)
+    }
+    /// The points missing from an earlier copy.
+    fn beyond<'a>(&'a self, before: Option<&'a Self>) -> impl Iterator<Item = Point> + 'a {
         // Column words retain the observation API's x/y ordering without sorting snapshots.
-        let tall = (self.dimensions.1 as usize).div_ceil(SIDE).max(1);
+        let tall = self.tall();
         self.pages
             .chunks(tall)
             .enumerate()
@@ -174,7 +222,8 @@ impl<P: Page> Bits<P> {
             .flat_map(move |(cx, column)| {
                 (0..SIDE).flat_map(move |x| {
                     column.iter().enumerate().flat_map(move |(cy, page)| {
-                        let mut bits = page.as_ref().map_or(0, |p| p[x]);
+                        let mut bits = page.as_ref().map_or(0, |p| p[x])
+                            & !before.map_or(0, |b| b.word(cx * tall + cy, x));
                         std::iter::from_fn(move || {
                             if bits == 0 {
                                 return None;
@@ -192,6 +241,15 @@ impl<P: Page> Bits<P> {
             + self.pages.iter().filter(|p| p.is_some()).count() * SIDE * 8
     }
 }
+impl<P: Page> PartialEq for Bits<P> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && self.dimensions == other.dimensions
+            && (0..self.pages.len())
+                .filter(|i| self.pages[*i].is_some())
+                .all(|i| (0..SIDE).all(|word| self.word(i, word) == other.word(i, word)))
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct Tiles {
@@ -199,12 +257,13 @@ pub(crate) struct Tiles {
     known: Mask,
     id: u64,
     revision: u64,
-    walkable: usize,
+    walkable: Mask,
 }
 impl Tiles {
     pub(crate) fn new(geometry: Arc<Geometry>, points: impl IntoIterator<Item = Point>) -> Self {
         let mut result = Self {
             known: Mask::new(geometry.dimensions),
+            walkable: Mask::new(geometry.dimensions),
             geometry: Some(geometry.clone()),
             id: identity(),
             ..Self::default()
@@ -228,7 +287,9 @@ impl Tiles {
         );
         for point in points {
             assert!(self.known.insert(point), "navigation tile discovered twice");
-            self.walkable += usize::from(geometry.tile(point).ground_speed > 0.);
+            if geometry.tile(point).ground_speed > 0. {
+                self.walkable.insert(point);
+            }
         }
         self.revision = self
             .revision
@@ -248,7 +309,14 @@ impl Tiles {
         self.known.points()
     }
     pub(crate) fn iter(&self) -> impl Iterator<Item = Tile> + '_ {
-        self.known.points().map(|p| {
+        self.discovered(None)
+    }
+    /// The tiles missing from an earlier copy.
+    pub(crate) fn discovered<'a>(
+        &'a self,
+        before: Option<&'a Self>,
+    ) -> impl Iterator<Item = Tile> + 'a {
+        self.known.beyond(before.map(|b| &b.known)).map(|p| {
             self.geometry
                 .as_ref()
                 .expect("known terrain has no geometry")
@@ -274,18 +342,10 @@ impl Tiles {
             .dimensions
     }
     pub(crate) fn allocated_bytes(&self) -> usize {
-        self.known.allocated_bytes()
+        self.known.allocated_bytes() + self.walkable.allocated_bytes()
     }
-    fn walkable(&self, p: &Point) -> bool {
-        // Geometry is shared, but unseen cells must not influence any navigation answer.
-        self.contains(p)
-            && self
-                .geometry
-                .as_ref()
-                .expect("known terrain has no geometry")
-                .tile(*p)
-                .ground_speed
-                > 0.
+    pub(crate) fn edge(&self) -> Scratch {
+        self.known.edge()
     }
 }
 impl serde::Serialize for Tiles {
@@ -297,29 +357,97 @@ impl serde::Serialize for Tiles {
 #[derive(Clone, Default)]
 pub(crate) struct Walkable {
     pub(crate) terrain: Arc<Tiles>,
-    blocked: Mask,
+    // Walkable terrain that something stands on.
+    blocked: Scratch,
+}
+impl PartialEq for Walkable {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.terrain, &other.terrain) && self.blocked == other.blocked
+    }
 }
 impl Walkable {
-    pub(crate) fn new(terrain: Arc<Tiles>) -> Self {
-        Self {
-            blocked: Mask::new(terrain.dimensions()),
-            terrain,
+    pub(crate) fn new(terrain: Arc<Tiles>, mut blocked: Scratch) -> Self {
+        for (index, page) in blocked.pages.iter_mut().enumerate() {
+            for (word, bits) in page.iter_mut().flat_map(|p| p.iter_mut().enumerate()) {
+                let kept = *bits & terrain.walkable.word(index, word);
+                blocked.len -= (*bits ^ kept).count_ones() as usize;
+                *bits = kept;
+            }
         }
+        Self { terrain, blocked }
     }
     pub(crate) fn contains(&self, p: &Point) -> bool {
-        self.terrain.walkable(p) && !self.blocked.contains(p)
+        self.terrain.walkable.contains(p) && !self.blocked.contains(p)
     }
+    #[cfg(test)]
     pub(crate) fn remove(&mut self, p: &Point) -> bool {
-        self.terrain.walkable(p) && self.blocked.insert(*p)
+        self.terrain.walkable.contains(p) && self.blocked.insert(*p)
     }
-    pub(crate) fn insert(&mut self, p: Point) {
-        assert!(
-            self.terrain.walkable(&p),
-            "restoring unknown or impassable terrain"
-        );
-        self.blocked.remove(&p);
+    pub(crate) fn open(&mut self, p: &Point) {
+        self.blocked.remove(p);
     }
     pub(crate) fn len(&self) -> usize {
-        self.terrain.walkable - self.blocked.len()
+        self.terrain.walkable.len() - self.blocked.len()
+    }
+    /// Every tile steps along the axes lead to from `start`, filled a word of a column at a time.
+    pub(crate) fn reachable(&self, start: Point) -> Scratch {
+        let mut reached = Scratch::new(self.terrain.dimensions());
+        let tall = reached.tall();
+        let (page, word, bit) = reached.address(start).expect("search starts off the map");
+        reached.add(page, word, bit);
+        let mut queue = vec![(page, word, bit)];
+        while let Some((page, word, mut fill)) = queue.pop() {
+            let open = |page, word| {
+                self.terrain.walkable.word(page, word) & !self.blocked.word(page, word)
+            };
+            let own = open(page, word);
+            loop {
+                let more = fill | (fill << 1 | fill >> 1) & own;
+                if more == fill {
+                    break;
+                }
+                fill = more;
+            }
+            reached.add(page, word, fill);
+            let beside = [
+                (
+                    page.wrapping_sub(usize::from(word == 0) * tall),
+                    word.wrapping_sub(1) % SIDE,
+                    fill,
+                ),
+                (
+                    page + usize::from(word + 1 == SIDE) * tall,
+                    (word + 1) % SIDE,
+                    fill,
+                ),
+                (
+                    if page % tall == 0 {
+                        usize::MAX
+                    } else {
+                        page - 1
+                    },
+                    word,
+                    fill << 63,
+                ),
+                (
+                    if (page + 1) % tall == 0 {
+                        usize::MAX
+                    } else {
+                        page + 1
+                    },
+                    word,
+                    fill >> 63,
+                ),
+            ];
+            for (page, word, bits) in beside {
+                if page < reached.pages.len() {
+                    let fresh = reached.add(page, word, bits & open(page, word));
+                    if fresh != 0 {
+                        queue.push((page, word, fresh));
+                    }
+                }
+            }
+        }
+        reached
     }
 }

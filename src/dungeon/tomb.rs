@@ -4,11 +4,9 @@ use rand::{Rng, SeedableRng, seq::SliceRandom};
 
 pub const PORTAL: u16 = 0x72c;
 pub const SPHINX: u16 = 0xd54;
-#[cfg(test)]
 pub const NUT: u16 = 0xd26;
 #[cfg(test)]
 pub const GEB: u16 = 0xd27;
-#[cfg(test)]
 pub const BES: u16 = 0xd28;
 pub const ANCHOR: u16 = 0xd25;
 pub const QUICKSAND: u8 = 0xbf;

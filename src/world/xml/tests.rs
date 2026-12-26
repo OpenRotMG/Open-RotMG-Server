@@ -566,37 +566,93 @@ pub(crate) fn drain_events(w: &mut World) -> Result<()> {
         return Ok(());
     }
     std::thread::scope(|scope| {
-        scope.spawn(||->Result<()> {
-        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        runtime.block_on(async {
-            let path=std::env::temp_dir().join(format!("world-terminal-{}-{}.db",std::process::id(),w.xml.instance));
-            let store=crate::store::Store::open(&path,&w.content)?;
-            let db=rusqlite::Connection::open(&path)?;
-            for p in w.players.values() {
-                // The Store holds the last committed history; shots fired since are not yet saved.
-                let ch=&crate::store::Character{lifetime:p.committed_lifetime.clone(),..p.character.clone()};
-                db.execute("INSERT OR IGNORE INTO accounts(id,guid,name) VALUES(?1,?2,?3)",rusqlite::params![ch.account,format!("world-component-{}",ch.account),ch.name])?;
-                db.execute("INSERT OR IGNORE INTO account_fame VALUES(?1,0,0)",[ch.account])?;
-                db.execute("INSERT OR IGNORE INTO vaults(account,chest,items) VALUES(?1,0,'[-1,-1,-1,-1,-1,-1,-1,-1]')",[ch.account])?;
-                db.execute("INSERT INTO characters(id,account,stats,items,revision,alive) SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS(SELECT 1 FROM characters WHERE id=?1)",rusqlite::params![ch.id,ch.account,serde_json::to_string(ch)?,serde_json::to_string(&ch.items)?,ch.revision,ch.alive])?;
-            }
-            drop(db);
+        scope
+            .spawn(|| Drain::open(w)?.run(w))
+            .join()
+            .expect("shared real-journal test drain panicked")
+    })
+}
+
+/// One world's journal, kept open so long trials do not reopen the store for every kill.
+pub(crate) struct Drain {
+    runtime: tokio::runtime::Runtime,
+    store: crate::store::Store,
+    db: rusqlite::Connection,
+}
+impl Drain {
+    pub(crate) fn open(w: &World) -> Result<Self> {
+        let path = w.terminal_store_path();
+        Ok(Self {
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?,
+            store: crate::store::Store::open(&path, &w.content)?,
+            db: rusqlite::Connection::open(&path)?,
+        })
+    }
+    pub(crate) fn run(&self, w: &mut World) -> Result<()> {
+        let (store, db) = (&self.store, &self.db);
+        for p in w.players.values() {
+            // The Store holds the last committed history; shots fired since are not yet saved.
+            let ch = &crate::store::Character {
+                lifetime: p.committed_lifetime.clone(),
+                ..p.character.clone()
+            };
+            db.execute(
+                "INSERT OR IGNORE INTO accounts(id,guid,name) VALUES(?1,?2,?3)",
+                rusqlite::params![
+                    ch.account,
+                    format!("world-component-{}", ch.account),
+                    ch.name
+                ],
+            )?;
+            db.execute(
+                "INSERT OR IGNORE INTO account_fame VALUES(?1,0,0)",
+                [ch.account],
+            )?;
+            db.execute("INSERT OR IGNORE INTO vaults(account,chest,items) VALUES(?1,0,'[-1,-1,-1,-1,-1,-1,-1,-1]')", [ch.account])?;
+            db.execute("INSERT INTO characters(id,account,stats,items,revision,alive) SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS(SELECT 1 FROM characters WHERE id=?1)", rusqlite::params![ch.id, ch.account, serde_json::to_string(ch)?, serde_json::to_string(&ch.items)?, ch.revision, ch.alive])?;
+        }
+        self.runtime.block_on(async {
             for event in w.pending_terminal_events() {
-                let record=store.coordinate_terminal(event.clone()).await?;
+                let record = store.coordinate_terminal(event.clone()).await?;
                 w.finish_terminal_event(record)?;
                 store.publish_world_event(event.clone()).await?;
                 w.acknowledge_terminal_publication(event.id);
             }
             for event in w.delivery_events() {
-                let expiry=w.entitlement_expiries(&event);
-                if !expiry.is_empty(){store.expire_world_entitlements(event.clone(),expiry).await?;}
-                let rows=store.unpicked_entitlements(event.clone()).await?;
-                w.publish_entitlements(event,rows)?;
+                let expiry = w.entitlement_expiries(&event);
+                if !expiry.is_empty() {
+                    store
+                        .expire_world_entitlements(event.clone(), expiry)
+                        .await?;
+                }
+                let rows = store.unpicked_entitlements(event.clone()).await?;
+                w.publish_entitlements(event, rows)?;
             }
             Ok(())
         })
-    }).join().expect("shared real-journal test drain panicked")
-    })
+    }
+    /// Trials change characters without the live store commits, so refresh the rows held.
+    pub(crate) fn refresh(&self, w: &World) -> Result<()> {
+        for p in w.players.values() {
+            let ch = crate::store::Character {
+                lifetime: p.committed_lifetime.clone(),
+                ..p.character.clone()
+            };
+            self.db.execute(
+                "UPDATE characters SET stats=?2, items=?3, revision=?4, alive=?5 WHERE id=?1",
+                rusqlite::params![
+                    ch.id,
+                    serde_json::to_string(&ch)?,
+                    serde_json::to_string(&ch.items)?,
+                    ch.revision,
+                    ch.alive
+                ],
+            )?;
+        }
+        Ok(())
+    }
 }
 
 fn fixture(body: &str) -> (World, i32, i32) {

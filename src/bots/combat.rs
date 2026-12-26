@@ -4,16 +4,60 @@ use crate::world::view::{VisibleObject, VisibleProjectile};
 /// How finely a player reads motion; every visible hostile bullet is weighed.
 pub(super) struct Perception {
     step: f32,
-    directions: usize,
+    pub directions: usize,
+    pub attention: usize,
+    /// Ticks between decisions.
+    pub reaction: u64,
     pub construct: Option<i32>,
+    /// Seconds a paralysis is still expected to last.
+    pub stuck: f32,
+    /// How the enemies being watched move, in tiles a second.
+    pub drift: BTreeMap<i32, Pos>,
+    /// Has got nowhere for a while.
+    pub held_up: bool,
+    /// How far to keep from bosses while fighting, and how much each tile closer matters.
+    pub berth: Option<(f32, f32)>,
+    /// Whatever it costs, get to the target.
+    pub rush: bool,
+    /// The ability is wanted for what comes next.
+    pub saving: bool,
+    /// Where enemies are that must not be hit, and how they move.
+    pub spared: Vec<(Pos, Pos)>,
+    /// How far a volley fans out per tile.
+    pub spread: f32,
 }
 impl Perception {
-    pub(super) fn of(cognition: &pursuits::Cognition) -> Self {
+    pub(super) fn of(cognition: &pursuits::Cognition, reaction: u64) -> Self {
         Self {
+            attention: cognition.attention,
+            reaction,
             step: cognition.velocity_step,
             directions: cognition.directions,
             construct: None,
+            stuck: 0.,
+            drift: BTreeMap::new(),
+            held_up: false,
+            berth: None,
+            rush: false,
+            saving: false,
+            spared: vec![],
+            spread: 0.,
         }
+    }
+    /// A volley from `from` through `at` would strike someone to be spared; misses fly on past the target.
+    pub(super) fn strays(&self, from: Pos, at: Pos, shot: &crate::content::Projectile) -> bool {
+        let length = from.distance(at).max(0.1);
+        let (x, y) = ((at.x - from.x) / length, (at.y - from.y) / length);
+        self.spared.iter().any(|(p, velocity)| {
+            let flight = from.distance(*p) * 10. / shot.speed;
+            let (dx, dy) = (
+                p.x + velocity.x * flight - from.x,
+                p.y + velocity.y * flight - from.y,
+            );
+            let along = dx * x + dy * y;
+            (0. ..shot.reach() + 0.5).contains(&along)
+                && (dx * y - dy * x).abs() < 1. + self.spread * along
+        })
     }
     pub(super) fn velocity(&self, v: Pos) -> Pos {
         Pos {
@@ -23,37 +67,23 @@ impl Perception {
     }
 }
 pub(super) fn predicted(b: &VisibleProjectile, seconds: f32) -> Option<Pos> {
-    // Stationary shots (e.g. Ghost Ship Anchor) hide their age; treat them as present for the whole horizon.
-    if b.speed == 0. {
-        return Some(b.position);
-    }
-    let direction = Pos {
-        x: b.angle.cos(),
-        y: b.angle.sin(),
-    };
-    // Wave displacement is perpendicular, so projection recovers age without the private birth clock.
-    let age = ((b.position.x - b.start.x) * direction.x + (b.position.y - b.start.y) * direction.y)
-        * 10000.
-        / b.speed;
-    let age = age.max(0.) + seconds * 1000.;
-    if age >= b.lifetime_ms {
-        return None;
-    }
-    let phase = if b.id.is_multiple_of(2) {
-        0.
-    } else {
-        std::f32::consts::PI
-    };
-    let wave =
-        b.amplitude * (phase + age / b.lifetime_ms * b.frequency * std::f32::consts::TAU).sin();
-    let distance = age * b.speed / 10000.;
-    Some(Pos {
-        x: b.start.x + distance * direction.x - wave * direction.y,
-        y: b.start.y + distance * direction.y + wave * direction.x,
+    let age = b.age_ms + seconds * 1000.;
+    let (x, y) = b.spec.offset(b.id, b.angle, age);
+    (age < b.spec.lifetime).then_some(Pos {
+        x: b.start.x + x,
+        y: b.start.y + y,
     })
 }
 
 pub(super) fn speed(v: &PlayerView) -> f32 {
+    if v.character.conditions & crate::content::PARALYZED != 0 {
+        0.
+    } else {
+        stride(v)
+    }
+}
+/// Walking speed, or what it will be again once a paralysis ends.
+pub(super) fn stride(v: &PlayerView) -> f32 {
     // Scanning every known tile here cost ~13% of bot CPU; clearance asks once per candidate move.
     let ground = v
         .tiles
@@ -61,9 +91,7 @@ pub(super) fn speed(v: &PlayerView) -> f32 {
         .expect("own tile missing from discovered terrain")
         .ground_speed;
     let flags = v.character.conditions;
-    let speed = if flags & crate::content::PARALYZED != 0 {
-        0.
-    } else if flags & crate::content::SLOWED != 0 {
+    let speed = if flags & crate::content::SLOWED != 0 {
         4.
     } else {
         (4. + 5.6 * v.character.stats[4] as f32 / 75.)
@@ -84,18 +112,18 @@ pub(super) fn clearance(v: &PlayerView, destination: Pos) -> f32 {
     let speed = speed(v);
     let distance = v.position.distance(destination);
     let mut minimum = 20_f32;
-    for step in 0..=24 {
-        let seconds = step as f32 * 0.025;
-        let fraction = if distance > 0. {
-            (seconds * speed / distance).min(1.)
-        } else {
-            0.
-        };
-        let player = Pos {
-            x: v.position.x + (destination.x - v.position.x) * fraction,
-            y: v.position.y + (destination.y - v.position.y) * fraction,
-        };
-        for bullet in v.projectiles.iter().filter(|b| hostile(v, b.owner)) {
+    for bullet in v.projectiles.iter().filter(|b| hostile(v, b.owner)) {
+        for step in 0..=24 {
+            let seconds = step as f32 * 0.025;
+            let fraction = if distance > 0. {
+                (seconds * speed / distance).min(1.)
+            } else {
+                0.
+            };
+            let player = Pos {
+                x: v.position.x + (destination.x - v.position.x) * fraction,
+                y: v.position.y + (destination.y - v.position.y) * fraction,
+            };
             if let Some(pos) = predicted(bullet, seconds) {
                 minimum = minimum.min(player.distance(pos));
             }
@@ -105,7 +133,7 @@ pub(super) fn clearance(v: &PlayerView, destination: Pos) -> f32 {
 }
 
 /// What a hit costs after own defense; shot damage is public in 2012's enemy-shot packet.
-fn cost(v: &PlayerView, raw: i32, piercing: bool) -> i32 {
+pub(super) fn cost(v: &PlayerView, raw: i32, piercing: bool) -> i32 {
     crate::condition::damage(raw, v.character.stats[3], v.character.conditions, piercing)
 }
 fn forecast_projectiles(v: &PlayerView) -> impl Iterator<Item = (u16, i32)> {
@@ -121,7 +149,7 @@ fn forecast_projectiles(v: &PlayerView) -> impl Iterator<Item = (u16, i32)> {
                 })
             })
         })
-        .map(|b| (b.source_kind, cost(v, b.damage, b.armor_piercing)))
+        .map(|b| (b.source_kind, cost(v, b.damage, b.spec.armor_piercing)))
 }
 
 fn forecast_bombs(v: &PlayerView) -> impl Iterator<Item = (u16, i32)> {
@@ -129,14 +157,6 @@ fn forecast_bombs(v: &PlayerView) -> impl Iterator<Item = (u16, i32)> {
         .iter()
         .filter(|t| t.lands_ms <= v.time_ms + 500 && bombed(t, v.position))
         .map(|t| (t.source_kind, cost(v, t.damage, false)))
-}
-
-/// Damage from visible bullets and bombs that reach this spot within half a second if the player stands still.
-pub(super) fn incoming(v: &PlayerView) -> i32 {
-    forecast_projectiles(v)
-        .chain(forecast_bombs(v))
-        .map(|(_, damage)| damage)
-        .sum()
 }
 
 pub(super) fn forecast_threats<'a>(
@@ -200,7 +220,7 @@ pub(super) fn biggest_hit(v: &PlayerView, c: &Content, enemies: &[&VisibleObject
         .projectiles
         .iter()
         .filter(|b| hostile(v, b.owner))
-        .map(|b| cost(v, b.damage, b.armor_piercing));
+        .map(|b| cost(v, b.damage, b.spec.armor_piercing));
     let known = enemies
         .iter()
         .filter(|e| e.position.distance(v.position) < 15.)
@@ -213,19 +233,37 @@ pub(super) fn biggest_hit(v: &PlayerView, c: &Content, enemies: &[&VisibleObject
     flying.chain(known).max().unwrap_or(0)
 }
 
+/// How far off an enemy can be hit.
+pub(super) fn range(v: &PlayerView, projectile: &crate::content::Projectile) -> f32 {
+    // Shots land up to half a tile short of an enemy's middle, which decides who can stay out of a Tomb boss's mind.
+    projectile.speed * projectile.lifetime / 10000. + if tomb::here(v) { 0.4 } else { 0. }
+}
+/// Where shots fired now at an enemy meet it.
+pub(super) fn meeting(
+    v: &PlayerView,
+    content: &Content,
+    target: Pos,
+    (_, _, velocity, turn): &(Pos, u64, Pos, f32),
+) -> Pos {
+    let weapon = &content.objects[&(v.character.items[0] as u16)];
+    lead(v, target, *velocity, *turn, &weapon.projectiles[&0])
+}
 pub(super) fn lead(
     v: &PlayerView,
-    target: &VisibleObject,
+    target: Pos,
     velocity: Pos,
+    turn: f32,
     projectile: &crate::content::Projectile,
 ) -> Pos {
-    let mut point = target.position;
+    let (heading, speed) = (velocity.y.atan2(velocity.x), velocity.x.hypot(velocity.y));
+    let mut point = target;
     for _ in 0..3 {
         let seconds =
             (v.position.distance(point) * 10. / projectile.speed).min(projectile.lifetime / 1000.);
         point = Pos {
-            x: target.position.x + velocity.x * seconds,
-            y: target.position.y + velocity.y * seconds,
+            // The chord of the arc walked meanwhile; the heading is from halfway since the last look.
+            x: target.x + (heading + turn * (seconds + 0.15) / 2.).cos() * speed * seconds,
+            y: target.y + (heading + turn * (seconds + 0.15) / 2.).sin() * speed * seconds,
         };
     }
     point
@@ -245,6 +283,7 @@ pub(super) fn target<'a>(
         .filter(|enemy| {
             progression::can_fight(v, content, enemy)
                 && progression::vulnerable(enemy)
+                && !bosses::spared(enemy.kind, enemies)
                 && v.position.distance(enemy.position) < range
                 && shot_clear(v, grid, enemy.position, passes_cover)
         })
@@ -259,7 +298,7 @@ pub(super) fn attack(
     content: &Content,
     grid: &Grid,
     enemy: &VisibleObject,
-    velocity: Pos,
+    (velocity, turn): (Pos, f32),
     perception: &Perception,
     decision: &mut Decision,
 ) -> Result<()> {
@@ -271,7 +310,13 @@ pub(super) fn attack(
         .projectiles
         .get(&0)
         .context("weapon projectile missing")?;
-    let lead = lead(v, enemy, perception.velocity(velocity), projectile);
+    let lead = lead(
+        v,
+        enemy.position,
+        perception.velocity(velocity),
+        turn,
+        projectile,
+    );
     let estimate = perception.velocity(Pos {
         x: lead.x - v.position.x,
         y: lead.y - v.position.y,
@@ -281,16 +326,32 @@ pub(super) fn attack(
         y: v.position.y + estimate.y,
     };
     tracing::debug!(player=v.session.player,target=enemy.id,velocity=?velocity,estimate=?estimate,aim=angle(v.position,point),"autonomous execution aim estimate");
-    let range = projectile.speed * projectile.lifetime / 10000.;
-    if v.character.conditions & crate::content::STUNNED == 0
+    let range = range(v, projectile);
+    if v.character.conditions & crate::content::STUNNED == 0 {
         // A sloppy aim point behind a tree must not hold fire on a target in plain sight.
-        && v.position.distance(lead) < range
-        && shot_clear(v, grid, lead, projectile.passes_cover)
-    {
-        decision.aim = Some(point);
+        let led = (lead, point);
+        // A dungeon target turning round a corner or jittering in place is still worth a straight shot.
+        let straight = Brain::in_dungeon(v).then_some((enemy.position, enemy.position));
+        let aim = std::iter::once(led).chain(straight).find(|(at, aim)| {
+            v.position.distance(*at) < range
+                && shot_clear(v, grid, *at, projectile.passes_cover)
+                && !perception.strays(v.position, *aim, projectile)
+        });
+        if let Some((_, aim)) = aim {
+            decision.aim = Some(aim);
+        }
     }
-    if decision.item.is_none() {
-        decision.item = ability(v, content, grid, enemy)?;
+    // Some bots have no ability equipped.
+    let harmless = u16::try_from(v.character.items[1]).is_ok_and(|kind| {
+        (content.objects[&kind].abilities.iter())
+            .all(|a| matches!(a, crate::content::Ability::Condition { .. }))
+    });
+    let near = |(p, _): &(Pos, Pos)| p.distance(enemy.position) < 6.;
+    if decision.item.is_none()
+        && !perception.saving
+        && (harmless || !perception.spared.iter().any(near))
+    {
+        cast(v, content, grid, enemy, decision)?;
         if perception.construct == Some(enemy.id)
             && matches!(v.character.class, 0x31d | 0x31f | 0x323)
             && decision.item.is_none()
@@ -468,6 +529,63 @@ fn ready_ability<'a>(
         .then_some(item))
 }
 
+/// Distance to the closest living enemy.
+fn room(v: &PlayerView, content: &Content, at: Pos) -> f32 {
+    v.objects
+        .iter()
+        .filter(|o| o.hp > 0 && content.objects[&o.kind].enemy)
+        .map(|o| o.position.distance(at))
+        .fold(f32::MAX, f32::min)
+}
+
+/// Uses the ability, or first moves the cursor off the enemy being shot when that is where a blink would land.
+pub(super) fn cast(
+    v: &PlayerView,
+    content: &Content,
+    grid: &Grid,
+    enemy: &VisibleObject,
+    decision: &mut Decision,
+) -> Result<()> {
+    let Some(Action::Use { slot, x, y }) = ability(v, content, grid, enemy)? else {
+        return Ok(());
+    };
+    let landing = Pos { x, y };
+    let blink = content
+        .get(v.character.items[1] as u16)?
+        .abilities
+        .iter()
+        .any(|a| matches!(a, crate::content::Ability::Teleport { .. }));
+    if blink
+        && v.inputs
+            .as_ref()
+            .and_then(|i| i.cursor)
+            .is_none_or(|cursor| cursor.distance(landing) > 1.)
+    {
+        decision.aim = Some(landing);
+    } else {
+        decision.item = Some(Action::Use { slot, x, y });
+    }
+    Ok(())
+}
+
+/// A blessing that heals is worth casting with nobody around, too.
+pub(super) fn mend(v: &PlayerView, content: &Content) -> Result<Option<Action>> {
+    use crate::condition::{HEALING, bit};
+    Ok(ready_ability(v, content)?
+        .filter(|item| {
+            v.character.hp * 4 < v.character.stats[0] * 3
+                && v.character.conditions & bit(HEALING) == 0
+                && item.abilities.iter().any(|a| {
+                    matches!(a, crate::content::Ability::Condition { effect, .. } if *effect == HEALING)
+                })
+        })
+        .map(|_| Action::Use {
+            slot: 1,
+            x: v.position.x,
+            y: v.position.y,
+        }))
+}
+
 /// Uses the equipped class ability against or away from `enemy`; healing tomes belong to `social`.
 pub(super) fn ability(
     v: &PlayerView,
@@ -487,16 +605,20 @@ pub(super) fn ability(
     let weapon = content.get(v.character.items[0] as u16)?.projectiles[&0].clone();
     let health = v.character.hp as f32 / v.character.stats[0] as f32;
     let endangered = health < 0.6 && distance < 8.;
-    let teleport = item.abilities.iter().find_map(|a| match a {
-        Ability::Teleport { distance } => Some(*distance),
-        _ => None,
-    });
+    let teleport = item
+        .abilities
+        .iter()
+        .any(|a| matches!(a, Ability::Teleport { .. }));
     // A teleporting item's single cursor is the escape landing, so it cannot also aim at the enemy.
-    let aimed = teleport.is_none();
+    let aimed = !teleport;
+    let drains = item
+        .abilities
+        .iter()
+        .any(|a| matches!(a, Ability::Drain { .. }));
     // Snake Pit keeps a second cast in reserve for its boss.
     let worthwhile = |reach: f32, passes_cover: bool| {
         aimed
-            && enemy.hp > weapon.max * 2
+            && (enemy.hp > weapon.max * 2 || drains && health < 0.7)
             && distance <= reach
             && shot_clear(v, grid, enemy.position, passes_cover)
             && (v.map.template.as_deref() != Some("snake-pit")
@@ -526,15 +648,25 @@ pub(super) fn ability(
             Ability::SpiritBomb => worthwhile(3., false),
             // The server charges casts that only reach stasised or immune enemies.
             Ability::Stasis { .. } => {
-                endangered
-                    && aimed
-                    && v.objects.iter().any(|o| {
-                        content.objects[&o.kind].enemy
-                            && o.hp > 0
-                            && o.position.distance(enemy.position) <= 3.
-                            && o.condition_mask
-                                .is_some_and(|m| m & (bit(STASIS) | bit(STASIS_IMMUNE)) == 0)
-                    })
+                let caught = v.objects.iter().filter(|o| {
+                    content.objects[&o.kind].enemy
+                        && o.hp > 0
+                        && o.position.distance(enemy.position) <= 3.
+                        && o.condition_mask
+                            .is_some_and(|m| m & (bit(STASIS) | bit(STASIS_IMMUNE)) == 0)
+                });
+                // Alone in a dungeon, a frozen crowd is one a player can walk past or breathe next to.
+                let crowd =
+                    Brain::in_dungeon(v) && distance < 6. && v.character.mp >= 2 * item.mana_cost;
+                aimed
+                    && caught.count()
+                        >= if endangered {
+                            1
+                        } else if crowd {
+                            4
+                        } else {
+                            usize::MAX
+                        }
             }
             Ability::Decoy { .. } | Ability::Teleport { .. } => endangered,
             Ability::Condition {
@@ -546,7 +678,11 @@ pub(super) fn ability(
                 false
             }
             Ability::Condition { effect, .. } => match *effect {
-                INVISIBLE | INVULNERABLE | ARMORED => endangered,
+                // Nothing aims at an unseen Rogue, and his dagger still counts.
+                INVISIBLE => {
+                    endangered || Brain::dungeon_quest(v, enemy.id) && distance <= reach(&weapon)
+                }
+                INVULNERABLE | ARMORED => endangered,
                 HEALING => health < 0.75,
                 // Buffs start just before a melee weapon reaches its target.
                 BERSERK | DAMAGING | SPEEDY => {
@@ -560,23 +696,23 @@ pub(super) fn ability(
     if !wanted {
         return Ok(None);
     }
-    let point = match teleport {
-        Some(distance) => {
-            let away = angle(enemy.position, v.position);
-            // Leave margin for movement made while this decision was computed.
-            let Some(landing) = (1..=3)
-                .rev()
-                .map(|step| Pos {
-                    x: v.position.x + away.cos() * distance * step as f32 / 4.,
-                    y: v.position.y + away.sin() * distance * step as f32 / 4.,
-                })
-                .find(|p| grid.walkable.contains(&tile(*p)))
-            else {
-                return Ok(None);
-            };
-            landing
-        }
-        None => enemy.position,
+    let point = if teleport {
+        // The cursor follows the hand no further than five tiles.
+        let away = angle(enemy.position, v.position);
+        let Some(landing) = (0..8)
+            .map(|turn| away + turn as f32 * std::f32::consts::FRAC_PI_4)
+            .map(|heading| Pos {
+                x: v.position.x + heading.cos() * 4.5,
+                y: v.position.y + heading.sin() * 4.5,
+            })
+            .filter(|p| grid.segment(v.position, *p))
+            .max_by(|a, b| room(v, content, *a).total_cmp(&room(v, content, *b)))
+        else {
+            return Ok(None);
+        };
+        landing
+    } else {
+        enemy.position
     };
     Ok(Some(Action::Use {
         slot: 1,
@@ -598,98 +734,12 @@ pub(super) fn undisturbed(v: &PlayerView, enemies: &[&VisibleObject]) -> bool {
 #[derive(Clone, Copy)]
 pub(super) struct Steering {
     pub heading: f32,
-    pub distance: f32,
-    pub clearance: f32,
     /// The middle of the train this player fights in.
     pub cohesion: Option<Pos>,
 }
 
 /// Beyond the 15-tile pressed radius, so a recovering player stops backing off and can resume its plan.
 pub(super) const OUT_OF_REACH: f32 = 16.;
-
-pub(super) fn movement(
-    v: &PlayerView,
-    grid: &Grid,
-    enemies: &[&VisibleObject],
-    target: Option<(Pos, f32)>,
-    retreat: bool,
-    perception: &Perception,
-    steering: Option<Steering>,
-) -> Option<Pos> {
-    if v.character.conditions & crate::content::PARALYZED != 0 {
-        return None;
-    }
-    // Never discount a mixed volley or weaken recovery to stay inside the heal window.
-    let press = !retreat
-        && perception.construct.is_some()
-        && v.character.hp * 10 > v.character.stats[0] * 7
-        && v.throws.is_empty()
-        && enemies
-            .iter()
-            .all(|e| matches!(e.kind, ROCK | WOOD | STEEL))
-        && v.projectiles
-            .iter()
-            .all(|b| matches!(b.source_kind, ROCK | WOOD | STEEL) || !hostile(v, b.owner));
-    let mut best = None;
-    let distance = steering.map_or(1.25, |s| s.distance);
-    for index in 0..perception.directions + usize::from(steering.is_some()) {
-        let direction = if index == perception.directions {
-            steering.expect("retained heading candidate").heading
-        } else {
-            index as f32 * std::f32::consts::TAU / perception.directions as f32
-        };
-        let direction =
-            (direction / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4;
-        let point = Pos {
-            x: v.position.x + direction.cos() * distance,
-            y: v.position.y + direction.sin() * distance,
-        };
-        if !grid.segment(v.position, point) {
-            continue;
-        }
-        let safety = clearance(v, point);
-        if !press && steering.is_some_and(|s| safety < s.clearance) {
-            continue;
-        }
-        // Live: Medusa bombs killed 17 level 20s a day; their landing circle is shown before impact.
-        let bombs: f32 = v
-            .throws
-            .iter()
-            .map(|t| (t.radius + 0.5 - t.position.distance(point)).max(0.) * -20.)
-            .sum();
-        let mut separation = 20_f32;
-        let mut crowding = 0.;
-        for enemy in enemies {
-            let distance = point.distance(enemy.position);
-            separation = separation.min(distance);
-            crowding += (5. - distance).max(0.);
-        }
-        // Keep one opponent in weapon reach without stepping into overlapping close-range fans.
-        crowding -= (5. - separation).max(0.);
-        let spacing = if retreat {
-            separation.min(OUT_OF_REACH) * 3.
-        } else {
-            target.map_or(0., |(p, range)| {
-                -(point.distance(p) - range * 0.9).abs() * 3.
-            })
-        };
-        // Retain safe steering, not physical inertia; urgent avoidance stays first: https://www.red3d.com/cwr/steer/gdc99/
-        let continuity = steering.map_or(0., |s| (direction - s.heading).cos() * 3.);
-        // Circling a god on its own side of the fight spread one train over 20 tiles.
-        let straying = steering
-            .and_then(|s| s.cohesion)
-            .map_or(0., |c| (point.distance(c) - 4.).max(0.) * 3.);
-        let caution = if press { 0.25 } else { 1. };
-        let score =
-            safety.min(4.) * 12. * caution + separation.min(2.) * 5. + spacing + continuity + bombs
-                - crowding * 5. * caution
-                - straying;
-        if best.is_none_or(|(prior, _)| score > prior) {
-            best = Some((score, point));
-        }
-    }
-    best.map(|(_, point)| point)
-}
 
 #[cfg(test)]
 mod tests {
@@ -714,7 +764,7 @@ mod tests {
 
     #[test]
     fn movement_keeps_one_enemy_in_range_without_stepping_into_a_second() {
-        let (_, mut v) = quest_tests::fixture();
+        let (content, mut v) = quest_tests::fixture();
         v.objects[0].position = Pos { x: 14.5, y: 10.5 };
         let mut second = quest_tests::fixture().1.objects.remove(0);
         second.position = Pos { x: 11.5, y: 14.75 };
@@ -724,17 +774,28 @@ mod tests {
         let perception = Perception {
             step: 0.5,
             directions: 8,
+            attention: 4,
+            reaction: 4,
             construct: None,
+            stuck: 0.,
+            drift: BTreeMap::new(),
+            held_up: false,
+            berth: None,
+            rush: false,
+            saving: false,
+            spared: vec![],
+            spread: 0.,
         };
-        let step = movement(
+        let step = dodge::walk(
             &v,
+            &content,
             &Grid::terrain(&v),
             &enemies,
-            Some((primary, 4.5)),
-            false,
+            Some(dodge::Aim::Near(primary, 4.5)),
             &perception,
             None,
         )
+        .step
         .unwrap();
         assert!(
             step.y < v.position.y && step.distance(primary) < 4.5,

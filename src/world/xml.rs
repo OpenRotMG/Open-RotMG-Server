@@ -1651,8 +1651,10 @@ impl behavior::World for World {
                         .context("global tag symbol absent")?;
                     let mut packet = Writer::new();
                     packet.i32(scope.identity.actor).utf(text).u32(0xffffff00);
-                    for p in self.players.values() {
+                    let text = text.clone();
+                    for p in self.players.values_mut() {
                         send(p, wire::NOTIFICATION, packet.0.clone());
+                        p.announced.insert(text.clone());
                     }
                 }
             }

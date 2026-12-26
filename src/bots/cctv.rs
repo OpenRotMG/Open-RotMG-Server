@@ -321,6 +321,7 @@ pub(super) fn reason(
         (Some(Journey::Regroup(id)), _) => format!("teleporting to {}", named(id)),
         (None, Goal::Recover) => "low health, backing off to recover".into(),
         (None, Goal::Remedy(id)) => format!("under threat, heading for {}", named(id)),
+        (None, Goal::Breathe(..)) => "low on air, heading for a vent".into(),
         (None, Goal::Dodge) => "under threat, dodging".into(),
         (None, Goal::Fight(id)) => format!("fighting {}", named(id)),
         (None, Goal::Hunt(id)) => format!("hunting quest {}", named(id)),

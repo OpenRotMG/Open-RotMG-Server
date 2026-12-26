@@ -197,6 +197,10 @@ pub(super) fn execute_inputs(
             .abilities
             .iter()
             .any(|a| matches!(a, Ability::Trap { .. }));
+        let blink = ability
+            .abilities
+            .iter()
+            .any(|a| matches!(a, Ability::Teleport { .. }));
         let aimed = ability.abilities.iter().any(|a| {
             !matches!(
                 a,
@@ -224,11 +228,12 @@ pub(super) fn execute_inputs(
             Pos { x, y }
         };
         // The tracked cursor can still be over blocked ground even when the selected target isn't.
-        if trap && !w.walkable(point) {
+        // Landing within half a tile of a wall can wedge a player there for good.
+        if trap && !w.walkable(point) || blink && !w.player_position_valid(None, point) {
             tracing::debug!(
                 player = session.0,
                 ?point,
-                "autonomous trap waiting for a walkable cursor"
+                "autonomous ability waiting for an open cursor"
             );
             return Ok(None);
         }

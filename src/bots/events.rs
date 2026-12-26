@@ -239,7 +239,9 @@ impl Events {
             }
             o.objective = Some((target.id, target.position.x, target.position.y, v.time_ms));
         } else if o.objective.is_some_and(|(_, x, y, seen)| {
-            v.time_ms.saturating_sub(seen) > 15000 || v.position.distance(Pos { x, y }) < 10.
+            // Dr Terrible never leaves his room, and no quest arrow would lead a player who backed off to him again.
+            v.time_ms.saturating_sub(seen) > 15000 && v.map.template.as_deref() != Some("mad-lab")
+                || v.position.distance(Pos { x, y }) < 10.
         }) {
             tracing::info!(
                 account = v.session.account,
@@ -287,7 +289,12 @@ impl Events {
             .then(|| {
                 v.objects
                     .iter()
-                    .find(|p| p.kind == crate::dungeon::lab::DEHEXXER)
+                    .filter(|p| p.kind == crate::dungeon::lab::DEHEXXER)
+                    .min_by(|a, b| {
+                        a.position
+                            .distance(v.position)
+                            .total_cmp(&b.position.distance(v.position))
+                    })
             })
             .flatten()
     }
@@ -411,18 +418,13 @@ impl Events {
                 ability_pending,opening_active,"autonomous next event declined; own readiness spent");
             return Ok(Some(d));
         }
+        let remedy = self.remedy(v);
         let o = self
             .outing
             .as_mut()
             .context("shared event observation missing")?;
         let hexed = v.character.conditions & crate::condition::bit(crate::condition::HEXED) != 0;
-        if v.map.template.as_deref() == Some("mad-lab")
-            && hexed
-            && self.knows_blue
-            && let Some(blue) = v
-                .objects
-                .iter()
-                .find(|p| p.kind == crate::dungeon::lab::DEHEXXER)
+        if let Some(blue) = remedy
             && let Some(next) = grid.towards(v.position, blue.position)
         {
             d.goal = Goal::Remedy(blue.id);

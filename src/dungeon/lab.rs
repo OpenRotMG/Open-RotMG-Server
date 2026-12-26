@@ -21,6 +21,12 @@ pub const EMERGENCY: u16 = 0x18c2;
 #[cfg(test)]
 pub const CREATION: u16 = 0x5e1c;
 pub const BUBBLE: u16 = 0x1e22;
+/// Turret Attack, thrown by Dr Terrible.
+pub const TURRET: u16 = 0x12aa;
+/// Enemy-flagged pools, wall turrets, coils and tables: harmless, and none has to die to reach Dr Terrible.
+pub const SCENERY: [u16; 8] = [
+    HEXXER, DEHEXXER, BUBBLE, 0x990, 0x991, 0x997, 0x188a, 0x188b,
+];
 /// Lab Table: the destructible chemistry table (a flask on a bench, 100 HP, no XP). Players broke "desk objects" in
 /// the Lab: https://web.archive.org/web/20261025211742/https://wikiwiki.jp/rmd/Mad%20Lab (comment 2013-04-22).
 #[cfg(test)]

@@ -88,7 +88,7 @@ mod npc_queries;
 mod xml;
 pub(crate) use native_hits::MAX_PENDING_SHOOT_UNITS;
 #[cfg(test)]
-pub(crate) use xml::tests::drain_events;
+pub(crate) use xml::tests::{Drain, drain_events};
 mod reconciliation;
 
 mod resurrection;
@@ -359,6 +359,8 @@ pub struct Player {
     lab_conditions: i32,
     xml_conditions: i32,
     known_since: BTreeMap<i32, u64>,
+    /// Out of view with shots perhaps still in the air; they keep their `known_since` until those land.
+    unseen_shooters: Vec<i32>,
     shoot_acks: VecDeque<(Instant, Vec<Bullet>)>,
     weapon_ticks: VecDeque<(i32, i32, i32)>,
     native_lag: native_lag::Window,
@@ -374,6 +376,7 @@ pub struct Player {
     recent_damage: VecDeque<(u64, i64)>,
     death_feed_damage: Option<i64>,
     volley_margin_ms: Arc<AtomicU64>,
+    announced: BTreeSet<String>,
     oxygen: i32,
     tiles: BTreeSet<(i16, i16)>,
     tile_updates: Vec<(i16, i16, u8)>,
@@ -1013,7 +1016,7 @@ pub struct World {
     bag_expiry: BTreeMap<i32, u64>,
     /// When each vanishing bag or portal starts its next warning flash.
     closing: BTreeMap<i32, u64>,
-    cleared: bool,
+    pub(crate) cleared: bool,
     clear_exit: Option<i32>,
     vaults: BTreeMap<i32, Vault>,
     closed_vaults: BTreeMap<i32, i32>,
@@ -4192,6 +4195,7 @@ impl World {
                 lab_conditions: 0,
                 xml_conditions: 0,
                 known_since: BTreeMap::new(),
+                unseen_shooters: Vec::new(),
                 shoot_acks: VecDeque::new(),
                 visible_projectiles: BTreeMap::new(),
                 overlaps: VecDeque::new(),
@@ -4201,6 +4205,7 @@ impl World {
                 recent_damage: VecDeque::new(),
                 death_feed_damage: None,
                 volley_margin_ms: Arc::default(),
+                announced: BTreeSet::new(),
                 oxygen: if self.uses_breath.is_some() { 100 } else { -1 },
                 tiles: BTreeSet::new(),
                 tile_updates: vec![],
@@ -4787,13 +4792,22 @@ impl World {
             send(&self.players[&id], wire::UPDATE, o.0);
         }
         let p = self.players.get_mut(&id).unwrap();
-        for entity in &dropped {
-            p.known_since.remove(entity);
-        }
-        for entity in added {
-            p.known_since.insert(entity, self.now);
-        }
         p.known = visible;
+        // A client keeps drawing the shots of a shooter that died or left its view.
+        p.unseen_shooters.extend(&dropped);
+        p.unseen_shooters.retain(|id| {
+            if p.known.contains(id) {
+                return false;
+            }
+            let shooting = (self.bullets.iter()).any(|b| b.owner == *id && !b.friendly);
+            if !shooting {
+                p.known_since.remove(id);
+            }
+            shooting
+        });
+        for entity in added {
+            p.known_since.entry(entity).or_insert(self.now);
+        }
         p.tick_stats.retain(&p.known);
         // The base notified before retargeting (79a4c92b:src/world.rs:6343). Hold even before
         // journal staging: progress backpressure can leave defeat captured but not yet staged.
@@ -5080,7 +5094,7 @@ impl World {
         (!crosses(from.x, to.x) && !crosses(from.y, to.y))
             || self.player_position_valid(Some(from), to)
     }
-    fn player_position_valid(&self, from: Option<Pos>, pos: Pos) -> bool {
+    pub(crate) fn player_position_valid(&self, from: Option<Pos>, pos: Pos) -> bool {
         if !pos.x.is_finite() || !pos.y.is_finite() {
             return false;
         }
@@ -7325,11 +7339,12 @@ impl World {
                     reconciliation::attack_cooldown(p, &self.content, self.now, weapon.rate)
                         .expect("valid player equipment");
                 // A held trigger fires when the weapon is ready instead of retrying every tick.
-                if time != p.last_attack
-                    && i64::from(time) - i64::from(p.last_attack) < cooldown as i64 - 2
-                {
+                let ready = p.last_attack.saturating_add(cooldown as i32);
+                if ready > time {
                     continue;
                 }
+                // Between ticks, as a client's does: rounding every shot up to a tick cost fast weapons a sixth of their fire.
+                let time = if ready > time - 50 { ready } else { time };
                 let first = p.next_bullet;
                 let pos = p.pos;
                 let start = Pos {

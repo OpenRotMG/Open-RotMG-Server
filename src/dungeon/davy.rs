@@ -7,16 +7,13 @@ use std::{collections::BTreeMap, sync::LazyLock};
 pub const NAME: &str = "Davy Jones's Locker";
 pub const TEMPLATE: &str = "davy-jones-locker";
 pub const BOSS: u16 = 0xe32;
-#[cfg(test)]
 pub const UNLIT: u16 = 0xe35;
-#[cfg(test)]
+pub const LIT: u16 = 0xe36;
 pub const KEYS: [u16; 4] = [0xe3e, 0xe3f, 0xe40, 0xe41];
-#[cfg(test)]
 pub const DOORS: [u16; 4] = [0x186a, 0x186c, 0x1868, 0x186e];
 /// Recovered openers delete their colour's door pair within 3 tiles once its key tag is set (ghostShip.xml:1861-1925).
 #[cfg(test)]
 pub const OPENERS: [u16; 4] = [0xe34, 0xe33, 0xe30, 0xe2e];
-#[cfg(test)]
 pub fn door_color(kind: u16) -> Option<usize> {
     DOORS
         .iter()

@@ -18,9 +18,10 @@ fn adventure(brain: &mut Brain, v: &PlayerView, c: &Content) -> Decision {
         nearest: enemies.last().copied(),
         quarry: enemies.last().copied(),
         enemies,
-        perception: combat::Perception::of(&brain.mind.cognition),
+        perception: combat::Perception::of(&brain.mind.cognition, brain.profile.reaction),
         inspecting: false,
         range: 6.,
+        reach: 6.,
         passes_cover: false,
         health: v.character.hp as f32 / v.character.stats[0] as f32,
         threatened: false,
@@ -29,6 +30,7 @@ fn adventure(brain: &mut Brain, v: &PlayerView, c: &Content) -> Decision {
         outmatched: false,
         grid: Arc::new(Grid::terrain(v)),
         remedy: None,
+        air: None,
     };
     brain
         .adventure(
@@ -140,13 +142,13 @@ fn undisturbed_bots_stand_and_shoot_until_shots_come_near() {
             y: v.position.y,
         },
         angle: std::f32::consts::PI,
-        speed: 100.,
-        lifetime_ms: 2000.,
-        amplitude: 0.,
-        frequency: 0.,
-        passes_cover: false,
+        age_ms: (reach * 0.85 - 3.) * 100.,
         damage: 20,
-        armor_piercing: false,
+        spec: crate::content::Projectile {
+            speed: 100.,
+            lifetime: 2000.,
+            ..Default::default()
+        },
     });
     let shot_at = Brain::new(ARCHETYPES[1], &v).decide(&v, &c).unwrap();
     assert!(shot_at.movement.is_some());
@@ -536,13 +538,13 @@ fn realm_hunt_keeps_a_route_that_already_dodges_the_shot() {
         start: center((10, 7)),
         position: center((10, 7)),
         angle: std::f32::consts::FRAC_PI_2,
-        speed: 80.,
-        lifetime_ms: 2000.,
-        amplitude: 0.,
-        frequency: 0.,
-        passes_cover: false,
+        age_ms: 0.,
         damage: 20,
-        armor_piercing: false,
+        spec: crate::content::Projectile {
+            speed: 80.,
+            lifetime: 2000.,
+            ..Default::default()
+        },
     };
     v.projectiles.push(shot);
     let continuing = brain.decide(&v, &c).unwrap();
@@ -596,12 +598,14 @@ pub(super) fn fixture() -> (Content, PlayerView) {
         elapsed_ms: 5000,
         position: Pos { x: 10.5, y: 10.5 },
         quest: Some(2),
+        announced: BTreeSet::new(),
         map: MapInfo {
             name: "Realm".into(),
             template: Some("realm".into()),
             width: 128,
             height: 128,
             allow_teleport: true,
+            dark_rooms: false,
             layout: None,
             godlands: Arc::default(),
             godland_route: Arc::default(),
@@ -619,6 +623,7 @@ pub(super) fn fixture() -> (Content, PlayerView) {
             experience: 20000,
             fame: 20,
             hp: stats[0],
+            oxygen: -1,
             mp: stats[1],
             stats,
             base_stats: stats,
@@ -803,6 +808,30 @@ fn rusher_fixture() -> (Content, PlayerView) {
         position: Pos { x: 100.5, y: 10.5 },
     });
     (content, view)
+}
+
+#[test]
+fn a_sleeping_boss_is_hunted_dry_shod_or_through_lava_when_nothing_else_leads_to_it() {
+    let (c, mut v) = fixture();
+    v.map.name = "Abyss of Demons".into();
+    v.map.template = Some("abyss-of-demons".into());
+    v.position = center((14, 10));
+    v.objects[0].position = center((30, 10));
+    v.objects[0].condition_mask = Some(crate::condition::bit(crate::condition::INVULNERABLE));
+    for dry in [true, false] {
+        let mut grounds = vec![1; 128 * 128];
+        (0..128).for_each(|y| grounds[y * 128 + 15] = 0x70);
+        if dry {
+            grounds[14 * 128 + 15] = 1;
+        }
+        v.tiles = Arc::new(crate::navigation::Tiles::new(
+            crate::navigation::Geometry::new((128, 128), grounds, &c.grounds),
+            (0..128).flat_map(|x| (0..128).map(move |y| (x, y))),
+        ));
+        let mut brain = Brain::new(ARCHETYPES[1], &v);
+        assert_eq!(brain.decide(&v, &c).unwrap().goal, Goal::Hunt(2));
+        assert_eq!(brain.wading, !dry);
+    }
 }
 
 #[test]
@@ -1204,13 +1233,13 @@ fn threatened_bot_beside_health_bag_handles_the_threat_instead_of_leaving() {
         start: Pos { x: 13.5, y: 10.5 },
         position: Pos { x: 12.5, y: 10.5 },
         angle: std::f32::consts::PI,
-        speed: 100.,
-        lifetime_ms: 2000.,
-        amplitude: 0.,
-        frequency: 0.,
-        passes_cover: false,
+        age_ms: 100.,
         damage: 0,
-        armor_piercing: false,
+        spec: crate::content::Projectile {
+            speed: 100.,
+            lifetime: 2000.,
+            ..Default::default()
+        },
     });
     let mut brain = Brain::new(ARCHETYPES[1], &v);
     let d = brain.decide(&v, &c).unwrap();
@@ -1330,13 +1359,13 @@ fn bot_escapes_a_volley_that_would_kill_it_before_its_health_looks_low() {
         start: Pos { x: 13.5, y: 10.5 },
         position: Pos { x: 11., y: 10.5 },
         angle: std::f32::consts::PI,
-        speed: 100.,
-        lifetime_ms: 2000.,
-        amplitude: 0.,
-        frequency: 0.,
-        passes_cover: false,
+        age_ms: 250.,
         damage: 400,
-        armor_piercing: false,
+        spec: crate::content::Projectile {
+            speed: 100.,
+            lifetime: 2000.,
+            ..Default::default()
+        },
     });
     let mut brain = Brain::new(ARCHETYPES[1], &v);
     let d = brain.decide(&v, &c).unwrap();
@@ -1364,15 +1393,15 @@ fn bots_escape_before_a_second_volley_when_a_potion_cannot_cover_it() {
         owner: 2,
         id: 1,
         start: v.objects[0].position,
-        position: Pos { x: 12.5, y: 10.5 },
+        position: Pos { x: 10.9, y: 10.5 },
         angle: std::f32::consts::PI,
-        speed: 50.,
-        lifetime_ms: 2700.,
-        amplitude: 0.,
-        frequency: 0.,
-        passes_cover: false,
+        age_ms: 1120.,
         damage: 120,
-        armor_piercing: false,
+        spec: crate::content::Projectile {
+            speed: 50.,
+            lifetime: 2700.,
+            ..Default::default()
+        },
     });
     for (world, template, level, enemy) in [
         ("Realm", "realm", 8, 0x650),
@@ -1446,13 +1475,13 @@ fn escape_forecast_ranks_threat_kinds_by_damage_and_counts_projectiles() {
             start: v.position,
             position: v.position,
             angle: 0.,
-            speed: 100.,
-            lifetime_ms: 500.,
-            amplitude: 0.,
-            frequency: 0.,
-            passes_cover: false,
+            age_ms: 0.,
             damage,
-            armor_piercing: false,
+            spec: crate::content::Projectile {
+                speed: 100.,
+                lifetime: 500.,
+                ..Default::default()
+            },
         });
     }
     v.throws.push(crate::world::view::VisibleThrow {
@@ -1462,7 +1491,6 @@ fn escape_forecast_ranks_threat_kinds_by_damage_and_counts_projectiles() {
         damage: 90,
         lands_ms: v.time_ms + 200,
     });
-    assert_eq!(combat::incoming(&v), 220);
     assert_eq!(
         combat::forecast_threats(&v, &content),
         [("Medusa", 0, 90), ("Lizard God", 2, 60), ("Djinn", 1, 50),]
@@ -1484,16 +1512,11 @@ fn escape_forecast_counts_djinn_projectiles_only_once_per_player() {
             start: v.position,
             position: v.position,
             angle: 0.,
-            speed: shot.speed,
-            lifetime_ms: shot.lifetime,
-            amplitude: shot.amplitude,
-            frequency: shot.frequency,
-            passes_cover: shot.passes_cover,
+            age_ms: 0.,
             damage: shot.max,
-            armor_piercing: shot.armor_piercing,
+            spec: shot.clone(),
         });
     }
-    assert_eq!(combat::incoming(&v), 50);
     assert_eq!(combat::forecast_threats(&v, &content), [("Djinn", 1, 50)]);
 }
 
@@ -1562,11 +1585,17 @@ fn bot_standing_in_lava_steps_out_and_dodges_a_shown_bomb() {
         damage: 150,
         lands_ms: v.time_ms + 1000,
     });
-    let d = Brain::new(ARCHETYPES[1], &v).decide(&v, &c).unwrap();
+    let mut brain = Brain::new(ARCHETYPES[1], &v);
+    while v.time_ms < v.throws[0].lands_ms {
+        if let Some(step) = brain.decide(&v, &c).unwrap().movement {
+            v.position = step;
+        }
+        (v.tick, v.time_ms) = (v.tick + 4, v.time_ms + 200);
+    }
     assert!(
-        d.movement.is_some_and(|m| m.x < v.position.x),
+        !combat::bombed(&v.throws[0], v.position),
         "{:?}",
-        d.movement
+        v.position
     );
 }
 
@@ -1702,13 +1731,13 @@ fn dodging_keeps_the_trip_and_still_makes_progress() {
         start: Pos { x: 13.5, y: 10.5 },
         position: Pos { x: 11.5, y: 10.5 },
         angle: std::f32::consts::PI,
-        speed: 40.,
-        lifetime_ms: 2000.,
-        amplitude: 0.,
-        frequency: 0.,
-        passes_cover: false,
+        age_ms: 500.,
         damage: 10,
-        armor_piercing: false,
+        spec: crate::content::Projectile {
+            speed: 40.,
+            lifetime: 2000.,
+            ..Default::default()
+        },
     });
     let mut brain = Brain::new(ARCHETYPES[0], &v);
     brain.mind.godlands.insert(
@@ -2457,13 +2486,13 @@ fn stationary_enemy_shots_are_avoided_not_fatal() {
         start: hazard,
         position: hazard,
         angle: 0.,
-        speed: 0.,
-        lifetime_ms: 5000.,
-        amplitude: 0.,
-        frequency: 0.,
-        passes_cover: false,
+        age_ms: 0.,
         damage: 20,
-        armor_piercing: false,
+        spec: crate::content::Projectile {
+            speed: 0.,
+            lifetime: 5000.,
+            ..Default::default()
+        },
     });
     brain.decide(&v, &c).unwrap();
     assert!(combat::predicted(&v.projectiles[0], 4.).is_some_and(|p| p.distance(hazard) == 0.));
