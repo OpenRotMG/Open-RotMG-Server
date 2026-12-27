@@ -101,31 +101,33 @@ RELOADED_GAME = {**RELOADED_WORLD_GAME, 'trade_goods': TRADE_GOODS_GAME['trade_g
 DISCORD = {'levels': ('guild_id', 'user_id', 'username', 'xp', 'last_xp_at', 'last_message_id')}
 
 
-def characters(values, *, legacy=False):
-    binary = os.environ.get('OPENROTMG_BACKUP_BINARY')
-    if not binary:
-        raise RuntimeError('OPENROTMG_BACKUP_BINARY must name the matching release binary')
-    def validate(batch):
-        result = subprocess.run([binary, '--backup-validate'] + (['legacy'] if legacy else []), input='[' + ','.join(batch) + ']',
-                                text=True, capture_output=True, timeout=30)
-        if result.returncode:
-            raise ValueError('Release character validation failed: ' + result.stderr.strip())
-        if json.loads(result.stdout) != {'validated_characters': len(batch)}:
-            raise ValueError('Release character validator returned an invalid receipt')
-
+def batches(values):
     # The release validator's 32 MiB input limit is per process, not a cap on preserved history.
     limit = 4 * 1024 * 1024
     batch, size = [], 2
     for value in values:
         record = json.dumps(value, ensure_ascii=True)
         if len(record) + 2 > limit:
-            raise ValueError('Backup character exceeds the 4 MiB validation batch limit')
+            raise ValueError('Backup record exceeds the 4 MiB validation batch limit')
         if size + len(record) + bool(batch) > limit:
-            validate(batch)
+            yield batch
             batch, size = [], 2
         size += len(record) + bool(batch)
         batch.append(record)
-    validate(batch)
+    yield batch
+
+
+def characters(values, *, legacy=False):
+    binary = os.environ.get('OPENROTMG_BACKUP_BINARY')
+    if not binary:
+        raise RuntimeError('OPENROTMG_BACKUP_BINARY must name the matching release binary')
+    for batch in batches(values):
+        result = subprocess.run([binary, '--backup-validate'] + (['legacy'] if legacy else []), input='[' + ','.join(batch) + ']',
+                                text=True, capture_output=True, timeout=30)
+        if result.returncode:
+            raise ValueError('Release character validation failed: ' + result.stderr.strip())
+        if json.loads(result.stdout) != {'validated_characters': len(batch)}:
+            raise ValueError('Release character validator returned an invalid receipt')
 
 
 def update_snapshot(raw):
@@ -474,13 +476,16 @@ def validate_community(game):
     binary = os.environ.get('OPENROTMG_BACKUP_BINARY')
     if not binary:
         raise RuntimeError('OPENROTMG_BACKUP_BINARY must name the matching release binary')
-    result = subprocess.run([binary, '--backup-validate-community'],
-                            input=json.dumps({k: game[k] for k in ('bot_minds', 'trade_transactions')}),
-                            text=True, capture_output=True, timeout=30)
-    if result.returncode:
-        raise ValueError('Release community validation failed: ' + result.stderr.strip())
-    if json.loads(result.stdout) != {'validated_minds': len(minds), 'validated_trade_receipts': len(ids)}:
-        raise ValueError('Release community validator returned an invalid receipt')
+    for table in ('bot_minds', 'trade_transactions'):
+        for batch in batches(game[table]):
+            rows = {'bot_minds': [], 'trade_transactions': [], table: batch}
+            result = subprocess.run([binary, '--backup-validate-community'],
+                                    input='{' + ','.join(f'"{k}":[{",".join(v)}]' for k, v in rows.items()) + '}',
+                                    text=True, capture_output=True, timeout=30)
+            if result.returncode:
+                raise ValueError('Release community validation failed: ' + result.stderr.strip())
+            if json.loads(result.stdout) != {'validated_minds': len(rows['bot_minds']), 'validated_trade_receipts': len(rows['trade_transactions'])}:
+                raise ValueError('Release community validator returned an invalid receipt')
 
 
 def validate_trade_goods(game):
