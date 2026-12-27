@@ -6,18 +6,43 @@ enum Activity {
     Gods,
     Demon,
     Sphinx,
-    Snake,
+    Dungeon(u16),
 }
+
+const SNAKE: Activity = Activity::Dungeon(0x718);
+
+// A call and a portal in sight should suggest the same reward.
+const RUNS: &[(u16, i32, &str)] = &[
+    (0x718, 0xa21, "snake here"),
+    (0x71b, 0xa34, "abyss here"),
+    (0x71a, 0xa35, "udl here"),
+    (0x70c, 0xa4c, "sprite here"),
+    (0x730, 0xaea, "ot here"),
+    (crate::dungeon::tomb::PORTAL, 0xae9, "tomb here"),
+];
+
+pub(super) fn announcement(portal: u16) -> Option<&'static str> {
+    match portal {
+        0x717 => Some("pc here"),
+        0x890 => Some("lab here"),
+        _ => RUNS.iter().find(|r| r.0 == portal).map(|r| r.2),
+    }
+}
+
 impl Activity {
     fn parse(text: &str) -> Option<Self> {
         let text = text.to_ascii_lowercase();
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
-            ["snake"] | ["snake", "pit"] | ["snake", "here"] | ["tp", "snake"] => Some(Self::Snake),
+            ["snake", "pit"] => Some(SNAKE),
             ["tp"] => Some(Self::Help),
             ["tp", "gods"] | ["gods"] | ["train", "here"] => Some(Self::Gods),
             ["tp", "demon"] => Some(Self::Demon),
             ["tp", "sphynix" | "sphinx"] => Some(Self::Sphinx),
+            [name] | [name, "here"] | ["tp", name] => RUNS
+                .iter()
+                .find(|r| r.2.split_once(' ').is_some_and(|(word, _)| word == *name))
+                .map(|r| Self::Dungeon(r.0)),
             _ => None,
         }
     }
@@ -40,6 +65,7 @@ struct Opportunity {
 pub(super) struct Calls {
     seen: VecDeque<Seen>,
     opportunity: Option<Opportunity>,
+    answering: Option<(i32, u16, u64)>,
     pub(super) last: Option<serde_json::Value>,
 }
 impl Calls {
@@ -87,27 +113,66 @@ impl Calls {
     }
 }
 impl Brain {
+    pub(super) fn answering(&self, v: &PlayerView, portal: u16) -> bool {
+        self.calls.answering.is_some_and(|(world, kind, until)| {
+            world == v.session.world && kind == portal && v.elapsed_ms < until
+        })
+    }
+
+    pub(super) fn potion_run(
+        &self,
+        v: &PlayerView,
+        c: &Content,
+        p: &VisibleObject,
+    ) -> Result<bool> {
+        if !RUNS.iter().any(|r| r.0 == p.kind)
+            || !progression::ready(v, c, p.kind)
+            || !v.character.items[4..].contains(&-1)
+            || self.committed(v)
+            || self.mind.market.incoming.is_some()
+        {
+            return Ok(false);
+        }
+        // A train shouldn't empty into one portal. Keep the same choice while it stays in sight.
+        if !self.answering(v, p.kind)
+            && self.crowd.near(v, p.position) >= 3
+            && (v.session.account ^ p.id) & 3 != 0
+        {
+            return Ok(false);
+        }
+        Ok(self.call_motive(v, c, Activity::Dungeon(p.kind))?.is_some())
+    }
+
     fn call_motive(
         &self,
         v: &PlayerView,
         c: &Content,
         activity: Activity,
     ) -> Result<Option<&'static str>> {
-        match activity {
+        let portal = match activity {
             Activity::Help => return Ok(Some("company_or_known_caller")),
             Activity::Gods | Activity::Demon | Activity::Sphinx => {
                 return Ok(Some("suitable_realm_combat"));
             }
-            Activity::Snake => {}
+            Activity::Dungeon(portal) => portal,
+        };
+        let &(_, potion, _) = RUNS
+            .iter()
+            .find(|r| r.0 == portal)
+            .context("unknown potion run")?;
+        let stat =
+            progression::potion_index(c, potion)?.context("run reward isn't a stat potion")?;
+        if v.character.base_stats[stat] < c.classes[&v.character.class].caps[stat] {
+            return Ok(Some("max_stat"));
         }
-        if v.character.base_stats[4] < c.classes[&v.character.class].caps[4] {
-            return Ok(Some("max_speed"));
+        if portal == crate::dungeon::tomb::PORTAL && !v.character.items[4..].contains(&potion) {
+            return Ok(Some("life_for_trade"));
         }
         Ok(self
             .mind
             .market
-            .needs_resource(v, c, self.mind.future_class, 0xa21)?
-            .then_some("speed_for_unfunded_item"))
+            .needs_resource(v, c, self.mind.future_class, potion)?
+            .then_some("potion_for_unfunded_item"))
     }
     fn call_rejection(
         &self,
@@ -171,17 +236,17 @@ impl Brain {
                         || self.ambitious())
             }
             Activity::Sphinx => v.map.template.as_deref() == Some("realm") && events::ready(v, c),
-            Activity::Snake => {
-                v.map.template.as_deref() == Some("realm") && progression::ready(v, c, 0x718)
+            Activity::Dungeon(portal) => {
+                v.map.template.as_deref() == Some("realm") && progression::ready(v, c, portal)
             }
         };
         if !interested {
             return Ok(Some("activity_readiness"));
         }
         if self.call_motive(v, c, activity)?.is_none() {
-            return Ok(Some("no_speed_need"));
+            return Ok(Some("no_potion_need"));
         }
-        if activity == Activity::Snake {
+        if matches!(activity, Activity::Dungeon(_)) {
             if !v.character.items.iter().skip(4).any(|k| *k == -1) {
                 return Ok(Some("no_reward_space"));
             }
@@ -297,7 +362,7 @@ impl Brain {
         } else {
             self.call_rejection(v, c, activity, caller)?
         };
-        let motive = if activity == Activity::Snake || rejection.is_none() {
+        let motive = if matches!(activity, Activity::Dungeon(_)) || rejection.is_none() {
             self.call_motive(v, c, activity)?
         } else {
             None
@@ -347,7 +412,7 @@ impl Brain {
         } else {
             self.call_rejection(v, c, o.activity, o.account)?
         };
-        let motive = if o.activity == Activity::Snake || rejection.is_none() {
+        let motive = if matches!(o.activity, Activity::Dungeon(_)) || rejection.is_none() {
             self.call_motive(v, c, o.activity)?
         } else {
             None
@@ -365,6 +430,9 @@ impl Brain {
             "ordinary_teleport_requested_not_joined",
             motive,
         );
+        if let Activity::Dungeon(portal) = o.activity {
+            self.calls.answering = Some((o.world, portal, o.until));
+        }
         Ok(Some(o.actor))
     }
 }

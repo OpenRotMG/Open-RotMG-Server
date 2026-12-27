@@ -382,7 +382,10 @@ async fn public_call(
                 }
                 if let Some(Goal::Portal(portal)) = call_goal {
                     ensure!(
-                        current.objects.iter().any(|p| p.id == portal),
+                        current.map.template.as_deref() == Some("realm")
+                            && current.objects.iter().any(|p| p.id == portal
+                                && p.usable
+                                && calls::announcement(p.kind) == Some(text.as_str())),
                         "public call target left view"
                     );
                 }
@@ -407,17 +410,6 @@ async fn public_call(
                         "public call context changed"
                     );
                 }
-                let portal = match text.as_str() {
-                    "pc here" => Some(0x717),
-                    "snake here" => Some(0x718),
-                    "lab here" => Some(0x890),
-                    _ => None,
-                };
-                ensure!(
-                    portal.is_none_or(|kind| current.map.template.as_deref() == Some("realm")
-                        && current.objects.iter().any(|p| p.kind == kind)),
-                    "public call portal left view"
-                );
                 d.submit_bot_chat(id, text, received)
             })
             .await;

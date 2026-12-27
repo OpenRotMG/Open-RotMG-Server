@@ -51,7 +51,7 @@ fn pending(b: &mut Brain, v: &PlayerView) {
         actor: 3,
         account: 200,
         name: "GuestObserved".into(),
-        activity: Activity::Snake,
+        activity: SNAKE,
         until: v.elapsed_ms + 30_000,
     });
 }
@@ -59,7 +59,7 @@ fn pending(b: &mut Brain, v: &PlayerView) {
 #[test]
 fn public_snake_words_share_the_existing_bot_emission_meaning() {
     for text in ["snake", " Snake Pit ", "snake here", "TP SNAKE"] {
-        assert_eq!(Activity::parse(text), Some(Activity::Snake));
+        assert_eq!(Activity::parse(text), Some(SNAKE));
     }
     for text in ["tp", "tp gods", "tp demon", "tp sphynix", "tp sphinx"] {
         assert!(Activity::parse(text).is_some());
@@ -67,11 +67,31 @@ fn public_snake_words_share_the_existing_bot_emission_meaning() {
     for text in [
         "snake?",
         "lets do snake",
-        "tp tomb",
+        "tp tomb now",
         "snake here now",
         "buy speed",
     ] {
         assert_eq!(Activity::parse(text), None);
+    }
+}
+
+#[test]
+fn potion_runs_follow_missing_stats_and_keep_life_for_trade() {
+    let (c, mut v, b) = fixture();
+    let mut portal = v.objects.remove(0);
+    v.character.level = 20;
+    v.character.items[0] = 0xb0a;
+    let caps = c.classes[&v.character.class].caps;
+    for &(kind, potion, call) in RUNS {
+        portal.kind = kind;
+        assert_eq!(Activity::parse(call), Some(Activity::Dungeon(kind)));
+        v.character.base_stats = caps;
+        assert_eq!(b.potion_run(&v, &c, &portal).unwrap(), potion == 0xae9);
+        v.character.base_stats[progression::potion_index(&c, potion).unwrap().unwrap()] -= 1;
+        assert!(b.potion_run(&v, &c, &portal).unwrap(), "{call}");
+        v.character.level = 1;
+        assert!(!b.potion_run(&v, &c, &portal).unwrap());
+        v.character.level = 20;
     }
 }
 
@@ -90,16 +110,13 @@ fn interested_ready_receivers_make_a_partial_choice_without_claiming_entry() {
             .unwrap();
         observe_ground(&mut b, &mut v, &c);
         let main = serde_json::to_value(&b.mind.intentions).unwrap();
-        assert_eq!(
-            b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
-            None
-        );
+        assert_eq!(b.call_rejection(&v, &c, SNAKE, 200).unwrap(), None);
         b.receive_call(&v, &c, 3, "GuestObserved", "", "snake here")
             .unwrap();
         if b.calls.opportunity.is_some() {
             assert_eq!(b.calls.opportunity.as_ref().unwrap().name, "GuestObserved");
             assert_eq!(b.call_target(&v, &c).unwrap(), Some(3));
-            assert_eq!(b.calls.last.as_ref().unwrap()["motive"], "max_speed");
+            assert_eq!(b.calls.last.as_ref().unwrap()["motive"], "max_stat");
             assert_eq!(
                 b.calls.last.as_ref().unwrap()["reason"],
                 "ordinary_teleport_requested_not_joined"
@@ -122,13 +139,13 @@ fn own_readiness_and_existing_commitments_decline_without_changing_goals() {
     let main = serde_json::to_value(&b.mind.intentions).unwrap();
     v.lifecycle.busy = true;
     assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
+        b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
         Some("lifecycle_or_map")
     );
     v.lifecycle.busy = false;
     v.character.hp = 100;
     assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
+        b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
         Some("health_or_weapon")
     );
     pending(&mut b, &v);
@@ -137,31 +154,31 @@ fn own_readiness_and_existing_commitments_decline_without_changing_goals() {
     v.character.hp = 500;
     v.character.items[4] = -1;
     assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
+        b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
         Some("no_health_reserve")
     );
     v.character.items[4..].fill(0xa22);
     assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
+        b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
         Some("no_reward_space")
     );
     v.character.items[5..].fill(-1);
     b.next_teleport = v.time_ms + 1;
     assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
+        b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
         Some("cooldown_or_recovering")
     );
     b.next_teleport = 0;
     b.companion = Some(3);
     assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
+        b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
         Some("ordinary_commitment")
     );
     b.companion = None;
     v.map.name = "Snake Pit".into();
     v.map.template = Some("snake-pit".into());
     assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
+        b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
         Some("ordinary_dungeon_or_world")
     );
     assert_eq!(serde_json::to_value(&b.mind.intentions).unwrap(), main);
@@ -172,23 +189,20 @@ fn speed_currency_motive_requires_unfunded_missing_target_and_safe_shared_terms(
     let (c, mut v, mut b) = fixture();
     v.character.base_stats[4] = c.classes[&v.character.class].caps[4];
     assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
-        Some("no_speed_need")
+        b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
+        Some("no_potion_need")
     );
     b.mind.market.set_target(Some(2719));
     assert!(b.mind.market.needs_resource(&v, &c, None, 0xa21).unwrap());
     assert_eq!(
-        b.call_motive(&v, &c, Activity::Snake).unwrap(),
-        Some("speed_for_unfunded_item")
+        b.call_motive(&v, &c, SNAKE).unwrap(),
+        Some("potion_for_unfunded_item")
     );
-    assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
-        None
-    );
+    assert_eq!(b.call_rejection(&v, &c, SNAKE, 200).unwrap(), None);
     v.character.items[5] = 0xa21;
     assert!(!b.mind.market.needs_resource(&v, &c, None, 0xa21).unwrap());
     assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
+        b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
         Some("funded_item_purchase")
     );
     pending(&mut b, &v);
@@ -264,7 +278,7 @@ fn calls_cannot_replace_ordinary_portal_intent_or_the_current_errand() {
     v.objects.push(portal);
     b.goal = Goal::Portal(9);
     assert_eq!(
-        b.call_rejection(&v, &c, Activity::Snake, 200).unwrap(),
+        b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
         Some("ordinary_dungeon_or_world")
     );
     b.goal = Goal::Wait;
