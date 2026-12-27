@@ -5150,8 +5150,12 @@ impl World {
             .context("native ingress predates world epoch")?
             .as_millis() as u64)
     }
-    pub(super) fn toggle_pause(&mut self, id: i32) -> Result<bool> {
-        let ingress = self.native_ingress_ms()?;
+    pub(super) fn toggle_pause(&mut self, id: i32, received: Instant) -> Result<bool> {
+        // A MOVE can already be queued behind the command, so the time of processing would make it look older.
+        let ingress = received
+            .checked_duration_since(self.attack_epoch)
+            .context("pause predates world epoch")?
+            .as_millis() as u64;
         let p = self
             .players
             .get_mut(&id)

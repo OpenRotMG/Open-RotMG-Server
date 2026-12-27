@@ -119,11 +119,13 @@ fn pause_resets_move_clock_in_the_ingress_domain() {
     world.attack_epoch = world.clock.now() - Duration::from_millis(1000);
     // A tick advances world.now before its wall time elapses.
     world.now = 1050;
-    assert!(world.toggle_pause(id).unwrap());
-    assert!(!world.toggle_pause(id).unwrap());
+    // Live Dec 27: /pause was processed after the next MOVE arrived, and that MOVE closed the connection.
+    let received = world.attack_epoch + Duration::from_millis(990);
+    assert!(world.toggle_pause(id, received).unwrap());
+    assert!(!world.toggle_pause(id, received).unwrap());
     let time = world.players[&id].last_move;
     assert_eq!(
-        native(&mut world, id, 8.5, 8.5, time, 1001).unwrap(),
+        native(&mut world, id, 8.5, 8.5, time, 991).unwrap(),
         NativeInput::Applied
     );
 }
