@@ -1,6 +1,9 @@
 use super::*;
 use dialogue::Intent;
-use social::Interaction;
+use social::{
+    Interaction,
+    phrases::{self, Meaning},
+};
 
 /// An exchange is over after this long without a line.
 const LULL: u64 = 45_000;
@@ -58,21 +61,12 @@ fn spoken(packet: &Packet) -> Result<Option<Line>> {
     }))
 }
 
-/// Players put a name first or last: "moss wait", "u lost too moss".
 fn addresses(text: &str, name: &str) -> bool {
-    let mut words = text
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty());
-    let first = words.next();
-    let last = words.next_back();
-    [first, last]
-        .into_iter()
-        .flatten()
-        .any(|w| w.eq_ignore_ascii_case(name))
+    phrases::addressed(text, name).is_some()
 }
 /// Ads and calls speak to everyone, so they neither open nor continue an exchange.
 fn broadcast(text: &str) -> bool {
-    calls::called(text)
+    matches!(phrases::understand(text), Some(Meaning::Call(_)))
         || text.split_whitespace().any(|w| {
             [
                 "wts", "wtb", "wtt", "s>", "b>", "t>", "selling", "buying", "trading",
@@ -82,27 +76,34 @@ fn broadcast(text: &str) -> bool {
         })
 }
 
-fn typing(profile: &Profile) -> &'static str {
-    const NEW: [&str; 3] = [
-        "excited, typos, lots of !!",
-        "lowercase, unsure, asks things",
-        "lowercase, friendly, says plz and ty",
+fn typing(profile: &Profile) -> String {
+    const MOODS: [&str; 6] = [
+        "dry",
+        "friendly, lots of lol",
+        "bored",
+        "sarcastic, teasing",
+        "chill, says dude and man",
+        "competitive, bit of a show-off",
     ];
-    const USUAL: [&str; 7] = [
-        "lowercase, dry, short",
-        "lowercase, friendly, lots of lol",
-        "one or two words, bored",
-        "lowercase, sarcastic, teasing",
-        "fast, typos, no punctuation",
-        "CAPS LOCK ON, impatient",
-        "lowercase, chill, says dude and man",
-    ];
-    let seed = persona::seed(profile.identity) as usize / 7;
-    if profile.role == persona::Role::Newbie {
-        NEW[seed % NEW.len()]
+    let habits = phrases::Habits::of(profile.identity);
+    let mood = if profile.role == persona::Role::Newbie {
+        "excited, asks things"
     } else {
-        USUAL[seed % USUAL.len()]
+        MOODS[(persona::seed(profile.identity) >> 24) as usize % MOODS.len()]
+    };
+    let mut style = format!("{mood}; ");
+    style += if habits.shouts {
+        "CAPS LOCK ON"
+    } else {
+        "lowercase"
+    };
+    if habits.slips {
+        style += ", typos";
     }
+    if habits.terse {
+        style += ", one to three words";
+    }
+    style
 }
 
 fn choice(intent: Intent, name: &str) -> String {
@@ -436,6 +437,8 @@ mod tests {
     fn an_exchange_continues_without_names_until_someone_else_is_meant() {
         let (c, mut v) = quest_tests::fixture();
         let me = ARCHETYPES[0].name;
+        v.objects.push(quest_tests::fixture().1.objects.remove(0));
+        v.objects[1].id = 77;
         for (index, name) in ["Rue", "Jo"].into_iter().enumerate() {
             let p = &mut v.objects[index];
             (p.account, p.name, p.hp) = (Some(50 + index as i32), name.into(), 100);

@@ -40,6 +40,8 @@ fn priest_heal_chat_routes_only_real_visible_requests() {
         ("heal please", "Priest", true),
         ("Priest, heal please", "", true),
         ("Priest, heal", "", true),
+        ("need heal priest", "", true),
+        ("can u heal me plzzz", "", true),
         ("Other, heal", "", false),
         ("heal", "Other", false),
         ("don't heal", "", false),
@@ -47,8 +49,15 @@ fn priest_heal_chat_routes_only_real_visible_requests() {
     ] {
         let mut life = Life::default();
         assert_eq!(
-            life.receive(&request(text, recipient), &v, "Priest", 0., false)
-                .unwrap(),
+            life.receive(
+                &request(text, recipient),
+                &v,
+                "Priest",
+                0.,
+                &BTreeSet::new(),
+                false
+            )
+            .unwrap(),
             accepted,
             "{text}"
         );
@@ -61,7 +70,14 @@ fn priest_heal_chat_routes_only_real_visible_requests() {
         v.objects[0].equipped = if invalid == 3 { vec![] } else { vec![-1; 4] };
         assert!(
             !life
-                .receive(&request("heal", ""), &v, "Priest", 0., false)
+                .receive(
+                    &request("heal", ""),
+                    &v,
+                    "Priest",
+                    0.,
+                    &BTreeSet::new(),
+                    false
+                )
                 .unwrap()
         );
     }

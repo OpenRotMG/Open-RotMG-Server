@@ -612,7 +612,13 @@ impl Pending {
         let created = request.created;
         let task = tokio::spawn(async move {
             let start = Instant::now();
-            let result = service.ask(&payload, &log_id).await;
+            let mut result = service.ask(&payload, &log_id).await;
+            if let Ok(reply) = &mut result
+                && reply.intent != Intent::Invite
+                && social::phrases::Habits::of(profile.identity).shouts
+            {
+                reply.reply = reply.reply.to_uppercase();
+            }
             service.completed(&result, start.elapsed());
             match &result {
                 Ok(_) => {
