@@ -2,7 +2,10 @@ use super::*;
 
 pub(super) fn potion_index(content: &Content, kind: i32) -> Result<Option<usize>> {
     let item = content.get(kind as u16)?;
-    if !matches!(item.kind, 0xa1f | 0xa20 | 0xa21 | 0xa34 | 0xa35 | 0xa4c) {
+    if !matches!(
+        item.kind,
+        0xa1f | 0xa20 | 0xa21 | 0xa34 | 0xa35 | 0xa4c | 0xae9 | 0xaea
+    ) {
         return Ok(None);
     }
     let (stat, _) = item.stat_increase.context("stat potion has no increase")?;
@@ -144,7 +147,9 @@ pub(super) fn ready(v: &PlayerView, content: &Content, portal: u16) -> bool {
                     .tier
                     .is_some_and(|tier| tier >= 4)
         }
-        0x890 | 0xd7b | 0x700 => events::ready(v, content),
+        0x70c | 0x71a | 0x71b | 0x730 | crate::dungeon::tomb::PORTAL | 0x890 | 0xd7b | 0x700 => {
+            events::ready(v, content)
+        }
         _ => false,
     }
 }

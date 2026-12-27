@@ -220,6 +220,27 @@ fn new_players_often_stand_in_fire_until_hurt_and_veterans_do_not() {
 }
 
 #[test]
+fn potion_runs_take_earned_exits_not_cowardice_portals() {
+    let (c, mut v) = fixture();
+    v.quest = None;
+    v.objects[0].usable = true;
+    v.objects[0].position = v.position;
+    v.objects[0].hp = 0;
+    for (dungeon, entrance, exit) in [
+        ("abyss-of-demons", 0x703, 0x704),
+        ("sprite-world", 0x70d, 0x70e),
+    ] {
+        v.map.name = dungeon.into();
+        v.map.template = Some(dungeon.into());
+        for kind in [entrance, exit] {
+            v.objects[0].kind = kind;
+            let d = adventure(&mut Brain::new(ARCHETYPES[1], &v), &v, &c);
+            assert_eq!(matches!(d.journey, Some(Journey::Portal(2))), kind == exit);
+        }
+    }
+}
+
+#[test]
 fn portal_callers_wait_instead_of_entering_on_the_calling_decision() {
     let (c, mut v) = fixture();
     v.objects[0].kind = 0x718;
@@ -2233,7 +2254,7 @@ fn level_20s_shoot_realm_event_bosses_and_back_off_out_of_reach() {
 }
 
 #[test]
-fn godlands_farmer_keeps_going_past_a_snake_pit() {
+fn godlands_farmer_detours_for_speed_only_with_room_for_it() {
     let (c, mut v) = fixture();
     let destination = (70, 70);
     v.quest = None;
@@ -2245,7 +2266,12 @@ fn godlands_farmer_keeps_going_past_a_snake_pit() {
     v.objects[0].position = center((11, 10));
     v.objects[0].usable = true;
     assert!(progression::ready(&v, &c, 0x718));
-    for (identity, enters) in [("Bayleaf", false), ("Gnosis", true)] {
+    for (identity, space, enters) in [
+        ("Bayleaf", false, false),
+        ("Bayleaf", true, true),
+        ("Gnosis", true, true),
+    ] {
+        v.character.items[4..].fill(if space { -1 } else { 0xa22 });
         let mut profile = ARCHETYPES[0];
         profile.identity = identity;
         let mut brain = Brain::new(profile, &v);
@@ -2256,7 +2282,11 @@ fn godlands_farmer_keeps_going_past_a_snake_pit() {
         let decision = brain.decide(&v, &c).unwrap();
         assert!(brain.mind.intentions.as_ref().unwrap().speed());
         if enters {
-            assert!(matches!(decision.journey, Some(Journey::Portal(2))));
+            assert_eq!(decision.goal, Goal::Portal(2));
+            assert!(
+                matches!(decision.journey, Some(Journey::Portal(2)))
+                    || decision.chat == Some("snake here")
+            );
         } else {
             assert!(decision.journey.is_none());
             assert_eq!(decision.goal, Goal::Venture);

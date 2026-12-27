@@ -2945,36 +2945,36 @@ impl Brain {
         if let Some((id, position)) = realm {
             choices.push((95., Goal::Portal(id), position));
         }
-        for portal in
-            v.objects
-                .iter()
-                .filter(|p| p.usable)
-                .filter(|p| match v.map.template.as_deref() {
-                    Some("nexus") => matches!(p.kind, 0x704 | 0x70e | 0x71c),
-                    // The committed exit is public even when a straggler missed personal clear credit.
-                    Some("pirate-cave") => p.kind == 0x704,
-                    Some("snake-pit") => matches!(p.kind, 0x704 | 0x71d),
-                    Some("oryx-castle") => p.kind == 0xd7b && events::ready(v, content),
-                    Some("oryx-chamber") => {
-                        p.kind == 0x71d || p.kind == 0x700 && events::ready(v, content)
+        for portal in v.objects.iter().filter(|portal| portal.usable) {
+            let eligible = match v.map.template.as_deref() {
+                Some("nexus") => matches!(portal.kind, 0x704 | 0x70e | 0x71c),
+                Some("snake-pit") => matches!(portal.kind, 0x704 | 0x71d),
+                Some("oryx-castle") => portal.kind == 0xd7b && events::ready(v, content),
+                Some("oryx-chamber") => {
+                    portal.kind == 0x71d || portal.kind == 0x700 && events::ready(v, content)
+                }
+                Some("wine-cellar") | Some("mad-lab") => {
+                    matches!(portal.kind, 0x704 | 0x71d | 0x712)
+                }
+                Some("realm") if peaceful && health >= 0.75 => {
+                    if let Some(g) = &self.group {
+                        (portal.kind == 0x890 || !g.finished && g.purpose.portal() == portal.kind)
+                            && progression::ready(v, content, portal.kind)
+                    } else if matches!(portal.kind, 0x717 | 0x890)
+                        || portal.kind == 0x718 && !farmer
+                    {
+                        progression::ready(v, content, portal.kind)
+                    } else {
+                        self.potion_run(v, content, portal)?
                     }
-                    Some("wine-cellar") | Some("mad-lab") => matches!(p.kind, 0x71d | 0x712),
-                    Some("realm") => {
-                        progression::ready(v, content, p.kind)
-                            && (!farmer || p.kind != 0x718 || self.group.is_some())
-                            && self.group.as_ref().is_none_or(|g| {
-                                p.kind == 0x890 || !g.finished && g.purpose.portal() == p.kind
-                            })
-                    }
-                    _ => false,
-                })
-        {
-            let exiting = portal.kind == 0x71d
-                || matches!(
-                    v.map.template.as_deref(),
-                    Some("pirate-cave") | Some("snake-pit")
-                )
-                || portal.kind == 0x712 && events::shared(v.map.template.as_deref());
+                }
+                _ => Self::in_dungeon(v) && matches!(portal.kind, 0x704 | 0x70e),
+            };
+            if !eligible {
+                continue;
+            }
+            let exiting =
+                Self::in_dungeon(v) && matches!(portal.kind, 0x704 | 0x70e | 0x71d | 0x712);
             if exiting || ((peaceful || matches!(portal.kind, 0xd7b | 0x700)) && health >= 0.75) {
                 let reward_waiting = choices.iter().any(|(_, goal, _)| {
                     if let Goal::Loot(id) = goal {
@@ -3632,7 +3632,14 @@ impl Brain {
                 && v.position.distance(destination) <= 2.
                 && self.portal.is_none_or(|(seen, _)| seen != portal)
             {
-                self.portal = Some((portal, if self.rng.gen_bool(0.5) { u64::MAX } else { 0 }));
+                let kind = v
+                    .objects
+                    .iter()
+                    .find(|p| p.id == portal)
+                    .context("selected portal missing")?
+                    .kind;
+                let call = !self.answering(v, kind) && self.rng.gen_bool(0.5);
+                self.portal = Some((portal, if call { u64::MAX } else { 0 }));
             }
             if let Goal::Portal(id) = goal
                 && let Some((called, until)) = self.portal
@@ -3644,12 +3651,10 @@ impl Brain {
                         .iter()
                         .find(|p| p.id == id)
                         .context("selected portal missing")?;
-                    decision.chat = Some(match portal.kind {
-                        0x717 => "pc here",
-                        0x718 => "snake here",
-                        0x890 => "lab here",
-                        kind => anyhow::bail!("unsupported autonomous dungeon call {kind:#x}"),
-                    });
+                    decision.chat = Some(
+                        calls::announcement(portal.kind)
+                            .context("unsupported autonomous dungeon call")?,
+                    );
                 }
                 if v.time_ms < until {
                     decision.journey = None;
