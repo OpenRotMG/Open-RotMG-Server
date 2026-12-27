@@ -41,3 +41,7 @@ temporary.write_text(json.dumps(result)+'\n')
 temporary.replace(path)
 print(json.dumps(result))
 PY
+# GitHub keeps every backup; each one also costs about 45 MB on this disk.
+git fetch --depth 30 origin main
+git reflog expire --expire=now --all
+git prune --expire=now
