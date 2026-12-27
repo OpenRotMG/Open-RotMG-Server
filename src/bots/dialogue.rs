@@ -246,7 +246,11 @@ pub(crate) struct Service {
     translations: Mutex<BTreeMap<String, Option<String>>>,
 }
 impl Service {
-    pub fn configured(enabled: bool, state: &std::path::Path) -> Result<Option<Arc<Self>>> {
+    pub fn configured(
+        enabled: bool,
+        state: &std::path::Path,
+        test_state: bool,
+    ) -> Result<Option<Arc<Self>>> {
         if !enabled {
             tracing::info!("bot dialogue explicitly disabled");
             return Ok(None);
@@ -254,11 +258,21 @@ impl Service {
         let key = std::env::var("AI_GATEWAY_API_KEY").map_err(|_| {
             anyhow::anyhow!("bot_llm enabled: AI_GATEWAY_API_KEY is required and must be UTF-8")
         })?;
-        let mut service = Self::new(&key, ENDPOINT, DEADLINE)?;
+        let stub = std::env::var_os("OPENROTMG_TEST_DIALOGUE_ENDPOINT");
+        ensure!(
+            stub.is_none() || test_state,
+            "OPENROTMG_TEST_DIALOGUE_ENDPOINT requires --test-state"
+        );
+        let endpoint = stub.as_deref().unwrap_or(ENDPOINT.as_ref());
+        let endpoint = endpoint
+            .to_str()
+            .context("OPENROTMG_TEST_DIALOGUE_ENDPOINT must be UTF-8")?;
+        let mut service = Self::new(&key, endpoint, DEADLINE)?;
         service.restore_voices(state.join("bot-market-repertoires.json"))?;
         tracing::info!(
             model = MODEL,
             provider = "nvidia",
+            endpoint,
             "bot dialogue enabled; no provider/model fallback"
         );
         Ok(Some(Arc::new(service)))
