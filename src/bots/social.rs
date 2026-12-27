@@ -5,6 +5,7 @@ mod equipment;
 mod generosity;
 mod incoming;
 mod life;
+pub(super) mod phrases;
 #[cfg(test)]
 mod tests;
 pub(crate) use life::Life;

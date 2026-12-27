@@ -1,7 +1,8 @@
 use super::*;
+use social::phrases::{self, Meaning};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Activity {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Activity {
     Help,
     Gods,
     Demon,
@@ -9,54 +10,29 @@ enum Activity {
     Dungeon(u16),
 }
 
-const SNAKE: Activity = Activity::Dungeon(0x718);
-
 // A call and a portal in sight should suggest the same reward.
-const RUNS: &[(u16, i32, &str)] = &[
-    (0x718, 0xa21, "snake here"),
-    (0x71b, 0xa34, "abyss here"),
-    (0x71a, 0xa35, "udl here"),
-    (0x70c, 0xa4c, "sprite here"),
-    (0x730, 0xaea, "ot here"),
-    (crate::dungeon::tomb::PORTAL, 0xae9, "tomb here"),
+const RUNS: &[(u16, i32)] = &[
+    (0x718, 0xa21),
+    (0x71b, 0xa34),
+    (0x71a, 0xa35),
+    (0x70c, 0xa4c),
+    (0x730, 0xaea),
+    (crate::dungeon::tomb::PORTAL, 0xae9),
 ];
-
-fn announcements() -> impl Iterator<Item = (u16, &'static str)> {
-    [(0x717, "pc here"), (0x890, "lab here")]
-        .into_iter()
-        .chain(RUNS.iter().map(|&(kind, _, text)| (kind, text)))
-}
+/// One train caller is enough for a Realm.
+const TRAIN_QUIET_MS: u64 = 900_000;
 
 pub(super) fn announcement(portal: u16) -> Option<&'static str> {
-    announcements()
-        .find(|&(kind, _)| kind == portal)
-        .map(|(_, text)| text)
+    phrases::usual(Meaning::Call(Activity::Dungeon(portal)))
 }
 
 pub(super) fn announced_portal(call: &str) -> Option<u16> {
-    announcements()
-        .find(|&(_, text)| text == call)
-        .map(|(kind, _)| kind)
-}
-
-impl Activity {
-    fn parse(text: &str) -> Option<Self> {
-        let text = text.to_ascii_lowercase();
-        let words = text.split_whitespace().collect::<Vec<_>>();
-        match words.as_slice() {
-            ["snake", "pit"] => Some(SNAKE),
-            ["tp"] => Some(Self::Help),
-            ["tp", "gods"] | ["gods"] | ["train", "here"] => Some(Self::Gods),
-            ["tp", "demon"] => Some(Self::Demon),
-            ["tp", "sphynix" | "sphinx"] => Some(Self::Sphinx),
-            [name] | [name, "here"] | ["tp", name] => RUNS
-                .iter()
-                .find(|r| r.2.split_once(' ').is_some_and(|(word, _)| word == *name))
-                .map(|r| Self::Dungeon(r.0)),
-            _ => None,
-        }
+    match phrases::understand(call) {
+        Some(Meaning::Call(Activity::Dungeon(portal))) => Some(portal),
+        _ => None,
     }
 }
+
 struct Seen {
     world: i32,
     account: i32,
@@ -76,6 +52,8 @@ pub(super) struct Calls {
     seen: VecDeque<Seen>,
     opportunity: Option<Opportunity>,
     answering: Option<(i32, u16, u64)>,
+    /// The world where someone called the train, and until when that is enough.
+    train: Option<(i32, u64)>,
     pub(super) last: Option<serde_json::Value>,
 }
 impl Calls {
@@ -123,6 +101,21 @@ impl Calls {
     }
 }
 impl Brain {
+    /// The call in this player's own words; nothing when the Realm already heard about the train.
+    pub(super) fn word_call(&mut self, v: &PlayerView, text: &str) -> Option<String> {
+        let Some(meaning @ Meaning::Call(activity)) = phrases::understand(text) else {
+            return Some(text.to_owned());
+        };
+        if activity == Activity::Gods
+            && (self.calls.train)
+                .is_some_and(|(world, until)| world == v.session.world && v.elapsed_ms < until)
+        {
+            return None;
+        }
+        let voice = &mut self.mind.social.voice;
+        Some(voice.say(meaning, self.profile.identity, None, None, &mut self.rng))
+    }
+
     pub(super) fn answering(&self, v: &PlayerView, portal: u16) -> bool {
         self.calls.answering.is_some_and(|(world, kind, until)| {
             world == v.session.world && kind == portal && v.elapsed_ms < until
@@ -166,7 +159,7 @@ impl Brain {
             }
             Activity::Dungeon(portal) => portal,
         };
-        let &(_, potion, _) = RUNS
+        let &(_, potion) = RUNS
             .iter()
             .find(|r| r.0 == portal)
             .context("unknown potion run")?;
@@ -307,9 +300,15 @@ impl Brain {
         recipient: &str,
         text: &str,
     ) -> Result<()> {
-        let Some(activity) = Activity::parse(text) else {
+        let Some(Meaning::Call(activity)) = phrases::understand(text) else {
             return Ok(());
         };
+        if matches!(activity, Activity::Dungeon(portal) if !RUNS.iter().any(|r| r.0 == portal)) {
+            return Ok(());
+        }
+        if activity == Activity::Gods && recipient.is_empty() {
+            self.calls.train = Some((v.session.world, v.elapsed_ms + TRAIN_QUIET_MS));
+        }
         if !recipient.is_empty()
             || actor <= 0
             || actor == v.session.player

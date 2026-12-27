@@ -314,7 +314,7 @@ async fn public_call(
             decision
                 .chat
                 .filter(|text| !events::loot_report(text))
-                .map(str::to_owned)
+                .and_then(|text| brain.word_call(view, text))
                 .or_else(|| {
                     (brain.activity != Activity::Survive)
                         .then(|| brain.holiday.line.take())
