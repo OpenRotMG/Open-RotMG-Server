@@ -21,12 +21,22 @@ const RUNS: &[(u16, i32, &str)] = &[
     (crate::dungeon::tomb::PORTAL, 0xae9, "tomb here"),
 ];
 
+fn announcements() -> impl Iterator<Item = (u16, &'static str)> {
+    [(0x717, "pc here"), (0x890, "lab here")]
+        .into_iter()
+        .chain(RUNS.iter().map(|&(kind, _, text)| (kind, text)))
+}
+
 pub(super) fn announcement(portal: u16) -> Option<&'static str> {
-    match portal {
-        0x717 => Some("pc here"),
-        0x890 => Some("lab here"),
-        _ => RUNS.iter().find(|r| r.0 == portal).map(|r| r.2),
-    }
+    announcements()
+        .find(|&(kind, _)| kind == portal)
+        .map(|(_, text)| text)
+}
+
+pub(super) fn announced_portal(call: &str) -> Option<u16> {
+    announcements()
+        .find(|&(_, text)| text == call)
+        .map(|(kind, _)| kind)
 }
 
 impl Activity {
