@@ -278,7 +278,7 @@ impl Directory {
                         && sender.pos.distance(e.pos) <= 8.),
                 controller("Not safe enough to pause!")
             );
-            let paused = world.toggle_pause(id)?;
+            let paused = world.toggle_pause(id, now)?;
             let p = &world.players[&id];
             let text = format!("Game {}.", if paused { "paused" } else { "resumed" });
             let reply = text_packet("", -1, 0, &text);
