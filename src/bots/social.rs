@@ -7,7 +7,9 @@ mod incoming;
 mod life;
 #[cfg(test)]
 mod tests;
-pub(crate) use life::Life;
+#[cfg(test)]
+pub(super) use life::Episode;
+pub(crate) use life::{Interaction, Life};
 pub(super) use life::{cancel_gift as interrupt_gift, life, receive_life};
 
 pub(super) fn companions<'a>(

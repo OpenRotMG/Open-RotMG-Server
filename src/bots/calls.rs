@@ -39,6 +39,10 @@ pub(super) fn announced_portal(call: &str) -> Option<u16> {
         .map(|(kind, _)| kind)
 }
 
+pub(super) fn called(text: &str) -> bool {
+    Activity::parse(text).is_some()
+}
+
 impl Activity {
     fn parse(text: &str) -> Option<Self> {
         let text = text.to_ascii_lowercase();

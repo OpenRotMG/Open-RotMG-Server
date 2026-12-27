@@ -19,6 +19,7 @@ pub(crate) mod cctv;
 mod cellar;
 mod combat;
 mod composer;
+mod conversation;
 mod crowds;
 pub(crate) mod dialogue;
 mod director;
@@ -364,6 +365,9 @@ struct Brain {
     calls: calls::Calls,
     entries: entries::Entries,
     agreement: Option<dialogue::Agreement>,
+    conversation: Option<conversation::Conversation>,
+    /// Since when each person has stayed close by.
+    company: BTreeMap<i32, u64>,
     invitation_until: u64,
     next_decision: u64,
     recover_until: u64,
@@ -478,6 +482,8 @@ impl Brain {
             calls: calls::Calls::default(),
             entries: entries::Entries::default(),
             agreement: None,
+            conversation: None,
+            company: BTreeMap::new(),
             invitation_until: 0,
             next_decision: view.tick + seed % profile.reaction,
             recover_until: 0,
