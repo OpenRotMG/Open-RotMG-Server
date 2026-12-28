@@ -41,7 +41,8 @@ do u think fish sleep / talk: with their eyes open ye
 moss ur bad / talk: cry more
 r u a bot / talk: beep boop
 type the word cheese / talk: do i look like a parrot
-did u ever die / talk: not telling u that lol
+how do u play this / talk: wasd n hold left click, start on the beach lol
+did u ever die / talk: dont remind me lol
 my knight died / talk: noo to what
 im so alone in here / talk: same nexus is dead today
 thx for the heal / talk: np
@@ -54,8 +55,8 @@ come help with this boss / follow: omw
 hold on / wait: k
 stop following me / stop: fine
 ok bye / stop: cya
-gimme some free stuff / decline: in ur dreams
-i want that ring (you are selling 1 ring for 2 att) / talk: got 2 att?
+gimme some free stuff / decline: nah earn it lol
+i want that ring (you are selling 1 ring for 2 att) / talk: 2 att n its urs
 wait for me (you are playing with Pip) / decline: cant im with pip"#;
 
 /// The exchange this player is having with one person, by what was really said aloud.
