@@ -65,6 +65,7 @@ pub(super) struct Conversation {
     name: String,
     turns: VecDeque<(bool, String)>,
     until: u64,
+    remembered: bool,
 }
 
 impl Conversation {
@@ -76,6 +77,7 @@ impl Conversation {
                 name: with.1.into(),
                 turns: VecDeque::new(),
                 until: 0,
+                remembered: false,
             },
         };
         let talk = slot.insert(talk);
@@ -84,6 +86,15 @@ impl Conversation {
         if talk.turns.len() > TURNS {
             talk.turns.pop_front();
         }
+    }
+    /// Who this was with, once both have said at least two things.
+    pub(super) fn settled(&mut self) -> Option<(i32, String)> {
+        let own = self.turns.iter().filter(|(own, _)| *own).count();
+        if self.remembered || own < 2 || self.turns.len() - own < 2 {
+            return None;
+        }
+        self.remembered = true;
+        Some((self.account, self.name.clone()))
     }
 }
 
@@ -246,7 +257,9 @@ impl Brain {
     /// What really happened between the two, the way this player would say it.
     pub(super) fn memories(&self, account: i32, friend: bool) -> Vec<&'static str> {
         let mut facts = Vec::new();
-        for e in self.mind.social.episodes.iter().rev() {
+        let mut episodes: Vec<_> = self.mind.social.episodes.iter().rev().collect();
+        episodes.sort_by_key(|e| !e.interaction.rare());
+        for e in episodes {
             let fact = match e.interaction {
                 Interaction::HealedBy => "u healed me",
                 Interaction::ReceivedHealth => "u gave me hp once",
@@ -1250,6 +1263,33 @@ mod tests {
     }
 
     #[test]
+    fn a_talk_is_remembered_once_after_two_exchanges() {
+        let (c, mut v) = quest_tests::fixture();
+        let p = &mut v.objects[0];
+        (p.account, p.name, p.hp) = (Some(50), "Rue".into(), 100);
+        (p.kind, p.equipped, p.position) = (v.character.class, vec![-1; 4], v.position);
+        let (rue, own) = ((p.id, "Rue"), (v.session.player, ARCHETYPES[0].name));
+        let mut brain = Brain::new(ARCHETYPES[0], &v);
+        brain.holiday.humans = [rue.0].into();
+        let mut society = adventures::Society::default();
+        for (speaker, text, talked) in [
+            (rue, "hi", 0),
+            (own, "yo", 0),
+            (rue, "rip my knight", 0),
+            (own, "noo what killed u", 1),
+            (rue, "medusa", 1),
+            (own, "oof", 1),
+        ] {
+            hear(&mut brain, &v, &c, &mut society, speaker, text);
+            brain.bond(&v, &c);
+            let talks = &brain.mind.social.episodes;
+            assert_eq!(talks.len(), talked, "{text}");
+            assert!(talks.iter().all(|e| e.interaction == Interaction::Talked));
+        }
+        assert_eq!(brain.memories(50, false), ["we talked before"]);
+    }
+
+    #[test]
     fn a_scene_only_claims_what_really_happened() {
         let (c, mut v) = quest_tests::fixture();
         let p = &mut v.objects[0];
@@ -1262,6 +1302,7 @@ mod tests {
                 own_character: 1,
                 interaction,
                 amount: 1,
+                person: true,
             });
             let memories = brain.memories(50, false);
             let peer = Peer::seen(&v.objects[0]).unwrap();

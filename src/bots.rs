@@ -375,6 +375,7 @@ struct Brain {
     remark: Option<(String, u64)>,
     /// Since when each person has stayed close by.
     company: BTreeMap<i32, u64>,
+    bonds: social::Bonds,
     invitation_until: u64,
     next_decision: u64,
     recover_until: u64,
@@ -494,6 +495,7 @@ impl Brain {
             overheard: VecDeque::new(),
             remark: None,
             company: BTreeMap::new(),
+            bonds: social::Bonds::default(),
             invitation_until: 0,
             next_decision: view.tick + seed % profile.reaction,
             recover_until: 0,
@@ -537,6 +539,11 @@ impl Brain {
         let text = r.utf()?;
         r.utf()?;
         r.done()?;
+        if name.is_empty()
+            && let Some((victim, _)) = text.split_once(" died at level ")
+        {
+            self.bonds.mourn(victim, view.elapsed_ms);
+        }
         self.receive_call(view, content, actor, &name, &recipient, &text)?;
         if actor != self.session.1 && recipient.is_empty() {
             self.holiday

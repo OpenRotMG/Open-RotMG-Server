@@ -364,3 +364,59 @@ async fn guest_persona_controller_resume_death_replacement_and_retirement_preser
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn memories_of_others_survive_death_and_restart_without_promises_or_gear() {
+    let (dir, mut app) = crate::server::test_app();
+    let profile = selected_profile("guest:v1:4").unwrap();
+    let first = persona_character(&app, profile).await.unwrap();
+    let account = first.account;
+    let owner = app.claim(account).unwrap();
+    let (id, _output, _sender, mut brain) =
+        enter(&app, profile, first.clone(), -2, None).await.unwrap();
+    let view = app.world.player_view(id).await.unwrap();
+    let rue = account + 1000;
+    for moment in [
+        social::Interaction::ReceivedHealth,
+        social::Interaction::BeatBoss,
+        social::Interaction::SawDie,
+    ] {
+        (brain.mind.social).remember(&view, rue, "Rue".into(), moment, 1, true);
+    }
+    brain.agreement = Some(dialogue::Agreement {
+        partner: "Rue".into(),
+        player: 50,
+        waiting: None,
+    });
+    brain.remark = Some(("k omw".into(), u64::MAX));
+    let episodes = brain.mind.social.episodes.clone();
+    app.store.save_bot_mind(brain.mind.clone()).await.unwrap();
+    let closing = close_controller(&app, owner, None, CloseReason::Shutdown).unwrap();
+    closing.unwrap().wait().await.unwrap();
+    let mut dead = app.store.load(account, first.id).await.unwrap();
+    (dead.alive, dead.hp) = (false, 0);
+    app.store.death(dead, "Medusa".into()).await.unwrap();
+    app.store = crate::store::Store::open(&dir.join("game.db"), &app.content).unwrap();
+
+    let next = persona_character(&app, profile).await.unwrap();
+    assert_ne!(next.id, first.id);
+    let owner = app.claim(account).unwrap();
+    let (_, _output, _sender, brain) = enter(&app, profile, next, -2, None).await.unwrap();
+    assert_eq!(brain.mind.social.episodes, episodes);
+    assert_eq!(brain.mind.social.bond(rue), 3);
+    assert_eq!(
+        brain.memories(rue, false),
+        [
+            "i saw u die",
+            "we killed a boss together",
+            "u gave me hp once"
+        ]
+    );
+    assert!(brain.agreement.is_none() && brain.companion.is_none() && brain.remark.is_none());
+    assert!(!brain.mind.social.gift_active() && brain.conversation.is_none());
+    if let Some(closing) = close_controller(&app, owner, None, CloseReason::Shutdown).unwrap() {
+        closing.wait().await.unwrap();
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}

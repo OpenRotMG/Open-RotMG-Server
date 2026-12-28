@@ -620,6 +620,7 @@ async fn a_bot_out_of_potions_asks_a_friend_and_really_gets_one() {
         "Donor".into(),
         Interaction::HealedBy,
         50,
+        false,
     );
     s.app.world.clock.set_paused(false);
     for _ in 0..600 {

@@ -428,7 +428,7 @@ fn short(name: &str) -> String {
         _ => name.to_owned(),
     }
 }
-fn boss(c: &Content, kind: u16) -> bool {
+pub(super) fn boss(c: &Content, kind: u16) -> bool {
     c.objects[&kind].quest && c.objects[&kind].god
 }
 /// Potions still needed; Life and Mana raise their stat by five.
