@@ -152,6 +152,7 @@ pub struct OwnCharacter {
     pub items: Vec<i32>,
     pub inventory_revision: i32,
     pub pirate_caves: u64,
+    pub clears: [u64; crate::dungeon::DUNGEONS.len()],
     pub snake_pits: u64,
     pub ability_ready_ms: u64,
     pub pet_kind: Option<u16>,
@@ -526,6 +527,7 @@ impl World {
                 items: p.character.items.clone(),
                 inventory_revision: p.character.revision,
                 pirate_caves: p.character.pirate_caves,
+                clears: p.character.clears(),
                 snake_pits: p.character.dungeons[0],
                 ability_ready_ms: w
                     .now

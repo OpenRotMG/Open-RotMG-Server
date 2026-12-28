@@ -27,6 +27,7 @@ mod director;
 mod dodge;
 pub(crate) use director::HUMAN_HEADROOM;
 mod entries;
+mod escort;
 mod events;
 mod intentions;
 mod locker;
@@ -288,6 +289,7 @@ struct Brain {
     mind: pursuits::Mind,
     group: Option<adventures::Adventure>,
     group_lost_since: Option<u64>,
+    escort: escort::Escort,
     crowd: crowds::Crowd,
     offered: Option<adventures::Offer>,
     proposing: bool,
@@ -433,6 +435,7 @@ impl Brain {
             mind,
             group: None,
             group_lost_since: None,
+            escort: escort::Escort::default(),
             crowd: crowds::Crowd::new(profile.knows_minimap),
             offered: None,
             proposing: false,
@@ -1363,8 +1366,9 @@ impl Brain {
         now: u64,
     ) -> Result<(Activity, Decision)> {
         self.mind.events.observe(v);
+        // People have trades, the Vault and loading screens, so they get more patience.
         let party = social::companions(v, self.group.as_ref());
-        if self.group.is_some() && party.is_empty() {
+        if self.group.is_some() && self.guest().is_none() && party.is_empty() {
             self.group_lost_since.get_or_insert(v.time_ms);
         } else {
             self.group_lost_since = None;
@@ -1871,8 +1875,11 @@ impl Brain {
         equipping: bool,
     ) -> Result<(Activity, Decision)> {
         // Consent and receipts outrank every errand; an advertised quote does not preempt a started one.
+        // Nor does it keep a person waiting who said yes.
         if self.mind.market.locked()
-            || reserved && self.plan.owner().is_none_or(|o| o == plan::Owner::Trade)
+            || reserved
+                && (self.guest().is_none() || self.mind.market.engaged())
+                && self.plan.owner().is_none_or(|o| o == plan::Owner::Trade)
         {
             decision.item = None;
             if let Some(market) = self.mind.market.decide(
@@ -1910,6 +1917,9 @@ impl Brain {
         }
         if self.plan.overdue(now) {
             self.plan.abort(now, "deadline passed");
+        }
+        if let Some(d) = self.accompany(v, s, &decision) {
+            return Ok((Activity::Social, d));
         }
         // The current errand runs first, so no other policy can undo it half-way.
         if let Some(owner) = self.plan.owner() {
@@ -1954,7 +1964,7 @@ impl Brain {
                 .offered
                 .as_ref()
                 .is_some_and(|o| o.until > v.elapsed_ms)
-            || self.agreement.is_none() && self.chatting(v.elapsed_ms))
+            || self.agreement.is_none() && self.guest().is_none() && self.chatting(v.elapsed_ms))
             && peaceful(&s.enemies, v.position)
         {
             self.destination = None;
@@ -1981,7 +1991,10 @@ impl Brain {
             return Ok((Activity::Social, social));
         }
         if v.map.template.as_deref() == Some("nexus")
-            && (self.profile.seated || self.agreement.is_none() && v.time_ms < self.nexus_until)
+            && (self.profile.seated
+                || self.agreement.is_none()
+                    && self.guest().is_none()
+                    && v.time_ms < self.nexus_until)
         {
             if decision.item.is_none()
                 && self.group.is_none()
@@ -2047,6 +2060,16 @@ impl Brain {
             chat: None,
         };
         Ok(match owner {
+            // Someone is waiting to set off.
+            plan::Owner::Trade | plan::Owner::Bank
+                if self.guest().is_some() && !self.mind.market.engaged() =>
+            {
+                if self.plan.owner() == Some(owner) {
+                    Done("left with a partner")
+                } else {
+                    Yield
+                }
+            }
             plan::Owner::Trade => {
                 // A dungeon left for a sale has to be fought again from its door.
                 if !matches!(v.map.template.as_deref(), Some("nexus") | Some("vault"))
@@ -2520,7 +2543,7 @@ impl Brain {
                 && progression::can_fight(v, content, enemy)
                 && progression::vulnerable(enemy)
         }));
-        let speed = !farmer && self.mind.intentions.as_ref().is_some_and(|i| i.speed());
+        let seeking = self.seeking(v);
         // Level 20s weigh whether a Realm quest is worth it; lower levels keep following their leveling quests.
         let veteran_realm = v.map.template.as_deref() == Some("realm") && v.character.level == 20;
         self.holiday.hunting = None;
@@ -2601,13 +2624,13 @@ impl Brain {
             let kept_godlands = self.travel.as_ref().and_then(|(kept, _, to)| {
                 (farmer && *kept == Goal::Venture && bands::in_godlands(v, *to)).then_some(*to)
             });
-            let snakes = self
-                .crowd
-                .bands
-                .snake_source
-                .filter(|p| speed && self.crowd.bands.survivable(v, *p));
+            let source = (self.crowd.bands.source)
+                .filter(|(portal, p)| {
+                    seeking == Some(*portal) && self.crowd.bands.survivable(v, *p)
+                })
+                .map(|(_, p)| p);
             if let Some(ground) = kept_godlands
-                .or(snakes)
+                .or(source)
                 .or_else(|| self.crowd.bands.venture(v))
                 .or(leg.filter(|_| restless))
             {
@@ -2864,11 +2887,7 @@ impl Brain {
                     enemy.position,
                 ));
             }
-            if speed
-                && (content.game.as_ref())
-                    .expect("validated GameData")
-                    .births_at_death(enemy.kind, 0x718)
-            {
+            if seeking.is_some_and(|portal| bands::opens(content, enemy.kind, portal)) {
                 choices.push((
                     76. + self.profile.resources,
                     Goal::Hunt(enemy.id),
@@ -2920,14 +2939,15 @@ impl Brain {
                 {
                     continue;
                 }
-                if progression::pickup(
-                    v,
-                    content,
-                    bag,
-                    self.mind.future_class,
-                    Some(&self.mind.market),
-                )?
-                .is_some()
+                if !self.handed_out(v, bag)
+                    && progression::pickup(
+                        v,
+                        content,
+                        bag,
+                        self.mind.future_class,
+                        Some(&self.mind.market),
+                    )?
+                    .is_some()
                 {
                     // A distant objective must not outrank replenishing an exhausted ability.
                     let replenishing = needs_mana
@@ -2977,7 +2997,9 @@ impl Brain {
                 }
                 Some("realm") if peaceful && health >= 0.75 => {
                     if let Some(g) = &self.group {
-                        (portal.kind == 0x890 || !g.finished && g.purpose.portal() == portal.kind)
+                        // Whoever came along for something else is not taken into a Mad Lab.
+                        (portal.kind == 0x890 && g.guest.is_none()
+                            || !g.finished && g.purpose.portal() == Some(portal.kind))
                             && progression::ready(v, content, portal.kind)
                     } else if matches!(portal.kind, 0x717 | 0x890)
                         || portal.kind == 0x718 && !farmer
@@ -3074,6 +3096,18 @@ impl Brain {
             }
         }
         self.crowd.observe_gathering(v, &self.goal);
+        if let Some(guest) = self.guest_afar(v, s) {
+            tracing::info!(
+                player = v.session.player,
+                guest,
+                "autonomous teleport to outing partner"
+            );
+            decision.journey = Some(Journey::Regroup(guest));
+            decision.goal = Goal::Follow(guest);
+            self.next_teleport = v.time_ms + 10_000;
+            return Ok(decision);
+        }
+        self.keep_near(v, content, s, &mut choices, &mut decision);
         // A farmer under way is not called back by the crowd it left.
         let leading = farmer && self.travel.as_ref().is_some_and(|t| t.0 == Goal::Venture);
         let train = farmer.then(|| self.crowd.train(v));
@@ -3385,6 +3419,7 @@ impl Brain {
             let shortcut = if matches!(goal, Goal::Hunt(_))
                 && self.agreement.is_none()
                 && self.companion.is_none()
+                && self.guest().is_none()
                 && health >= 0.75
                 && peaceful
                 && decision.item.is_none()
@@ -3653,20 +3688,33 @@ impl Brain {
                     }
                 },
             };
+            let outside = v.map.template.as_deref() == Some("realm");
             if let Goal::Portal(portal) = goal
                 && witnessed_portal != Some(portal)
-                && v.map.template.as_deref() == Some("realm")
                 && v.position.distance(destination) <= 2.
                 && self.portal.is_none_or(|(seen, _)| seen != portal)
+                && (outside || v.map.template.as_deref() == Some("nexus"))
             {
+                let guest = self.guest_seen(v).map(|m| (m.id, m.position));
+                let behind = guest.filter(|(_, at)| at.distance(v.position) > 4.);
+                self.calls.guest = behind.map(|(id, _)| id);
                 let kind = v
                     .objects
                     .iter()
                     .find(|p| p.id == portal)
                     .context("selected portal missing")?
                     .kind;
-                let call = !self.answering(v, kind) && self.rng.gen_bool(0.5);
+                let call = outside
+                    && (guest.is_some() || !self.answering(v, kind) && self.rng.gen_bool(0.5));
                 self.portal = Some((portal, if call { u64::MAX } else { 0 }));
+                if !outside && guest.is_some() {
+                    let (wait, words) = match behind {
+                        Some(_) => (escort::PATIENCE_MS, ["this one", "in here", "over here"]),
+                        None => (2500, ["go", "lets go", "k go"]),
+                    };
+                    self.portal = Some((portal, v.time_ms + wait));
+                    self.remark(v, &words);
+                }
             }
             if let Goal::Portal(id) = goal
                 && let Some((called, until)) = self.portal
@@ -3689,6 +3737,7 @@ impl Brain {
             }
             if let Goal::Follow(id) = goal
                 && (!farmer || committed)
+                && self.guest_seen(v).is_none_or(|m| m.id != id)
                 && v.position.distance(destination) > 8.
                 && v.time_ms >= self.next_teleport
                 && decision.item.is_none()
@@ -3744,7 +3793,7 @@ impl Brain {
             }
             decision.goal = goal;
             decision.movement = movement;
-            if (self.agreement.is_some()
+            if ((self.agreement.is_some() || self.guest().is_some())
                 && matches!(decision.goal, Goal::Follow(_) | Goal::Gather(_))
                 || matches!(
                     decision.goal,

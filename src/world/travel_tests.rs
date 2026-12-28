@@ -43,6 +43,48 @@ fn arachna_realm_exit_preserves_parent_or_explicit_random_route() {
 }
 
 #[test]
+fn whereabouts_name_the_doors_that_lead_to_someone() {
+    let content = Arc::new(crate::world::test_content());
+    let mut d = Directory::test_with_seed(std::path::Path::new("data"), content, 2, 1308).unwrap();
+    let mut ch = Character::fresh(d.content.get(0x30e).unwrap()).unwrap();
+    (ch.account, ch.id, ch.level) = (50, 60, 12);
+    let route = d.dungeon_return_from(1).unwrap();
+    let dungeon = d.instance("spider-den", None, Some(route)).unwrap();
+    let entrance = d.endgame.realms[&1].portal.unwrap();
+    let vault = d.instance("vault", Some(50), None).unwrap();
+    assert!(d.whereabouts(50).is_none());
+    for (world, realm, busy) in [
+        (-2, None, false),
+        (1, Some(1), false),
+        (dungeon, Some(1), false),
+        (vault, None, true),
+    ] {
+        let player = d
+            .worlds
+            .get_mut(&world)
+            .unwrap()
+            .enter(ch.clone(), None)
+            .unwrap();
+        let at = d.whereabouts(50).unwrap();
+        assert_eq!(
+            (at.world, at.character, at.level, at.alive),
+            (world, 60, 12, true)
+        );
+        assert_eq!((at.realm, at.busy), (realm, busy));
+        let doors: Vec<_> = at.doors.iter().map(|door| (door.0, door.1)).collect();
+        assert_eq!(
+            doors,
+            if realm.is_some() {
+                vec![(-2, entrance)]
+            } else {
+                vec![]
+            }
+        );
+        d.worlds.get_mut(&world).unwrap().players.remove(&player);
+    }
+}
+
+#[test]
 fn travel_denials_bindings_expiry_and_once_only_admission() {
     let content = Arc::new(crate::world::test_content());
     let mut d = Directory::test_with_seed(std::path::Path::new("data"), content, 2, 791).unwrap();

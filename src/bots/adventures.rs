@@ -10,32 +10,77 @@ const INVITE_AGAIN_MS: u64 = 30 * 60_000;
 pub(super) enum Purpose {
     Equipment,
     Experience,
-    Speed,
+    Godlands,
+    /// A dungeon for its potion, to drink or to pay for an item with.
+    Run {
+        portal: u16,
+        item: Option<i32>,
+    },
 }
 impl Purpose {
-    pub(super) fn description(self) -> &'static str {
+    pub(super) fn suggested(activity: calls::Activity) -> Option<Self> {
+        match activity {
+            calls::Activity::Gods => Some(Self::Godlands),
+            calls::Activity::Dungeon(portal) if calls::RUNS.iter().any(|r| r.0 == portal) => {
+                Some(Self::Run { portal, item: None })
+            }
+            _ => None,
+        }
+    }
+    /// The plan and the reason for it, for "why?".
+    pub(super) fn describe(self, c: &Content) -> String {
         match self {
-            Self::Equipment => "look for better gear together",
-            Self::Experience => "level up together",
-            Self::Speed => "hunt for a Snake Pit and earn a Speed potion",
+            Self::Equipment => "look for better gear together, because yours is bad".into(),
+            Self::Experience => "level up together, because you want to be level 20".into(),
+            Self::Godlands => {
+                "farm gods in the Godlands together, because they give potions and fame".into()
+            }
+            Self::Run { portal, item } => {
+                let place = crate::dungeon::DUNGEONS.iter().find(|d| d.0 == portal);
+                let place = place.expect("runs lead to dungeons").2;
+                let potion = calls::RUNS.iter().find(|r| r.0 == portal);
+                let potion = &c.objects[&(potion.expect("known run").1 as u16)].name;
+                let why = item.map_or("is still missing from your stats".into(), |item| {
+                    format!(
+                        "helps pay for the {} you want",
+                        c.objects[&(item as u16)].name
+                    )
+                });
+                format!("do {place} together, because its {potion} {why}")
+            }
         }
     }
     pub(super) fn public_ready(self, p: &crate::world::view::VisibleObject, c: &Content) -> bool {
-        self != Self::Speed
-            || (p.level.is_some_and(|l| l >= 14)
-                && p.max_hp >= 350
-                && p.hp * 4 >= p.max_hp * 3
-                && p.equipped.first().is_some_and(|k| {
-                    *k >= 0 && c.objects[&(*k as u16)].tier.is_some_and(|t| t >= 4)
-                }))
+        let (level, hp, tier) = match self {
+            Self::Equipment => return true,
+            Self::Experience => return p.level.is_some_and(|l| l < 20),
+            Self::Run { portal: 0x718, .. } => (14, 350, 4),
+            Self::Godlands | Self::Run { .. } => (20, 500, 6),
+        };
+        p.level.is_some_and(|l| l >= level)
+            && p.max_hp >= hp
+            && p.hp * 4 >= p.max_hp * 3
+            && p.equipped
+                .first()
+                .is_some_and(|k| *k >= 0 && c.objects[&(*k as u16)].tier.is_none_or(|t| t >= tier))
     }
     pub(super) fn ready(self, v: &PlayerView, c: &Content) -> bool {
-        ready(v, c) && (self != Self::Speed || progression::ready(v, c, self.portal()))
+        ready(v, c) && self.suits(v, c)
     }
-    pub fn portal(self) -> u16 {
+    pub(super) fn suits(self, v: &PlayerView, c: &Content) -> bool {
         match self {
-            Self::Equipment | Self::Experience => 0x717,
-            Self::Speed => 0x718,
+            Self::Run { portal, .. } => {
+                v.character.items[0] >= 0 && progression::ready(v, c, portal)
+            }
+            Self::Godlands => v.character.level == 20,
+            Self::Equipment | Self::Experience => true,
+        }
+    }
+    pub(super) fn portal(self) -> Option<u16> {
+        match self {
+            Self::Equipment | Self::Experience => Some(0x717),
+            Self::Run { portal, .. } => Some(portal),
+            Self::Godlands => None,
         }
     }
 }
@@ -50,6 +95,10 @@ pub(super) struct Adventure {
     pub purpose: Purpose,
     pub until: u64,
     pub finished: bool,
+    /// The person who said yes; the others stay with them.
+    pub guest: Option<i32>,
+    /// Who asked them, and speaks for the others.
+    pub host: i32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,7 +109,17 @@ pub(super) enum Phase {
     Regrouping,
     Finished,
 }
+/// Level and dungeon clears, whose growth can meet an outing's goal.
+pub(super) type Earned = (i32, [u64; crate::dungeon::DUNGEONS.len()]);
+
 impl Adventure {
+    pub(super) fn met(&self, v: &PlayerView, before: &Earned) -> bool {
+        let cleared = crate::dungeon::DUNGEONS
+            .iter()
+            .position(|d| Some(d.0) == self.purpose.portal())
+            .is_some_and(|i| v.character.clears[i] > before.1[i]);
+        cleared || self.purpose == Purpose::Experience && before.0 < 20 && v.character.level >= 20
+    }
     pub(super) fn phase(&self, v: &PlayerView) -> Phase {
         if self.finished {
             Phase::Finished
@@ -173,6 +232,13 @@ impl Society {
         self.release(bot);
         self.talking.insert(person, (bot, until));
     }
+    /// Picks a talk up again in the next world, unless the person found someone else to talk to.
+    pub(super) fn resume(&mut self, person: i32, bot: i32, until: u64) {
+        let talk = self.talking.entry(person).or_insert((bot, until));
+        if talk.1 < until {
+            *talk = (bot, until);
+        }
+    }
     /// Lets another bot answer whoever this one was talking with.
     pub(super) fn release(&mut self, bot: i32) {
         self.talking.retain(|_, (b, _)| *b != bot);
@@ -243,10 +309,20 @@ impl Society {
     pub(super) fn leave(&mut self, account: i32) {
         self.offers
             .retain(|o| o.from.account != account && o.to.account != account);
+        let actors = &self.actors;
         for trip in &mut self.trips {
             trip.members.retain(|p| p.account != account);
+            trip.guest = trip.guest.filter(|guest| *guest != account);
+            if trip.host == account
+                && let Some(next) = (trip.members.iter()).find(|p| actors.contains(&p.account))
+            {
+                trip.host = next.account;
+            }
         }
-        self.trips.retain(|t| !t.members.is_empty());
+        // Alone is no outing, and "cant im with" nobody is no reason.
+        self.trips.retain(|t| {
+            t.members.len() > 1 && t.members.iter().any(|p| actors.contains(&p.account))
+        });
         tracing::info!(account, "autonomous adventure released");
     }
     fn expire(&mut self, now: u64) {
@@ -271,6 +347,14 @@ impl Society {
             .find(|t| t.members.iter().any(|p| p.account == account))
             .cloned()
     }
+    /// The bot that asked this person along on the outing they are on.
+    pub(super) fn host(&self, person: i32) -> Option<i32> {
+        let trip = self
+            .trips
+            .iter()
+            .find(|t| t.guest == Some(person) && !t.finished)?;
+        Some(trip.host)
+    }
     fn occupied(&self, account: i32) -> bool {
         self.trips
             .iter()
@@ -283,17 +367,48 @@ impl Society {
             .find(|o| o.from.account == account)
             .cloned()
     }
+    /// The invitation the two are talking about, kept open while they do, and where they would rather go.
+    pub(super) fn discuss(
+        &mut self,
+        account: i32,
+        person: i32,
+        elsewhere: Option<Purpose>,
+        now: u64,
+    ) -> Option<Offer> {
+        self.expire(now);
+        let offer = self
+            .offers
+            .iter_mut()
+            .find(|o| o.from.account == account && o.to.account == person)?;
+        offer.until = now + 60000;
+        // Naming the same place again keeps the reason for going there.
+        offer.purpose = elsewhere
+            .filter(|p| p.portal() != offer.purpose.portal())
+            .unwrap_or(offer.purpose);
+        Some(offer.clone())
+    }
+    /// Takes an outing already under way somewhere else.
+    pub(super) fn redirect(&mut self, account: i32, purpose: Purpose) {
+        let trip = self
+            .trips
+            .iter_mut()
+            .find(|t| t.members.iter().any(|m| m.account == account));
+        if let Some(trip) = trip {
+            tracing::info!(account, from = ?trip.purpose, to = ?purpose, "autonomous adventure redirected");
+            trip.purpose = purpose;
+        }
+    }
     pub(super) fn next(
         &mut self,
         brain: &Brain,
         v: &PlayerView,
         content: &Content,
         language: bool,
-    ) -> Option<Plan> {
+    ) -> Result<Option<Plan>> {
         let now = v.elapsed_ms;
         self.expire(now);
         if brain.agreement.is_some() || v.lifecycle.busy {
-            return None;
+            return Ok(None);
         }
         let controlled = self.actors.contains(&v.session.account);
         if let Some(o) = self
@@ -304,17 +419,17 @@ impl Society {
             if !v.objects.iter().any(|p| {
                 p.account == Some(o.from.account) && p.position.distance(v.position) <= 12.
             }) {
-                return None;
+                return Ok(None);
             }
             o.answer_started = true;
             self.cooldown.insert(v.session.account, now + 90000);
             let plan = Plan::Answer(o.clone());
-            if o.purpose == Purpose::Speed && brain.prefers_godlands(v) {
+            if matches!(o.purpose, Purpose::Run { .. }) && brain.prefers_godlands(v) {
                 let owner = o.to.clone();
                 self.apply(owner, plan, false, now);
-                return None;
+                return Ok(None);
             }
-            return Some(plan);
+            return Ok(Some(plan));
         }
         if now < self.next_call
             || self
@@ -327,35 +442,27 @@ impl Society {
                 .any(|o| o.from.account == v.session.account)
             || !ready(v, content)
         {
-            return None;
+            return Ok(None);
         }
         let trip = self
             .trips
             .iter()
             .find(|t| t.members.iter().any(|m| m.account == v.session.account));
-        if trip.is_some_and(|t| t.finished || t.members.len() >= 6) {
-            return None;
+        // Nobody can look after two people at once.
+        if trip.is_some_and(|t| t.finished || t.guest.is_some() || t.members.len() >= 6) {
+            return Ok(None);
         }
-        let purpose = if let Some(trip) = trip {
-            trip.purpose
-        } else if [0, 2].iter().any(|s| {
-            v.character.items[*s] < 0
-                || content.objects[&(v.character.items[*s] as u16)]
-                    .tier
-                    .is_some_and(|t| t < 4)
-        }) {
-            Purpose::Equipment
-        } else if v.character.level < 14 {
-            Purpose::Experience
-        } else if !brain.prefers_godlands(v)
-            && progression::ready(v, content, 0x718)
-            && v.character.base_stats[4] < content.classes[&v.character.class].caps[4]
-        {
-            Purpose::Speed
-        } else {
-            return None;
+        let purpose = match trip {
+            Some(trip) => Some(trip.purpose),
+            None => brain.ambition(v, content)?,
         };
-        let peer = v
+        let Some(purpose) = purpose else {
+            return Ok(None);
+        };
+        // Among themselves, Godlands farmers already gather in trains.
+        let bots = matches!(purpose, Purpose::Equipment | Purpose::Experience)
+            || !brain.prefers_godlands(v);
+        let Some(peer) = v
             .objects
             .iter()
             .filter(|p| {
@@ -363,8 +470,9 @@ impl Society {
                     a != v.session.account
                         && !self.occupied(a)
                         && self.cooldown.get(&a).is_none_or(|until| *until <= now)
-                        && (self.actors.contains(&a)
+                        && (bots && self.actors.contains(&a)
                             || language
+                                && !self.actors.contains(&a)
                                 && self.invitable(a, now)
                                 && (brain.conversing(a, now) || brain.lingering(p.id, now)))
                 }) && !self
@@ -387,16 +495,19 @@ impl Society {
                     ^ v.session.account as u64)
                     % 64;
                 (24 * bond + variation, std::cmp::Reverse(p.id))
-            })?;
+            })
+        else {
+            return Ok(None);
+        };
         self.next_call = now + 5000;
         self.cooldown.insert(v.session.account, now + 90000);
-        Some(Plan::Invite {
+        Ok(Some(Plan::Invite {
             peer: Member {
                 account: peer.account.expect("filtered identity"),
                 name: peer.name.clone(),
             },
             purpose,
-        })
+        }))
     }
     pub(super) fn validate(&self, owner: i32, plan: &Plan, now: u64) -> Result<()> {
         plan.validate_owner(owner)?;
@@ -465,6 +576,7 @@ impl Society {
                 self.offers.retain(|o| {
                     o.from.account != offer.from.account && o.to.account != offer.to.account
                 });
+                let guest = Some(offer.to.account).filter(|a| !self.actors.contains(a));
                 if joined {
                     tracing::info!(account=offer.from.account,peer=offer.to.account,?offer.purpose,"autonomous adventure joined");
                     if let Some(trip) = self
@@ -472,16 +584,25 @@ impl Society {
                         .iter_mut()
                         .find(|t| t.members.iter().any(|p| p.account == offer.from.account))
                     {
+                        if guest.is_some() {
+                            (trip.guest, trip.host) = (guest, offer.from.account);
+                        }
                         trip.members.push(offer.to);
                     } else {
                         self.trips.push(Adventure {
+                            host: offer.from.account,
                             members: vec![offer.from, offer.to],
                             purpose: offer.purpose,
-                            until: now + 600000,
+                            // An outing with a person ends when that person or its escort says so.
+                            until: now + if guest.is_some() { 3_600_000 } else { 600_000 },
                             finished: false,
+                            guest,
                         });
                     }
                 } else {
+                    if let Some(person) = guest {
+                        self.cooldown.insert(person, now + 600000);
+                    }
                     tracing::info!(account = owner.account, "autonomous adventure declined");
                 }
             }
@@ -527,12 +648,7 @@ impl Society {
         friends.insert(peer);
         true
     }
-    pub(super) fn completed(
-        &mut self,
-        account: i32,
-        v: &PlayerView,
-        previous: [u64; 2],
-    ) -> Vec<i32> {
+    pub(super) fn completed(&mut self, account: i32, v: &PlayerView, before: &Earned) -> Vec<i32> {
         let Some(trip) = self
             .trips
             .iter_mut()
@@ -540,11 +656,7 @@ impl Society {
         else {
             return vec![];
         };
-        let n = usize::from(trip.purpose == Purpose::Speed);
-        if !v.lifecycle.alive
-            || v.lifecycle.death_pending
-            || [v.character.pirate_caves, v.character.snake_pits][n] <= previous[n]
-        {
+        if !v.lifecycle.alive || v.lifecycle.death_pending || !trip.met(v, before) {
             return vec![];
         }
         let peers: Vec<_> = trip
@@ -625,7 +737,7 @@ fn of_two_people_the_better_known_one_is_more_likely_to_get_the_invitation() {
         for window in 1..=64 {
             v.elapsed_ms = INVITE_AGAIN_MS + window * 90_000;
             let plan = Society::default().next(&brain, &v, &c, true);
-            let Some(Plan::Invite { peer, .. }) = plan else {
+            let Ok(Some(Plan::Invite { peer, .. })) = plan else {
                 panic!("nobody invited: {plan:?}")
             };
             chosen += usize::from(peer.account == 60);
@@ -662,7 +774,7 @@ fn godlands_farmer_does_not_start_or_accept_a_speed_outing() {
         brain.profile.identity,
     );
     assert!(progression::ready(&v, &c, 0x718));
-    assert!(society.next(&brain, &v, &c, false).is_none());
+    assert!(society.next(&brain, &v, &c, false).unwrap().is_none());
     for (account, person) in [(2, false), (3, true)] {
         let peer = Member {
             account,
@@ -684,12 +796,15 @@ fn godlands_farmer_does_not_start_or_accept_a_speed_outing() {
                 account: 1,
                 name: "Farmer".into(),
             },
-            purpose: Purpose::Speed,
+            purpose: Purpose::Run {
+                portal: 0x718,
+                item: None,
+            },
         },
         false,
         v.elapsed_ms,
     );
-    assert!(society.next(&brain, &v, &c, false).is_none());
+    assert!(society.next(&brain, &v, &c, false).unwrap().is_none());
     assert!(society.offers.is_empty() && society.trips.is_empty());
 }
 
@@ -703,6 +818,68 @@ pub(super) fn ready(v: &PlayerView, content: &Content) -> bool {
         })
 }
 impl Brain {
+    /// What this player's present goal needs company for.
+    fn ambition(&self, v: &PlayerView, c: &Content) -> Result<Option<Purpose>> {
+        let own = &v.character;
+        if [0, 2].iter().any(|s| {
+            own.items[*s] < 0
+                || c.objects[&(own.items[*s] as u16)]
+                    .tier
+                    .is_some_and(|t| t < 4)
+        }) {
+            return Ok(Some(Purpose::Equipment));
+        }
+        let runs = || calls::RUNS.iter().filter(|r| progression::ready(v, c, r.0));
+        let (market, future) = (&self.mind.market, self.mind.future_class);
+        if let item @ Some(_) = self.mind.item_target() {
+            for (portal, potion) in runs() {
+                if market.needs_resource(v, c, future, *potion)? {
+                    let portal = *portal;
+                    return Ok(Some(Purpose::Run { portal, item }));
+                }
+            }
+        }
+        if own.level < 20 {
+            return Ok(Some(Purpose::Experience));
+        }
+        if self.prefers_godlands(v) {
+            return Ok(Some(Purpose::Godlands));
+        }
+        for (portal, potion) in runs() {
+            let stat = progression::potion_index(c, *potion)?.context("run without a stat")?;
+            if own.base_stats[stat] < c.classes[&own.class].caps[stat] {
+                return Ok(Some(Purpose::Run {
+                    portal: *portal,
+                    item: None,
+                }));
+            }
+        }
+        Ok(None)
+    }
+    /// The person this player is out with.
+    pub(super) fn guest(&self) -> Option<i32> {
+        self.group.as_ref().filter(|g| !g.finished)?.guest
+    }
+    pub(super) fn guest_seen<'a>(
+        &self,
+        v: &'a PlayerView,
+    ) -> Option<&'a crate::world::view::PlayerMarker> {
+        let guest = self.guest()?;
+        v.player_markers.iter().find(|m| m.account == guest)
+    }
+    /// The dungeon whose openers this player hunts.
+    pub(super) fn seeking(&self, v: &PlayerView) -> Option<u16> {
+        match &self.group {
+            Some(Adventure {
+                purpose: Purpose::Run { portal, .. },
+                finished: false,
+                ..
+            }) => Some(*portal),
+            _ => (!self.prefers_godlands(v)
+                && self.mind.intentions.as_ref().is_some_and(|i| i.speed()))
+            .then_some(0x718),
+        }
+    }
     pub(super) fn adventure_request(
         &self,
         plan: Plan,
@@ -723,7 +900,7 @@ impl Brain {
         let peer_now = conversation::Peer::seen(actor)?;
         let scene = self.scene(v, content, &peer_now, &memories, &allowed, Some(format!(
             "You want to {} and {} is right here. You have not asked yet, so nothing is agreed.\n",
-            purpose.description(), peer.name
+            purpose.describe(content), peer.name
         )))?;
         let payload = serde_json::json!({"scene":scene,"speaker":{"name":peer.name},"allowed_intents":allowed,"automatic":true,"message":""});
         Ok(dialogue::Request {
@@ -738,3 +915,6 @@ impl Brain {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
