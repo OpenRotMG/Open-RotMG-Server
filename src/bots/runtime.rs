@@ -1208,11 +1208,11 @@ pub(super) async fn launch(
                         } else { None };
                         let whispered = conversation::whispered(&packet, name.as_str())?;
                         let addressed = if let Some((sender, text)) = whispered
-                            && let Some((id, account, class, level)) = app.world.directory({ let sender = sender.clone(); move |d| Ok(d.online(&sender)) }).await?
+                            && let Some(online @ (_, account, ..)) = app.world.directory({ let sender = sender.clone(); move |d| Ok(d.online(&sender)) }).await?
                             && !app.society.lock().expect("adventure registry poisoned").inhabitant(account)
                         {
                             let friend = app.society.lock().expect("adventure registry poisoned").friend(view.session.account, account);
-                            let peer = conversation::Peer { id, account, name: sender, class, level, near: false };
+                            let peer = conversation::Peer::online(&view, sender, online);
                             Some(brain.whisper_request(&text, &peer, &view, &app.content, friend)?)
                         } else { addressed };
                         if let Some(mut request) = addressed {
@@ -1318,19 +1318,19 @@ pub(super) async fn launch(
                         continue;
                     };
                     if brain.activity == Activity::Survive { drop_reply(&app, &brain, &mut ready_reply, "danger"); decision.chat = None; }
-                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(request, _, _)| request.whisper)
+                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(request, reply, _)| request.whisper && request.created.elapsed() >= conversation::typing_time(&reply.reply))
                         && !reply.wordless()
                     {
                         let sent = brain.whisper(&app, &view, &request.name, reply.reply).await;
                         tracing::info!(request=%request_id,player=id,speaker=request.speaker,error=?sent.err(),"bot answered a private message");
                     }
-                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(_, reply, _)| reply.wordless())
+                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(request, reply, _)| !request.whisper && reply.wordless())
                         && let Err(error) = dialogue::act(&app, &mut brain, &request, &reply, &view)
                     {
                         tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published");
                         brain.give_up(&request, &mut app.society.lock().expect("adventure registry poisoned"));
                     }
-                    if let Some((request, reply, request_id)) = ready_reply.take() {
+                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(request, _, _)| !request.whisper) {
                         let validation = brain.validate_dialogue(&request, &reply, &view);
                         if validation.is_ok() && !brain.compose(&app, &view, composer::Source::Dialogue, &reply.reply).await? {
                             if brain.draft.is_some() { ready_reply = Some((request, reply, request_id)); }

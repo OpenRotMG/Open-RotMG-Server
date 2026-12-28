@@ -96,6 +96,25 @@ pub(super) struct Peer {
     pub near: bool,
 }
 impl Peer {
+    /// Someone online, as (object, account, class, level), who may be right here or in another world.
+    pub(super) fn online(
+        v: &PlayerView,
+        name: String,
+        (id, account, class, level): (i32, i32, u16, i32),
+    ) -> Self {
+        let near = v
+            .objects
+            .iter()
+            .any(|p| p.id == id && p.position.distance(v.position) <= 12.);
+        Self {
+            id,
+            account,
+            name,
+            class,
+            level,
+            near,
+        }
+    }
     pub(super) fn seen(p: &crate::world::view::VisibleObject) -> Result<Self> {
         Ok(Self {
             id: p.id,
@@ -183,6 +202,11 @@ fn typing(profile: &Profile) -> String {
         style += ", one to three words";
     }
     style
+}
+
+/// A private answer takes as long as it takes to read the message and type this.
+pub(super) fn typing_time(reply: &str) -> std::time::Duration {
+    std::time::Duration::from_millis((1000 + 60 * reply.chars().count() as u64).min(2500))
 }
 
 /// The usual answers where wording must not change what is meant.
@@ -950,6 +974,25 @@ mod tests {
                 !["nobody lol", "who r u", "idk u"].contains(&reply.as_str()),
                 "{reply}"
             );
+        }
+    }
+
+    #[test]
+    fn a_private_message_is_answered_from_where_both_really_are() {
+        let (c, mut v) = quest_tests::fixture();
+        v.objects[0].position = v.position;
+        let online = (v.objects[0].id, 50, v.character.class, 3);
+        let mut brain = Brain::new(ARCHETYPES[0], &v);
+        for near in [true, false] {
+            v.objects[0].position.x += if near { 0. } else { 20. };
+            let peer = Peer::online(&v, "Rue".into(), online);
+            let request = (brain.whisper_request("where r u", &peer, &v, &c, false)).unwrap();
+            let facts = facts(&request.payload["scene"]);
+            assert!(facts.contains("You are in Realm now."), "{facts}");
+            assert!(facts.contains("writing you a private message"), "{facts}");
+            assert_eq!(facts.contains("somewhere else"), !near, "{facts}");
+            assert_eq!(chat(&request).last().unwrap().1, "Rue: where r u");
+            assert!(brain.conversation.is_none(), "private words stay private");
         }
     }
 
