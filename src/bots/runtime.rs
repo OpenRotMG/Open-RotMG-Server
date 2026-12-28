@@ -497,7 +497,6 @@ fn hold_reply(app: &App, brain: &Brain, waiting: &mut Option<ReadyReply>) -> boo
     danger
 }
 
-/// Types and sends the answer that is waiting, at a safe moment.
 /// True while bots nearby still weigh the offer this answers. Once one took it up, any other comment could mock it.
 async fn hold_comment(
     app: &App,
@@ -525,6 +524,8 @@ async fn hold_comment(
     }
     Ok(open)
 }
+
+/// Types and sends the answer that is waiting, at a safe moment.
 async fn answer(
     app: &App,
     brain: &mut Brain,
