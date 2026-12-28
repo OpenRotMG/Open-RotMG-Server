@@ -40,6 +40,7 @@ enum Ask {
     Source,
     Users,
     Use,
+    Own,
 }
 const ASKS: &[(&str, Ask)] = &[
     ("what is", Ask::What),
@@ -62,6 +63,9 @@ const ASKS: &[(&str, Ask)] = &[
     ("who can use", Ask::Users),
     ("can i use", Ask::Use),
     ("can i wear", Ask::Use),
+    ("u got", Ask::Own),
+    ("u have", Ask::Own),
+    ("got any", Ask::Own),
 ];
 /// Words that make a question about something other than an item.
 const ELSEWHERE: &str = "up that this it ur your u you ya my me i we he she they his her their these those going wrong \
@@ -95,7 +99,7 @@ fn asked(text: &str) -> Option<(Ask, String)> {
         .iter()
         .find_map(|(words, ask)| Some((*ask, text.split_once(&format!(" {words} "))?.1)))?;
     let mut words: Vec<_> = rest.split_whitespace().collect();
-    if matches!(words.first(), Some(&("a" | "an" | "the"))) {
+    if matches!(words.first(), Some(&("a" | "an" | "the" | "any" | "some"))) {
         words.remove(0);
     }
     if let Some(end) = words.iter().position(|w| {
@@ -229,7 +233,13 @@ fn sources(kind: i32) -> Vec<&'static str> {
 }
 
 /// Ways to answer a plain question about one thing. The model got 1 in 4 of these wrong with the facts before it.
-pub(super) fn answers(text: &str, class: u16, c: &Content, market: &Market) -> Result<Vec<String>> {
+pub(super) fn answers(
+    text: &str,
+    class: u16,
+    v: &PlayerView,
+    c: &Content,
+    market: &Market,
+) -> Result<Vec<String>> {
     let Some((ask, topic)) = asked(text).and_then(|(ask, name)| Some((ask, topic(&name, c)?)))
     else {
         return Ok(vec![]);
@@ -254,11 +264,18 @@ pub(super) fn answers(text: &str, class: u16, c: &Content, market: &Market) -> R
         (format!("{tier} {word}"), users(o, c))
     });
     let short = short_name(kind, c)?;
+    let selling = market.offer().filter(|[give, _]| give.kind == kind);
+    if let (Ask::Price | Ask::Own, Some([_, want])) = (ask, selling) {
+        return Ok(vec![format!(
+            "{} for mine",
+            goods_text(want, c)?.to_lowercase()
+        )]);
+    }
     let lines = match (ask, gear) {
-        (Ask::Price, _) if market.offer().is_some_and(|[give, _]| give.kind == kind) => {
-            let [_, want] = market.offer().context("offer just seen")?;
-            vec![format!("{} for mine", goods_text(want, c)?)]
-        }
+        (Ask::Own, _) => match market.count(v, kind) {
+            0 => vec!["nah".into(), "nope none".into(), format!("no {short}")],
+            n => vec![format!("ya got {n}"), format!("got {n}"), format!("ya {n}")],
+        },
         (Ask::Price, _) if o.soulbound => {
             vec!["cant trade it, soulbound".into(), "its soulbound".into()]
         }
@@ -386,9 +403,9 @@ pub(super) fn facts<'a>(
             );
         }
         // "dhide for 1 spd" is about the armor.
-        named.sort_by_key(|(_, topic)| {
-            matches!(topic, Topic::Item(kind) if c.objects[&(*kind as u16)].stat_increase.is_some())
-        });
+        let potion = |topic: &Topic| matches!(topic, Topic::Item(kind) if c.objects[&(*kind as u16)].stat_increase.is_some());
+        named.retain(|(_, topic)| age == 0 || !potion(topic));
+        named.sort_by_key(|(_, topic)| potion(topic));
         for (name, topic) in named {
             if told.len() < FACTS && !told.contains(&topic) {
                 told.push(topic);
@@ -470,10 +487,11 @@ mod tests {
 
     #[test]
     fn a_plain_question_about_one_thing_is_answered_from_the_games_data() {
-        let c = quest_tests::fixture().0;
+        let (c, mut v) = quest_tests::fixture();
+        v.character.items[4] = 2771;
         let says = |text: &str| {
             let market = Market::default();
-            answers(text, crate::content::WIZARD, &c, &market).unwrap()
+            answers(text, crate::content::WIZARD, &v, &c, &market).unwrap()
         };
         for (question, answer) in [
             ("what is dhide", "drake hide armor, t9 leather armor"),
@@ -481,6 +499,8 @@ mod tests {
             ("can i use a doom bow", "nah its for archer n huntress"),
             ("can i wear a robe of the master", "ye u can"),
             ("how much is dhide", "about 1 spd"),
+            ("u got dhide?", "ya got 1"),
+            ("do u have any def pots", "nope none"),
             ("what is a spd pot worth", "3 to 4 for 1 def"),
             ("how much is tdex", "its soulbound"),
             ("whats a dbow", "doom bow, untiered bow"),
@@ -497,7 +517,7 @@ mod tests {
         for other in [
             "what is that",
             "whats up",
-            "u got dhide?",
+            "u got a gf?",
             "where do i get a gf",
         ] {
             assert_eq!(says(other), Vec::<String>::new(), "{other}");
@@ -525,6 +545,11 @@ mod tests {
 
     #[test]
     fn an_offer_brings_the_armor_from_earlier_lines_and_stays_short() {
+        assert_eq!(
+            told(&["good deal?", "i buy for 1 spd"]),
+            "",
+            "spd is only the price"
+        );
         let facts = told(&["i buy for 1 spd", "lol", "what is dhide", "what is hydra"]);
         assert_eq!(facts.lines().count(), 2, "{facts}");
         assert!(

@@ -337,12 +337,12 @@ impl Brain {
         &mut self,
         text: &str,
         peer: &Peer,
-        content: &Content,
+        (v, content): (&PlayerView, &Content),
         whispered: bool,
     ) -> Result<Option<dialogue::Reply>> {
         let words = phrases::addressed(text, self.mind.market.name.as_str());
         let words = words.as_deref().unwrap_or(text);
-        let mut lines = lore::answers(words, peer.class, content, &self.mind.market)?;
+        let mut lines = lore::answers(words, peer.class, v, content, &self.mind.market)?;
         let talk = [&self.conversation, &self.whispers][usize::from(whispered)].as_ref();
         lines.retain(|line| {
             let mut turns = talk.into_iter().flat_map(|t| &t.turns);
@@ -448,6 +448,7 @@ impl Brain {
         );
         facts += extra.as_deref().unwrap_or_default();
         let lines = talk.map(|t| &t.turns).into_iter().flatten().rev();
+        let lines = lines.filter(|(own, _)| !own);
         let lines = lines.map(|(_, line)| line.as_str());
         let who = (peer.name.as_str(), peer.class);
         facts += &lore::facts(lines, who, v, content, &self.mind.market)?;
@@ -763,7 +764,9 @@ impl Brain {
             .flatten();
         let seen = Peer::seen(peer)?;
         let answer = match answer {
-            None if offered.is_none() => self.item_answer(&line.text, &seen, content, false)?,
+            None if offered.is_none() => {
+                self.item_answer(&line.text, &seen, (v, content), false)?
+            }
             answer => answer,
         };
         let scene = self.scene(v, content, &seen, &memories, &allowed, extra)?;
@@ -799,7 +802,7 @@ impl Brain {
         let allowed = [Intent::Talk, Intent::Decline, Intent::Silent];
         let memories = self.memories(peer.account, friend);
         let answer = match self.plain_answer(text, (v, content, &peer.name), &allowed, &memories)? {
-            None => self.item_answer(text, peer, content, true)?,
+            None => self.item_answer(text, peer, (v, content), true)?,
             answer => answer,
         };
         Ok(dialogue::Request {
