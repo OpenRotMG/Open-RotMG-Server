@@ -678,7 +678,7 @@ impl Pending {
             if let Ok(reply) = &mut result
                 && copied(&payload, reply)
             {
-                tracing::info!(request=%log_id,player=bot,speaker,reason="copied_reply",intent=?reply.intent,line=reply.reply,
+                tracing::info!(request=%log_id,player=bot,speaker,reason="copied_reply",intent=?reply.intent,
                     "bot dialogue reply dropped; it was already in the chat");
                 // Whoever goes along or waits still says so.
                 *reply = if matches!(reply.intent, Intent::Talk | Intent::Decline) {

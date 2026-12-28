@@ -652,6 +652,58 @@ async fn a_reply_lost_to_danger_is_logged_and_frees_the_person() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[tokio::test]
+async fn only_what_a_person_says_in_public_is_logged() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let (_owner, person, _output, _) = tests::actor(&app, "asker", "Asker", [-1; 8]).await;
+    let (_owner, bot, _heard, _) = tests::actor(&app, "other", "Other", [-1; 8]).await;
+    let log = dir.join("said.log");
+    let file = std::fs::File::create(&log).unwrap();
+    let now = app.world.clock.now();
+    app.world
+        .in_world(-2)
+        .call(move |w| {
+            w.players.get_mut(&person).unwrap().controller = crate::world::Controller::Human;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    app.world
+        .directory(move |d| {
+            let _logs = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .with_ansi(false)
+                    .with_writer(std::sync::Mutex::new(file))
+                    .finish(),
+            );
+            let secret = [
+                "/tell Other secret",
+                "/t Other secret",
+                "/g secret",
+                " /yell secret",
+                "/password secret",
+            ];
+            for (n, text) in secret.into_iter().enumerate() {
+                let sent = d.chat(person, text.into(), now + Duration::from_secs(n as u64));
+                assert_eq!(sent.is_ok(), n != 2 && n != 4, "{text}: {sent:?}");
+            }
+            d.chat(bot, "secret".into(), now)?;
+            d.chat(person, "nice hat".into(), now + Duration::from_secs(9))
+        })
+        .await
+        .unwrap();
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(!logged.contains("secret"), "{logged}");
+    let said: Vec<_> = (logged.lines())
+        .filter(|l| l.contains("person said"))
+        .collect();
+    assert_eq!(said.len(), 1, "{logged}");
+    assert!(said[0].contains("nice hat"), "{logged}");
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A real controller on its way into the Vault is spoken to aloud and in private.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_banking_bot_answers_before_the_vault_and_then_lets_go() {

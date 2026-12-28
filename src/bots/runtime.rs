@@ -1345,7 +1345,7 @@ pub(super) async fn launch(
                             }
                             if result.is_err() { brain.give_up(&request, &mut app.society.lock().expect("adventure registry poisoned")); }
                             match result {
-                                Ok(true) => tracing::info!(request=%request_id,player=id,intent=?reply.intent,"bot dialogue intention applied"),
+                                Ok(true) => tracing::info!(request=%request_id,player=id,speaker=request.speaker,intent=?reply.intent,text=reply.reply,"bot dialogue intention applied"),
                                 Ok(false) => {},
                                 Err(error) if error.is::<dialogue::Obsolete>() => tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published"),
                                 Err(error) => {

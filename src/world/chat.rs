@@ -438,6 +438,9 @@ impl Directory {
             recipients += 1;
         }
         tracing::info!(player=id, account, world=%world.name, yell, nexus, recipients, bytes=text.len(), "public chat delivered");
+        if world.players[&id].controller == Controller::Human && !yell {
+            tracing::info!(player=id, account, world=%world.name, x=pos.x, y=pos.y, text, "person said");
+        }
         Ok(())
     }
     /// Whoever is online under this name, wherever they are.
