@@ -537,7 +537,7 @@ async fn two_bots_type_and_send_an_exchange_a_nearby_player_reads() {
     // The only identities certain to speak up; how often each does is tested by the numbers.
     let chatty = (0..)
         .map(|n| format!("chatty{n}"))
-        .find(|name| talkativeness(name) > 0.99)
+        .find(|name| talkativeness(name) == 1.)
         .unwrap();
     let chatty: &'static str = chatty.leak();
     let nothing = Decision {

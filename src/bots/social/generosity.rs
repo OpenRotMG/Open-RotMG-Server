@@ -75,6 +75,10 @@ impl Brain {
                 current_goal: self.mind.intentions.as_ref().and_then(|i| i.item_target()),
                 willingness: self.profile.companions,
                 available,
+                bonds: (v.objects.iter().filter_map(|o| o.account))
+                    .map(|account| (account, self.mind.social.bond(account)))
+                    .filter(|(_, bond)| *bond > 0)
+                    .collect(),
             },
             cognition: self.mind.cognition.clone(),
             recovery: self.profile.recovery,

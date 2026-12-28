@@ -375,6 +375,7 @@ struct Brain {
     remark: Option<(String, u64)>,
     /// Since when each person has stayed close by.
     company: BTreeMap<i32, u64>,
+    bonds: social::Bonds,
     invitation_until: u64,
     next_decision: u64,
     recover_until: u64,
@@ -494,6 +495,7 @@ impl Brain {
             overheard: VecDeque::new(),
             remark: None,
             company: BTreeMap::new(),
+            bonds: social::Bonds::default(),
             invitation_until: 0,
             next_decision: view.tick + seed % profile.reaction,
             recover_until: 0,
@@ -537,6 +539,11 @@ impl Brain {
         let text = r.utf()?;
         r.utf()?;
         r.done()?;
+        if name.is_empty()
+            && let Some((victim, _)) = text.split_once(" died at level ")
+        {
+            self.bonds.mourn(victim, view.elapsed_ms);
+        }
         self.receive_call(view, content, actor, &name, &recipient, &text)?;
         if actor != self.session.1 && recipient.is_empty() {
             self.holiday
@@ -3119,7 +3126,7 @@ impl Brain {
         // Players go where the people are; exploring alone is what is left when nobody suitable is on the minimap.
         if !committed
             // Approaching the quest's fight is the quest logic's job, landing well outside it.
-            && let Some((marker, crowd)) = self.crowd.gathering(v, &self.goal, self.ambitious(), leading, |position| {
+            && let Some((marker, crowd)) = self.crowd.gathering(v, &self.goal, self.ambitious(), leading, |account| self.mind.social.bond(account), |position| {
                 let quest = enemies.iter().find(|e| v.quest == Some(e.id));
                 // Live: level 20s joined lowland crowds on unseen ground and farmed Hobbit Mages in groups of eight.
                 let veteran_ground = v.character.level < 20

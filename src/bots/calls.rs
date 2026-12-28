@@ -147,14 +147,18 @@ impl Brain {
         let person = |m: &&crate::world::view::PlayerMarker| {
             m.id == actor && m.id != v.session.player && !society.inhabitant(m.account)
         };
-        if until == u64::MAX || v.time_ms >= until || !v.player_markers.iter().any(|m| person(&m)) {
+        let Some(guest) = v.player_markers.iter().find(person) else {
+            return false;
+        };
+        if until == u64::MAX || v.time_ms >= until {
             return false;
         }
         let me = self.mind.market.name.as_str();
         let words = phrases::addressed(text, me).unwrap_or_else(|| text.to_owned());
         match phrases::understand(&words) {
             Some(Meaning::Coming | Meaning::WaitHere) => {
-                let hasty = self.profile.role == persona::Role::Rusher;
+                let hasty = self.profile.role == persona::Role::Rusher
+                    && !self.mind.social.known(guest.account);
                 let hold = if hasty { HOLD_MS / 2 } else { HOLD_MS };
                 self.portal = Some((portal, v.time_ms + hold));
                 let lines = if hasty {
@@ -491,7 +495,8 @@ impl Brain {
                 .record(v, actor, activity, "declined", reason, motive);
             return Ok(());
         }
-        if self.rng.gen_bool(0.5) {
+        let bond = self.mind.social.bond(caller);
+        if self.rng.gen_bool(0.5 + 0.15 * bond as f64) {
             self.calls.opportunity = Some(Opportunity {
                 world: v.session.world,
                 actor,
@@ -503,8 +508,13 @@ impl Brain {
                     .checked_add(30_000)
                     .context("public call opportunity deadline overflow")?,
             });
+            let reason = if bond > 0 {
+                "ready_for_someone_known"
+            } else {
+                "ready_interested"
+            };
             self.calls
-                .record(v, actor, activity, "accepted", "ready_interested", motive);
+                .record(v, actor, activity, "accepted", reason, motive);
         } else {
             self.calls
                 .record(v, actor, activity, "declined", "chance", motive);

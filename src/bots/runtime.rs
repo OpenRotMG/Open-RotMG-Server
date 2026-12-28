@@ -1386,6 +1386,7 @@ pub(super) async fn launch(
                         continue;
                     }
                     read_at = std::time::Instant::now();
+                    if brain.bond(&view, &app.content) { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }
                     // People split one thought over several lines; answer once they stop typing.
                     if pending.is_none() && ready_reply.is_none()
                         && last_dialogue.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))

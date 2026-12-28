@@ -1,6 +1,7 @@
 use super::*;
 use crate::content::PRIEST;
 use crate::world::view::VisibleObject;
+mod bonds;
 mod equipment;
 mod generosity;
 mod incoming;
@@ -8,6 +9,7 @@ mod life;
 pub(super) mod phrases;
 #[cfg(test)]
 mod tests;
+pub(super) use bonds::Bonds;
 #[cfg(test)]
 pub(super) use life::Episode;
 pub(crate) use life::{Interaction, Life};

@@ -8,7 +8,7 @@ const ASK_AGAIN_MS: u64 = 20 * 60_000;
 const THANK_AGAIN_MS: u64 = 120_000;
 /// How long each player nearer to a request gets to answer it first.
 const TURN_MS: u64 = 3000;
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Interaction {
     HealedBy,
     ReceivedHealth,
@@ -17,13 +17,19 @@ pub(crate) enum Interaction {
     GaveEquipment,
     Refused,
     Recognized,
-    /// Read since Dec 28 2026; written only once no older server could be rolled back to.
+    // A new kind must be readable one release before it is written, or a rollback could not load the mind.
     Talked,
-    // Read one release before anything writes them, or a rollback could not load the mind.
     Adventured,
     BeatBoss,
     SawDie,
 }
+impl Interaction {
+    /// Worth more than the heals a bot gets every minute.
+    pub(in crate::bots) fn rare(&self) -> bool {
+        !matches!(self, Self::HealedBy | Self::Refused | Self::Recognized)
+    }
+}
+// A new field makes the previous release's backup check refuse the mind, so a rollback would stop the backups.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Episode {
     pub account: i32,
@@ -234,7 +240,7 @@ impl Life {
         );
         Ok(())
     }
-    fn remember(
+    pub(in crate::bots) fn remember(
         &mut self,
         v: &PlayerView,
         account: i32,
@@ -250,9 +256,13 @@ impl Life {
             amount,
         };
         self.recognized.insert(account);
-        if self.episodes.back() == Some(&episode) {
+        let same = |e: &Episode| e.account == account && e.interaction == episode.interaction;
+        if (self.episodes.iter().rfind(|e| e.account == account))
+            .is_some_and(|e| same(e) && e.own_character == episode.own_character)
+        {
             return;
         }
+        self.episodes.retain(|e| !same(e));
         tracing::info!(
             account = v.session.account,
             character = v.session.character,
@@ -262,10 +272,37 @@ impl Life {
         );
         self.episodes.push_back(episode);
         if self.episodes.len() > 32 {
-            self.episodes.pop_front();
+            // Any heal goes before a rarer moment; talks, only ever had with people, stay longest but not for good.
+            let (weakest, _) = (self.episodes.iter().enumerate())
+                .min_by_key(|(age, e)| {
+                    let talk = e.interaction == Interaction::Talked;
+                    age + 64 * usize::from(e.interaction.rare()) + 16 * usize::from(talk)
+                })
+                .expect("too many episodes");
+            self.episodes.remove(weakest);
         }
     }
+    /// How many kinds of moments this player shared with another, at most three.
+    pub(in crate::bots) fn bond(&self, account: i32) -> usize {
+        (self.episodes.iter())
+            .filter(|e| {
+                e.account == account
+                    && !matches!(
+                        e.interaction,
+                        Interaction::Refused | Interaction::Recognized
+                    )
+            })
+            // Minds saved before Dec 28 2026 can hold many heals from one account.
+            .map(|e| &e.interaction)
+            .collect::<BTreeSet<_>>()
+            .len()
+            .min(3)
+    }
     pub(in crate::bots) fn known(&self, account: i32) -> bool {
+        self.bond(account) > 0
+    }
+    /// Only help earns being asked for help; asking everyone it met would spam "spare health?".
+    fn helped(&self, account: i32) -> bool {
         self.episodes.iter().any(|e| {
             e.account == account
                 && matches!(
@@ -630,7 +667,7 @@ impl Life {
             && let Some(p) = v.objects.iter().find(|p| {
                 p.hp > 0
                     && p.account
-                        .is_some_and(|a| self.known(a) && !self.begged.contains_key(&a))
+                        .is_some_and(|a| self.helped(a) && !self.begged.contains_key(&a))
                     && v.position.distance(p.position) < reach(people, p.id)
             })
             && let Some(meaning) = if v.character.hp * 2 < v.character.stats[0] && p.kind == PRIEST
@@ -1163,6 +1200,46 @@ mod tests {
     }
     fn meaning(life: &Life) -> Option<Meaning> {
         life.line.as_ref().map(|l| l.meaning)
+    }
+
+    #[test]
+    fn rare_moments_and_talks_outlast_a_stream_of_heals() {
+        let v = neighbours();
+        let mut life = Life::default();
+        let mut meet = |account, interaction| {
+            life.remember(&v, account, "Peer".into(), interaction, 1);
+        };
+        meet(50, Interaction::Talked);
+        meet(2, Interaction::GaveHealth);
+        for round in 0..10 {
+            for priest in 100..140 {
+                meet(priest + round % 2 * 40, Interaction::HealedBy);
+            }
+        }
+        for peer in 200..215 {
+            meet(peer, Interaction::Adventured);
+        }
+        assert_eq!(life.episodes.len(), 32);
+        for account in [50, 2, 200] {
+            assert!(life.known(account), "{account}");
+        }
+        for peer in 300..400 {
+            life.remember(&v, peer, "Peer".into(), Interaction::BeatBoss, 0);
+        }
+        assert!(life.known(50) && !life.known(200));
+        for person in 500..600 {
+            life.remember(&v, person, "Peer".into(), Interaction::Talked, 0);
+        }
+        life.remember(&v, 700, "Peer".into(), Interaction::BeatBoss, 0);
+        assert!(
+            life.known(700),
+            "old acquaintances do not crowd out every new bot"
+        );
+        assert_eq!(life.episodes.len(), 32);
+        for _ in 0..3 {
+            life.remember(&v, 700, "Peer".into(), Interaction::HealedBy, 9);
+        }
+        assert!(life.bond(700) <= 2, "the same moment twice counts once");
     }
 
     #[test]
