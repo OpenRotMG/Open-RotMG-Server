@@ -701,7 +701,6 @@ pub(super) async fn publish(
     let player = v.session.player;
     let peer = request.speaker;
     let session = request.session;
-    let created = request.created;
     let received = app.world.clock.now();
     let plan = request.plan.clone();
     let society = app.society.clone();
@@ -717,10 +716,6 @@ pub(super) async fn publish(
     let published = app
         .world
         .directory(move |d| {
-            ensure!(
-                created.elapsed() <= Duration::from_secs(10),
-                Obsolete("response_expired")
-            );
             let current = d.player_view(player)?;
             ensure!(
                 (current.session.world, player, current.session.character) == session,
@@ -878,8 +873,10 @@ impl Brain {
                 && (v.session.world, v.session.player, v.session.character) == request.session,
             Obsolete("session_changed")
         );
+        // Once typing starts the line is on its way, however slowly it is typed.
         ensure!(
-            request.created.elapsed() <= DEADLINE + Duration::from_secs(2),
+            self.composing(composer::Source::Dialogue).is_some()
+                || request.created.elapsed() <= DEADLINE + Duration::from_secs(2),
             Obsolete("response_expired")
         );
         ensure!(

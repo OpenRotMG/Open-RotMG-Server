@@ -160,6 +160,11 @@ async fn review_enter_revision_race_cancels_call_and_dialogue_before_text_or_soc
         reply: "Peer, pc?".into(),
     };
     let ready = typed(&app, &mut brain, Source::Dialogue, &reply.reply).await;
+    let slow = dialogue::Request {
+        created: std::time::Instant::now() - Duration::from_secs(11),
+        ..request.clone()
+    };
+    brain.validate_dialogue(&slow, &reply, &ready).unwrap();
     let action = swap(&ready);
     assert!(
         server::inventory(&app, id, move |w| w.autonomous_action(id, action))
@@ -182,6 +187,8 @@ async fn review_enter_revision_race_cancels_call_and_dialogue_before_text_or_soc
         )
     };
     brain.close_composition(&app, false).await.unwrap();
+    let late = brain.validate_dialogue(&slow, &reply, &ready).unwrap_err();
+    assert_eq!(late.to_string(), "response_expired", "not typed yet");
     for player in [id, peer] {
         lifecycle::finalize(&app, player, CloseReason::Controller)
             .unwrap()
