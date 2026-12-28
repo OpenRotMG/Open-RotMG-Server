@@ -109,8 +109,14 @@ fn place(
     {
         return Ok(None);
     }
+    // A needed potion scores above any held one, but nobody leaves a Life for a Dexterity.
+    let price = |kind| content.item_values.quote_range(kind).map_or(0, |r| r.min);
+    let potion = potion_index(content, kind)?.is_some();
     let mut best = None;
     for to in 4..v.character.items.len() {
+        if potion && price(v.character.items[to]) > price(kind) {
+            continue;
+        }
         if v.character.items[to] >= 0
             && let Some(market) = market
             && !market.can_use(v, content, future, v.character.items[to])?

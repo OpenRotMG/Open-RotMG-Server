@@ -163,7 +163,7 @@ fn a_fetched_item_opens_the_trade_and_a_missing_one_is_apologized_for() {
         };
         assert_eq!(market.outgoing, (!found).then_some(apology));
         market.take_turn(&mut society, v, c, None).unwrap();
-        let holder = society.dealer(2, v.elapsed_ms).map(|(bot, _)| bot);
+        let holder = society.deal_with("Peer", v.elapsed_ms).map(|deal| deal.bot);
         assert_eq!(holder, found.then_some(11));
     }
 }
@@ -200,6 +200,12 @@ fn an_offer_that_is_too_low_gets_the_price_and_a_yes_to_it_the_goods() {
         assert_eq!(told(&crowd), [answer]);
         let [(c, v, market)] = &mut crowd;
         assert!(market.errand.is_none(), "nothing is agreed yet");
+        // Before the repair the bot was off to a Realm four seconds after naming its price.
+        let seat = market.seat.take();
+        assert_eq!(market.awaits_answer(v), answer.is_some());
+        v.elapsed_ms += 20_000;
+        assert!(!market.awaits_answer(v), "but not for ever");
+        market.seat = seat;
         market.outgoing = None;
         let yes = if stored == MAGUS { "k 2 spd" } else { "k deal" };
         market.receive(&peer_said(yes), v, c, None).unwrap();
@@ -354,4 +360,68 @@ fn when_nobody_deals_one_bot_sometimes_says_the_true_reason() {
     assert!(said.remove(&None), "silence is normal");
     let known = ["dont got magus", "no magus sry", "i got no magus"];
     assert_eq!(said, known.map(|l| Some(l.to_owned())).into());
+}
+
+#[test]
+fn ads_in_one_breath_name_both_sides_in_every_spelling() {
+    let (c, ..) = trader(1, 1., -1, -1);
+    let read = |line: &str| parse_quote(line, &c);
+    let swap = Some([goods("3 dex", &c), goods("1 def", &c)]);
+    // Live, Dec 28 2026: typed 13 times to traders, one of whom had just asked for exactly this.
+    for line in [
+        "s>3 dex b>1def",
+        "S>3DEX B>1DEF",
+        "s> 3 dex, b> def",
+        "b>1def s>3dex",
+        "selling 3 dex pots buying 1 def pot",
+        "wtb def sell 3 dexs",
+        "sell 3dex for 1def",
+    ] {
+        assert_eq!(read(line), swap, "{line}");
+    }
+    for line in [
+        "s>3 dex b>",
+        "s>3 dex b>3 dex",
+        "s>b>1def",
+        "sell 3dex to buy stuff",
+    ] {
+        assert_eq!(read(line), None, "{line}");
+    }
+    assert_eq!(goods("1 health potion", &c), goods("health potion", &c));
+}
+fn goods(text: &str, c: &Content) -> Goods {
+    parse_goods(text, c).unwrap()
+}
+
+#[test]
+fn several_offers_at_once_each_get_one_bot_even_out_of_earshot_of_the_next() {
+    let mut society = Society::default();
+    let mut crowd = [
+        trader(11, 1., DHIDE, -1),
+        trader(12, 2., MAGUS, -1),
+        trader(13, 3., DHIDE, -1),
+    ];
+    for (c, v, market) in &mut crowd {
+        market
+            .receive(&peer_said("wtb dhide for 1 spd"), v, c, None)
+            .unwrap();
+    }
+    wait(&mut crowd[..1], &mut society, 1);
+    assert_eq!(told(&crowd[..1]), [Some("deal 1 dhide for 1 spd")]);
+    // The third is too far away for this one, which used to free the first offer for it.
+    for (c, v, market) in &mut crowd[..2] {
+        market
+            .receive(&peer_said("b>magus 1 spd"), v, c, None)
+            .unwrap();
+    }
+    wait(&mut crowd[1..2], &mut society, 1);
+    wait(&mut crowd[2..], &mut society, 5);
+    assert_eq!(told(&crowd)[2], None);
+    let [(c, v, first), ..] = &mut crowd;
+    first.outgoing = None;
+    first
+        .receive(&peer_said("wtb 1 dhide 1 spd"), v, c, None)
+        .unwrap();
+    wait(&mut crowd, &mut society, 5);
+    assert_eq!(told(&crowd)[2], None, "the same offer in other words");
 }

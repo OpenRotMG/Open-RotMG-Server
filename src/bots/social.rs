@@ -12,6 +12,7 @@ mod tests;
 pub(super) use bonds::Bonds;
 #[cfg(test)]
 pub(super) use life::Episode;
+pub(super) use life::Pleas;
 pub(crate) use life::{Interaction, Life};
 pub(super) use life::{cancel_gift as interrupt_gift, life, receive_life};
 

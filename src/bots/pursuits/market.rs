@@ -296,6 +296,7 @@ impl Market {
         self.heard.clone_from(&previous.heard);
         self.next_deal_ms = previous.next_deal_ms;
         self.errand.clone_from(&previous.errand);
+        self.bid.clone_from(&previous.bid);
         // Binding the item goal cleared the errand's quote.
         if let Some(e) = &self.errand {
             self.quote = Some(e.quote.clone());
@@ -1097,22 +1098,12 @@ impl Market {
             let near = v.position.distance(peer.position);
             let private = matches!(channel, Channel::Tell(_));
             self.offered.0 = Some((name.clone(), v.elapsed_ms));
+            let peer = (peer.id, account, name);
+            let call = Called::new(v, offers, peer, text, (near, ready, private));
             // Live, Dec 28 2026: every repeat of an offer started the wait for an answer again.
-            if self
-                .called
-                .0
-                .as_ref()
-                .is_some_and(|call| call.repeats(account, &text))
-            {
-                return Ok(true);
+            if self.called.0.as_ref().is_none_or(|old| !old.repeats(&call)) {
+                self.called.0 = Some(call);
             }
-            self.called.0 = Some(Called::new(
-                v,
-                offers,
-                (peer.id, account, name),
-                text,
-                (near, ready, private),
-            ));
             return Ok(true);
         }
         if self.locked() || self.promised().is_some_and(|a| Some(a) != peer.account) {
@@ -1176,7 +1167,7 @@ impl Market {
                     && let Some(account) = peer.account
                     && let Some(offer) = self.asking(v, c, future, q)?
                 {
-                    self.bid.0 = Some((account, offer.clone(), v.elapsed_ms + 60_000));
+                    self.bid.0 = Some((account, offer.clone(), v.elapsed_ms + turns::STANDBY_MS));
                     self.respond(v, (peer.id, account, name), ReplyKind::Price(offer), c)?;
                 }
                 return Ok(true);
@@ -1632,6 +1623,9 @@ impl Market {
             }));
         }
         let errand = self.errand_current(v, c, future)?;
+        if !errand && self.awaits_answer(v) {
+            return Ok(Some(errand::waiting()));
+        }
         if errand
             && v.map.template.as_deref() == Some("nexus")
             && let Some(d) = self.nexus_errand(v, grid)
@@ -2363,6 +2357,11 @@ pub(in crate::bots) enum Advertisement {
 
 pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
     let s = s.trim();
+    // "1def", "3dex pots"
+    let (digits, rest) =
+        s.split_at(s.len() - s.trim_start_matches(|ch: char| ch.is_ascii_digit()).len());
+    let spaced = format!("{digits} {}", rest.trim_start());
+    let s = if digits.is_empty() { s } else { &spaced };
     let (quantity, name) = if let Some((n, rest)) = s.split_once(' ') {
         if let Ok(n) = n.parse::<u8>() {
             (n, rest)
@@ -2375,9 +2374,10 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
     if !(1..=8).contains(&quantity) {
         return None;
     }
-    let name = NICKNAMES
-        .iter()
-        .find(|(_, nick)| *nick == name)
+    let nick = |name: &str| NICKNAMES.iter().find(|(_, nick)| *nick == name);
+    let pots = ["s", " pot", " pots", " potion", " potions"];
+    let name = nick(name)
+        .or_else(|| (pots.iter()).find_map(|end| nick(name.strip_suffix(end)?)))
         .map_or(name, |(full, _)| full);
     // Live: "buying t4 scepter" went unanswered; 2012 players named gear by tier and type.
     let tiered = name
@@ -2451,6 +2451,20 @@ pub(in crate::bots) fn counter_body(text: &str) -> Option<&str> {
         .find_map(|p| text.strip_prefix(p))
 }
 
+/// "s>3 dex b>1def" or "buying def selling 3 dex" as what is sold and what is bought.
+fn both_sides(text: &str) -> Option<[&str; 2]> {
+    const SELL: [&str; 5] = ["s>", "wts ", "selling ", "sell ", "t>"];
+    const BUY: [&str; 4] = ["b>", "wtb ", "buying ", "buy "];
+    let split = |first: &[&str], second: &[&str]| {
+        let rest = first.iter().find_map(|word| text.strip_prefix(word))?;
+        second.iter().find_map(|word| {
+            let (first, second) = rest.split_once(&format!(" {word}"))?;
+            Some([first, second].map(|side| side.trim_matches([' ', ',', '/', '-'])))
+        })
+    };
+    split(&SELL, &BUY).or_else(|| split(&BUY, &SELL).map(|[bought, sold]| [sold, bought]))
+}
+
 // Templates and human chat share the same shapes; the caller supplies literal slots or real goods.
 pub(in crate::bots) fn parse_advertisement(
     text: &str,
@@ -2472,6 +2486,10 @@ pub(in crate::bots) fn parse_advertisement(
     };
     if text.contains(['@', '!']) {
         return None;
+    }
+    if let Some([sold, bought]) = both_sides(text) {
+        let q = [parse(sold)?, parse(bought)?];
+        return (q[0].kind != q[1].kind).then_some(Advertisement::Quote(q));
     }
     let opening = [
         "wts ", "sell ", "selling ", "s>", "trading ", "trade ", "t>", "wtb ", "buy ", "buying ",

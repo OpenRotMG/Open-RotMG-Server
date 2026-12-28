@@ -7,7 +7,7 @@ use crate::bots::{
 
 /// The program's line for a trade that falls through, worded like every other one.
 pub(in crate::bots) const SORRY: &str = "sry cant";
-const STANDBY_MS: u64 = 60_000;
+pub(super) const STANDBY_MS: u64 = 60_000;
 /// By then every bot in earshot has had its first turn.
 const WEIGHING_MS: u64 = 5000;
 /// Longer than an errand lasts, with its trade window.
@@ -40,19 +40,26 @@ impl Called {
     ) -> Self {
         let turn = (near * 100.) as u64 + if ready { 0 } else { 2500 };
         Self {
+            text: Self::terms(&offers).unwrap_or_else(|| text.trim().to_ascii_lowercase()),
             offers,
             peer,
             account,
             name,
-            text: text.trim().to_ascii_lowercase(),
             private,
             due: v.elapsed_ms + 600 + if private { 0 } else { turn },
             until: v.elapsed_ms + STANDBY_MS,
             settles: private,
         }
     }
-    pub(super) fn repeats(&self, account: i32, text: &str) -> bool {
-        self.account == account && self.text == text.trim().to_ascii_lowercase()
+    /// The same offer in other words, or put right by the translator, is still one offer.
+    fn terms(offers: &[(Packet, Option<Advertisement>)]) -> Option<String> {
+        let ads = offers
+            .iter()
+            .map(|(_, ad)| Some(format!("{:?}", ad.as_ref()?)));
+        Some(ads.collect::<Option<Vec<_>>>()?.join(" or "))
+    }
+    pub(super) fn repeats(&self, other: &Self) -> bool {
+        (self.account, &self.text) == (other.account, &other.text)
     }
 }
 
@@ -97,6 +104,16 @@ impl Market {
             matches!(&ad, Advertisement::Quote([pays, asks]) if agreeable(&[asks.clone(), pays.clone()], c))
                 .then_some(ad)
         })
+    }
+    /// Nobody names a price and walks off before the other can answer.
+    pub(super) fn awaits_answer(&self, v: &PlayerView) -> bool {
+        const PATIENCE_MS: u64 = 20_000;
+        let bid = self.bid.0.as_ref().filter(|_| self.seat.is_none());
+        v.map.template.as_deref() == Some("nexus")
+            && bid.is_some_and(|(account, _, until)| {
+                v.elapsed_ms + STANDBY_MS < *until + PATIENCE_MS
+                    && v.player_markers.iter().any(|m| m.account == *account)
+            })
     }
     /// Whether `pays` is worth having for `asked`: potions always are for gear.
     pub(super) fn welcome(
@@ -232,6 +249,10 @@ impl Market {
         let window = window.filter(|g| g.outbound && self.people.contains(&g.player));
         errand.map(|e| e.account).or(window.map(|g| g.account))
     }
+    fn promised_name(&self) -> Option<&str> {
+        let errand = self.errand.as_ref().and_then(|e| e.person.as_deref());
+        errand.or(self.incoming.as_ref().map(|g| g.name.as_str()))
+    }
     /// Whether bots nearby may still take up what the person called `name` just offered.
     pub(in crate::bots) fn weighs_offer(&self, name: &str, now: u64) -> bool {
         let offer = self.offered.0.as_ref();
@@ -263,10 +284,12 @@ impl Market {
         if let Some(person) = self.released.take() {
             society.drop_deal(person, me);
         }
-        if let Some(person) = self.promised()
-            && society
-                .dealer(person, now)
-                .is_some_and(|(bot, _)| bot != me)
+        // Someone who strikes a newer deal with another bot trades there.
+        if self.promised().is_some()
+            && let Some(name) = self.promised_name()
+            && let Some(deal) = society.deal_with(name, now)
+            && deal.bot != me
+            && deal.terms.is_some()
         {
             self.stand_down(v);
         }
@@ -276,10 +299,8 @@ impl Market {
         let Some(mut call) = self.called.0.take_if(|call| now >= call.due) else {
             return Ok(());
         };
-        if society
-            .dealer(call.account, now)
-            .is_some_and(|(bot, text)| bot != me && text == call.text)
-        {
+        let taken = society.dealer(call.account, &call.text, now);
+        if taken.is_some_and(|bot| bot != me) {
             call.due = now + 2000;
             self.called.0 = Some(call).filter(|call| call.due < call.until);
             return Ok(());
@@ -295,11 +316,7 @@ impl Market {
             return Ok(());
         }
         let mut next = self.clone();
-        if next.promised() == Some(call.account)
-            && society
-                .dealer(call.account, now)
-                .is_some_and(|(_, text)| text != call.text)
-        {
+        if next.promised() == Some(call.account) && taken != Some(me) {
             next.stand_down(v);
         }
         let told = Channel::Tell(call.name.clone());

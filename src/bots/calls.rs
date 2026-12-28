@@ -674,6 +674,7 @@ impl Brain {
     /// Shares this player's answers to people's calls, and says something when that fell to it.
     pub(super) fn own_up(&mut self, v: &PlayerView, society: &mut adventures::Society) {
         let (me, now) = (v.session.account, v.elapsed_ms);
+        (self.mind.social).keep_pleas(society.pleas.entry(me).or_default());
         let heard = &mut society.refusals;
         for (person, words, answer) in std::mem::take(&mut self.calls.answers) {
             heard.weigh(person, words, (me, answer), now);
