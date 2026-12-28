@@ -44,6 +44,7 @@ pub(crate) mod pursuits;
 #[cfg(test)]
 mod quest_tests;
 mod quests;
+mod refusals;
 #[cfg(test)]
 mod trial_tests;
 

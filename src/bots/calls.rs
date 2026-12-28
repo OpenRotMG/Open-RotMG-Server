@@ -24,6 +24,15 @@ const RUNS: &[(u16, i32)] = &[
 const HOLD_MS: u64 = 20_000;
 /// One train caller is enough for a Realm.
 const TRAIN_QUIET_MS: u64 = 900_000;
+/// A person's call is worth it for at least this many of those it suits.
+const COMPANY: usize = 2;
+/// Reasons that pass while a portal still stands: a person's call is weighed again until it closes.
+const PASSING: [&str; 4] = [
+    "lifecycle_or_map",
+    "cooldown_or_recovering",
+    "nearby_combat_or_danger",
+    "useful_loot",
+];
 
 /// The stat potion a dungeon is run for.
 pub(super) fn reward(portal: u16) -> Option<i32> {
@@ -61,6 +70,8 @@ struct Opportunity {
     name: String,
     activity: Activity,
     until: u64,
+    /// Leaves it to others until then, and steps in only when too few come.
+    reserve: Option<u64>,
 }
 #[derive(Default)]
 pub(super) struct Calls {
@@ -72,6 +83,10 @@ pub(super) struct Calls {
     /// The world where someone called the train, and until when that is enough.
     train: Option<(i32, u64)>,
     pub(super) last: Option<serde_json::Value>,
+    /// What this player made of people's calls, until the others hear of it: whose call, for what, and the answer.
+    answers: Vec<(i32, &'static str, refusals::Answer)>,
+    /// Whose call this player just set off for.
+    set_off: Option<(i32, &'static str)>,
 }
 impl Calls {
     fn record(
@@ -111,7 +126,11 @@ impl Calls {
                 o.actor,
                 o.activity,
                 "expired",
-                "world_changed_or_expired",
+                if o.reserve.is_some() {
+                    "enough_others_went"
+                } else {
+                    "world_changed_or_expired"
+                },
                 None,
             );
         }
@@ -244,10 +263,12 @@ impl Brain {
     ) -> Result<bool> {
         if !RUNS.iter().any(|r| r.0 == p.kind)
             || !progression::ready(v, c, p.kind)
-            || !v.character.items[4..].contains(&-1)
             || self.committed(v)
             || self.mind.market.incoming.is_some()
         {
+            return Ok(false);
+        }
+        if !progression::has_room(v, c, p.kind, self.mind.future_class, &self.mind.market)? {
             return Ok(false);
         }
         // A train shouldn't empty into one portal. Keep the same choice while it stays in sight.
@@ -273,10 +294,11 @@ impl Brain {
             }
             Activity::Dungeon(portal) => portal,
         };
-        let &(_, potion) = RUNS
-            .iter()
-            .find(|r| r.0 == portal)
-            .context("unknown potion run")?;
+        let Some(potion) = reward(portal) else {
+            // The rest are run for what drops in them, a Pirate Cave only while leveling.
+            let worth_it = portal != 0x717 || v.character.level < 20;
+            return Ok(worth_it.then_some("dungeon_loot"));
+        };
         let stat =
             progression::potion_index(c, potion)?.context("run reward isn't a stat potion")?;
         if v.character.base_stats[stat] < c.classes[&v.character.class].caps[stat] {
@@ -363,13 +385,10 @@ impl Brain {
         if self.call_motive(v, c, activity)?.is_none() {
             return Ok(Some("no_potion_need"));
         }
-        if matches!(activity, Activity::Dungeon(_)) {
-            if !v.character.items.iter().skip(4).any(|k| *k == -1) {
-                return Ok(Some("no_reward_space"));
-            }
-            if !v.character.items.iter().skip(4).any(|k| *k == 0xa22) {
-                return Ok(Some("no_health_reserve"));
-            }
+        if let Activity::Dungeon(portal) = activity
+            && !progression::has_room(v, c, portal, self.mind.future_class, &self.mind.market)?
+        {
+            return Ok(Some("no_reward_space"));
         }
         let weapon = c.get(v.character.items[0] as u16)?;
         let projectile = weapon
@@ -405,6 +424,64 @@ impl Brain {
         }
         Ok(None)
     }
+    /// Ground this player would teleport onto. Whoever is fit for the dungeon is fit for the ground its portal opens
+    /// on; below level 20 not when that is known to be too much.
+    fn reachable(&self, v: &PlayerView, c: &Content, activity: Activity, p: Pos) -> bool {
+        let bands = &self.crowd.bands;
+        bands.teleportable(v, p)
+            || self.ambitious() && self.crowd.near(v, p) >= 3
+            || matches!(activity, Activity::Dungeon(portal) if progression::ready(v, c, portal))
+                && (v.character.level >= 20 || bands.survivable(v, p) && !bands::in_godlands(v, p))
+    }
+    /// What this player says about not coming, if it is something others would say. Only dungeons are talked about.
+    fn call_excuse(
+        &self,
+        v: &PlayerView,
+        c: &Content,
+        activity: Activity,
+        reason: &str,
+    ) -> Result<Option<refusals::Answer>> {
+        let Activity::Dungeon(portal) = activity else {
+            return Ok(None);
+        };
+        let name = phrases::dungeon_name(portal).context("call for an unnamed dungeon")?;
+        let level = v.character.level;
+        let no = |rank, lines: &[&str]| Ok(Some(refusals::Answer::no(rank, lines)));
+        match reason {
+            "no_potion_need" => match reward(portal) {
+                Some(potion) => {
+                    let stat = pursuits::market::short_name(potion, c)?;
+                    let maxed = [
+                        format!("maxed {stat} already"),
+                        format!("alrdy maxed {stat}"),
+                        format!("dont need {stat}"),
+                    ];
+                    no(0, &maxed.each_ref().map(String::as_str))
+                }
+                None => no(0, &[&format!("{name} lol no"), "nah 2 easy"]),
+            },
+            "no_reward_space" => no(2, &["bag full", "inv full sry", "full inv"]),
+            "health_or_weapon" if v.character.hp * 4 < v.character.stats[0] * 3 => {
+                no(3, &["low hp", "low hp sry"])
+            }
+            "ordinary_commitment" if self.group.is_some() || self.companion.is_some() => {
+                no(3, &["with some1 rn", "busy w some1"])
+            }
+            "activity_readiness" if level < if portal == 0x718 { 14 } else { 20 } => {
+                let short = format!("im only lvl {level}");
+                no(5, &[&short, &format!("{short} lol")])
+            }
+            "activity_readiness" if v.character.hp * 4 >= v.character.stats[0] * 3 => {
+                if portal != 0x718 && events::equipped(v, c) {
+                    no(3, &["no mp", "need mp first"])
+                } else {
+                    no(4, &["my gear is 2 bad", "need better gear first"])
+                }
+            }
+            "unsafe_realm_destination" => no(6, &["id die there", "2 scary for me"]),
+            _ => Ok(None),
+        }
+    }
     pub(super) fn receive_call(
         &mut self,
         v: &PlayerView,
@@ -414,10 +491,17 @@ impl Brain {
         recipient: &str,
         text: &str,
     ) -> Result<()> {
-        let Some(Meaning::Call(activity)) = phrases::understand(text) else {
-            return Ok(());
+        let person = self.mind.market.people.contains(&actor);
+        let activity = match phrases::understand(text) {
+            Some(Meaning::Call(activity)) => activity,
+            _ => match phrases::called_dungeon(text).filter(|_| person) {
+                Some(portal) => Activity::Dungeon(portal),
+                None => return Ok(()),
+            },
         };
-        if matches!(activity, Activity::Dungeon(portal) if !RUNS.iter().any(|r| r.0 == portal)) {
+        if actor == v.session.player
+            || !person && matches!(activity, Activity::Dungeon(portal) if reward(portal).is_none())
+        {
             return Ok(());
         }
         if activity == Activity::Gods && recipient.is_empty() {
@@ -425,7 +509,6 @@ impl Brain {
         }
         if !recipient.is_empty()
             || actor <= 0
-            || actor == v.session.player
             || self.session != (v.session.world, v.session.player, v.session.character)
         {
             self.calls.record(
@@ -438,17 +521,61 @@ impl Brain {
             );
             return Ok(());
         }
-        // Realm chat reaches the whole Realm; minimap readers can find and teleport to any speaker on it.
+        self.weigh_call(v, c, actor, name, activity, person)?;
+        Ok(())
+    }
+    /// A person's private call: what this player answers, true to what it then does.
+    pub(super) fn private_call(
+        &mut self,
+        v: &PlayerView,
+        c: &Content,
+        (account, name): (i32, &str),
+        text: &str,
+    ) -> Result<Option<String>> {
+        let portal = match phrases::understand(text) {
+            Some(Meaning::Call(Activity::Dungeon(portal))) => Some(portal),
+            _ => phrases::called_dungeon(text),
+        };
+        let Some(portal) = portal else {
+            return Ok(None);
+        };
+        let marker = v.player_markers.iter().find(|m| m.account == account);
+        let lines = match marker.map(|m| m.id) {
+            Some(actor) if v.map.template.as_deref() == Some("realm") => {
+                let verdict =
+                    self.weigh_call(v, c, actor, name, Activity::Dungeon(portal), true)?;
+                // Nobody else was asked, and it is answered right here.
+                self.calls.answers.clear();
+                if let Some(o) = &mut self.calls.opportunity {
+                    o.reserve = None;
+                }
+                match verdict {
+                    Some(refusals::Answer::Coming) => vec!["omw".into(), "k omw".into()],
+                    Some(refusals::Answer::No { lines, .. }) => lines,
+                    None => vec!["nah cant rn".into(), "cant rn sry".into()],
+                }
+            }
+            _ => vec!["not in ur realm".into(), "diff realm sry".into()],
+        };
+        Ok(lines.into_iter().choose(&mut self.rng))
+    }
+    /// Decides on a call; the answer is what it would say for it, nothing when there is nothing to say.
+    fn weigh_call(
+        &mut self,
+        v: &PlayerView,
+        c: &Content,
+        actor: i32,
+        name: &str,
+        activity: Activity,
+        person: bool,
+    ) -> Result<Option<refusals::Answer>> {
+        // The whole Realm reads the chat, and anyone can teleport to a name in it.
         let Some(peer) = v.player_markers.iter().find(|p| {
-            p.id == actor
-                && p.name == name
-                && p.account > 0
-                && p.account != v.session.account
-                && (self.crowd.knows_minimap || v.objects.iter().any(|o| o.id == actor && o.hp > 0))
+            p.id == actor && p.name == name && p.account > 0 && p.account != v.session.account
         }) else {
             self.calls
                 .record(v, actor, activity, "declined", "unbound_speaker", None);
-            return Ok(());
+            return Ok(None);
         };
         let caller = peer.account;
         self.calls.observe(v);
@@ -458,84 +585,135 @@ impl Brain {
             .iter()
             .any(|s| s.world == v.session.world && s.account == caller && s.activity == activity)
         {
-            return Ok(());
+            let coming = self.calls.opportunity.as_ref();
+            let coming = coming.is_some_and(|o| o.account == caller && o.activity == activity)
+                || matches!(activity, Activity::Dungeon(portal) if self.answering(v, portal));
+            return Ok(coming.then_some(refusals::Answer::Coming));
         }
         if self.calls.seen.len() >= 32 {
             self.calls
                 .record(v, actor, activity, "declined", "dedup_capacity", None);
-            return Ok(());
+            return Ok(None);
         }
+        let until = |ms| (v.elapsed_ms.checked_add(ms)).context("public call deadline overflow");
         self.calls.seen.push_back(Seen {
             world: v.session.world,
             account: caller,
             activity,
-            until: v
-                .elapsed_ms
-                .checked_add(60_000)
-                .context("public call dedup deadline overflow")?,
+            until: until(60_000)?,
         });
-        let rejection = if self.calls.opportunity.is_some() {
+        let near = peer.position.distance(v.position) <= 7.;
+        let gathers = person && matches!(activity, Activity::Dungeon(_));
+        let mut rejection = if self.calls.opportunity.is_some() {
             Some("another_call_pending")
-        } else if peer.position.distance(v.position) <= 7. {
+        } else if near && !gathers {
             Some("already_near_caller")
-        } else if !(self.crowd.bands.teleportable(v, peer.position)
-            || self.ambitious() && self.crowd.near(v, peer.position) >= 3)
-        {
-            Some("unsafe_realm_destination")
         } else {
-            self.call_rejection(v, c, activity, caller)?
+            match self.call_rejection(v, c, activity, caller)? {
+                None if !near && !self.reachable(v, c, activity, peer.position) => {
+                    Some("unsafe_realm_destination")
+                }
+                rejection => rejection,
+            }
         };
+        let passing = person && rejection.is_some_and(|reason| PASSING.contains(&reason));
+        let bond = self.mind.social.bond(caller);
+        let keen = self.rng.gen_bool(0.5 + 0.15 * bond as f64);
+        if (rejection.is_none() || passing) && !keen && !gathers {
+            rejection = Some("chance");
+        }
         let motive = if matches!(activity, Activity::Dungeon(_)) || rejection.is_none() {
             self.call_motive(v, c, activity)?
         } else {
             None
         };
-        if let Some(reason) = rejection {
+        if let Some(reason) = rejection.filter(|reason| *reason == "chance" || !passing) {
             self.calls
                 .record(v, actor, activity, "declined", reason, motive);
-            return Ok(());
+            let excuse = self.call_excuse(v, c, activity, reason)?;
+            if person && let Some(excuse) = &excuse {
+                self.tell_others(caller, activity, excuse.clone());
+            }
+            return Ok(excuse);
         }
-        let bond = self.mind.social.bond(caller);
-        if self.rng.gen_bool(0.5 + 0.15 * bond as f64) {
-            self.calls.opportunity = Some(Opportunity {
-                world: v.session.world,
-                actor,
-                account: caller,
-                name: name.into(),
-                activity,
-                until: v
-                    .elapsed_ms
-                    .checked_add(30_000)
-                    .context("public call opportunity deadline overflow")?,
-            });
-            let reason = if bond > 0 {
-                "ready_for_someone_known"
-            } else {
-                "ready_interested"
-            };
-            self.calls
-                .record(v, actor, activity, "accepted", reason, motive);
+        let reason = rejection.unwrap_or(if bond > 0 {
+            "ready_for_someone_known"
         } else {
-            self.calls
-                .record(v, actor, activity, "declined", "chance", motive);
+            "ready_interested"
+        });
+        // Half of those it suits go at once; the others when that turns out too few.
+        let reserve = (gathers && !keen).then(|| v.elapsed_ms + self.rng.gen_range(1500..3000));
+        self.calls.opportunity = Some(Opportunity {
+            world: v.session.world,
+            actor,
+            account: caller,
+            name: name.into(),
+            activity,
+            until: until(30_000)?,
+            reserve,
+        });
+        if person && reserve.is_none() {
+            self.tell_others(caller, activity, refusals::Answer::Coming);
         }
-        Ok(())
+        let status = if reserve.is_some() {
+            "reserve"
+        } else {
+            "accepted"
+        };
+        self.calls
+            .record(v, actor, activity, status, reason, motive);
+        Ok(Some(refusals::Answer::Coming))
+    }
+    fn tell_others(&mut self, caller: i32, activity: Activity, answer: refusals::Answer) {
+        if let Activity::Dungeon(portal) = activity
+            && let Some(name) = phrases::dungeon_name(portal)
+        {
+            self.calls.answers.push((caller, name, answer));
+        }
+    }
+    /// Shares this player's answers to people's calls, and says something when that fell to it.
+    pub(super) fn own_up(&mut self, v: &PlayerView, society: &mut adventures::Society) {
+        let (me, now) = (v.session.account, v.elapsed_ms);
+        let heard = &mut society.refusals;
+        for (person, words, answer) in std::mem::take(&mut self.calls.answers) {
+            heard.weigh(person, words, (me, answer), now);
+        }
+        if let Some(o) = &mut self.calls.opportunity
+            && o.reserve.is_some_and(|at| now >= at)
+            && let Activity::Dungeon(portal) = o.activity
+            && let Some(words) = phrases::dungeon_name(portal)
+            && heard.coming(o.account, words) < COMPANY
+        {
+            o.reserve = None;
+            heard.weigh(o.account, words, (me, refusals::Answer::Coming), now);
+        }
+        if let Some((person, words)) = self.calls.set_off.take()
+            && heard.set_off(person, words)
+        {
+            self.remark(v, &["omw", "coming", "k omw"]);
+        }
+        if self.remark.is_none()
+            && let Some(line) = heard.speak(me, now, &mut self.rng)
+        {
+            self.remark(v, &[&line]);
+        }
     }
     pub(super) fn call_target(&mut self, v: &PlayerView, c: &Content) -> Result<Option<i32>> {
         self.calls.observe(v);
-        let Some(o) = self.calls.opportunity.take() else {
+        let Some(o) = self.calls.opportunity.take_if(|o| o.reserve.is_none()) else {
             return Ok(None);
         };
+        let gathers = matches!(o.activity, Activity::Dungeon(_))
+            && self.mind.market.people.contains(&o.actor);
         // Public identity, not the claimed activity, authorizes the ordinary target lookup.
         let target = v
             .player_markers
             .iter()
             .find(|p| p.id == o.actor && p.account == o.account && p.name == o.name);
+        let beside = target.is_some_and(|p| p.position.distance(v.position) <= 7.);
         let rejection = if o.world != v.session.world
             || target.is_none_or(|p| {
-                p.position.distance(v.position) <= 7.
-                    || !(self.crowd.bands.teleportable(v, p.position)
-                        || self.ambitious() && self.crowd.near(v, p.position) >= 3)
+                beside && !gathers || !beside && !self.reachable(v, c, o.activity, p.position)
             }) {
             Some("identity_safety_or_distance_changed")
         } else {
@@ -547,8 +725,15 @@ impl Brain {
             None
         };
         if let Some(reason) = rejection {
+            if PASSING.contains(&reason) && gathers {
+                self.calls.opportunity = Some(o);
+                return Ok(None);
+            }
             self.calls
                 .record(v, o.actor, o.activity, "declined", reason, motive);
+            if gathers && let Some(excuse) = self.call_excuse(v, c, o.activity, reason)? {
+                self.tell_others(o.account, o.activity, excuse);
+            }
             return Ok(None);
         }
         self.calls.record(
@@ -561,8 +746,12 @@ impl Brain {
         );
         if let Activity::Dungeon(portal) = o.activity {
             self.calls.answering = Some((o.world, portal, o.until));
+            if gathers {
+                self.calls.set_off = phrases::dungeon_name(portal).map(|name| (o.account, name));
+            }
         }
-        Ok(Some(o.actor))
+        // Beside the caller there is nowhere to teleport; the portal is walked into like any other.
+        Ok((!beside).then_some(o.actor))
     }
 }
 

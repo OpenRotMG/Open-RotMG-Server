@@ -8,6 +8,10 @@ pub(super) enum ReplyKind {
     Fetch([Goods; 2]),
     /// The offer is taken as it stands; the trade window follows.
     Deal([Goods; 2]),
+    /// Too little or too much was offered; this is the price.
+    Price([Goods; 2]),
+    /// Why nothing comes of what someone wrote to this player alone.
+    No(String),
     /// They named what they pay or want for it, but not the goods.
     Ask(Goods),
     Thanks(TradeWitness),
@@ -49,7 +53,8 @@ impl Market {
             ))
         };
         Ok(match kind {
-            ReplyKind::Counter(q) => format!("nty wts {}", terms(q)?),
+            ReplyKind::Counter(q) | ReplyKind::Price(q) => format!("nty wts {}", terms(q)?),
+            ReplyKind::No(line) => format!("no: {line}"),
             ReplyKind::Bank(_) => "full inv".into(),
             ReplyKind::Fetch(q) => format!("brb vault {}", terms(q)?),
             ReplyKind::Deal(q) => format!("deal {}", terms(q)?),
@@ -73,6 +78,8 @@ impl Market {
             ReplyKind::Bank(_) => "bank",
             ReplyKind::Fetch(_) => "fetch",
             ReplyKind::Deal(_) => "deal",
+            ReplyKind::Price(_) => "price",
+            ReplyKind::No(_) => "no",
             ReplyKind::Ask(_) => "ask",
             ReplyKind::Thanks(_) => "thanks",
         };
@@ -80,8 +87,9 @@ impl Market {
             ReplyKind::Counter(q)
             | ReplyKind::Bank(q)
             | ReplyKind::Fetch(q)
+            | ReplyKind::Price(q)
             | ReplyKind::Deal(q) => Some(q),
-            ReplyKind::Ask(_) | ReplyKind::Thanks(_) => None,
+            ReplyKind::Ask(_) | ReplyKind::No(_) | ReplyKind::Thanks(_) => None,
         };
         let transaction = match &kind {
             ReplyKind::Thanks(w) => Some(w.transaction.as_str()),
@@ -139,6 +147,7 @@ impl Market {
         if let ReplyKind::Counter(q)
         | ReplyKind::Bank(q)
         | ReplyKind::Fetch(q)
+        | ReplyKind::Price(q)
         | ReplyKind::Deal(q) = &r.kind
         {
             ensure!(
@@ -180,6 +189,43 @@ impl Market {
         {
             return Ok(Some(false));
         }
+        let answered = |kind: &ReplyKind| -> Result<bool> {
+            Ok(match kind {
+                ReplyKind::Counter(q) => {
+                    self.quote(v, c, future)?.as_ref() == Some(q)
+                        && v.character
+                            .items
+                            .iter()
+                            .skip(4)
+                            .filter(|k| **k == q[0].kind)
+                            .count()
+                            >= usize::from(q[0].quantity)
+                }
+                ReplyKind::Bank(q) => {
+                    self.preparing
+                        && self.quote(v, c, future)?.as_ref() == Some(q)
+                        && Self::needs_room(v, q)
+                        && v.objects.iter().any(|p| p.kind == 0x720 && p.usable)
+                }
+                ReplyKind::Fetch(q) => {
+                    self.errand.is_some() && self.quote(v, c, future)?.as_ref() == Some(q)
+                }
+                ReplyKind::Deal(_) => {
+                    self.promised() == Some(r.peer.1)
+                        || (self.incoming.as_ref()).is_some_and(|g| g.account == r.peer.1)
+                }
+                ReplyKind::Price(q) => self.spare(v, c, future, q[0].kind)? >= q[0].quantity,
+                ReplyKind::Ask(_) | ReplyKind::No(_) | ReplyKind::Thanks(_) => true,
+            })
+        };
+        // A person who wrote from across the Nexus reads the answer there.
+        if self.people.contains(&r.peer.0)
+            && v.player_markers
+                .iter()
+                .any(|m| m.id == r.peer.0 && m.account == r.peer.1 && m.name == r.peer.2)
+        {
+            return answered(&r.kind).map(Some);
+        }
         let Some(peer) = v.objects.iter().find(|p| {
             p.id == r.peer.0
                 && p.account == Some(r.peer.1)
@@ -196,32 +242,7 @@ impl Market {
         if peer.position.distance(v.position) >= 12. {
             return Ok(Some(false));
         }
-        Ok(Some(match &r.kind {
-            ReplyKind::Counter(q) => {
-                self.quote(v, c, future)?.as_ref() == Some(q)
-                    && v.character
-                        .items
-                        .iter()
-                        .skip(4)
-                        .filter(|k| **k == q[0].kind)
-                        .count()
-                        >= usize::from(q[0].quantity)
-            }
-            ReplyKind::Bank(q) => {
-                self.preparing
-                    && self.quote(v, c, future)?.as_ref() == Some(q)
-                    && Self::needs_room(v, q)
-                    && v.objects.iter().any(|p| p.kind == 0x720 && p.usable)
-            }
-            ReplyKind::Fetch(q) => {
-                self.errand.is_some() && self.quote(v, c, future)?.as_ref() == Some(q)
-            }
-            ReplyKind::Deal(_) => self
-                .incoming
-                .as_ref()
-                .is_some_and(|g| g.account == r.peer.1),
-            ReplyKind::Ask(_) | ReplyKind::Thanks(_) => true,
-        }))
+        answered(&r.kind).map(Some)
     }
     /// An answer that never went out leaves the person to another bot.
     pub(in crate::bots) fn unsaid(&mut self) {

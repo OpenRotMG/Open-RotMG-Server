@@ -506,6 +506,40 @@ pub(in crate::bots) fn understand(text: &str) -> Option<Meaning> {
     (!matches!(meaning, Call(_)) || !text.trim_end().ends_with('?')).then_some(meaning)
 }
 
+/// The dungeon a person calls or gathers company for in words of their own: "any1 wanna do sprite", "come abyss fast".
+pub(in crate::bots) fn called_dungeon(text: &str) -> Option<u16> {
+    let line = format!(" {} ", plain(text));
+    let (portal, name) = DUNGEONS
+        .iter()
+        .flat_map(|(portal, names)| names.iter().map(move |name| (*portal, *name)))
+        .filter(|(_, name)| line.contains(&format!(" {name} ")))
+        .max_by_key(|(_, name)| name.len())?;
+    let rest = line.replacen(&format!(" {name} "), " ", 1);
+    let known = |words: &str| {
+        let mut rest = rest.split_whitespace();
+        rest.all(|word| words.split(' ').any(|w| w == word))
+    };
+    let asks = |words: &str| {
+        rest.split_whitespace()
+            .any(|w| words.split(' ').any(|k| k == w))
+    };
+    // "sprite?" and "is sprite open?" ask for one instead.
+    let gathers = !text.contains('?') || asks("any1 want wanna wants who join come lets");
+    (known(COMPANY) && gathers).then_some(portal)
+}
+/// Everything someone says around a dungeon's name when others may come along.
+const COMPANY: &str = "here tp open opened up now rn come lets go do doing any1 every1 all guys want wanna who to join \
+    me us at in im is theres popped dropped on ppl people hurry fast quick quickly yes yo hey run pit world near with go";
+
+/// Taking the price someone named.
+pub(in crate::bots) fn agrees(text: &str) -> bool {
+    understand(text) == Some(Accept)
+        || matches!(
+            plain(text).as_str(),
+            "deal" | "yes deal" | "fine" | "yes fine" | "yes i got it" | "yes trade" | "trade me"
+        )
+}
+
 /// The usual line for a meaning bots can say.
 pub(in crate::bots) fn usual(meaning: Meaning) -> Option<&'static str> {
     GRAMMAR.0.get(&meaning)?.first().map(String::as_str)

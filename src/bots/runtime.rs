@@ -1314,7 +1314,11 @@ pub(super) async fn launch(
                         let society = app.society.lock().expect("adventure registry poisoned");
                         view.objects.iter().filter(|o| o.account.is_some_and(|a| !society.inhabitant(a))).map(|o| o.id).collect()
                     };
-                    brain.mind.market.people.clone_from(&brain.holiday.humans);
+                    brain.mind.market.people = {
+                        // Out of sight too: people call from across the Realm and write from across the Nexus.
+                        let society = app.society.lock().expect("adventure registry poisoned");
+                        view.player_markers.iter().filter(|m| !society.inhabitant(m.account)).map(|m| m.id).chain(brain.holiday.humans.iter().copied()).collect()
+                    };
                     brain.keep_company(&view);
                     brain.meet_guest(&view);
                     brain.holiday.observe(&view, &app.content, persona::seed(brain.profile.identity));
@@ -1385,6 +1389,7 @@ pub(super) async fn launch(
                         stop_inputs(&app, id).await?;
                         continue;
                     }
+                    brain.own_up(&view, &mut app.society.lock().expect("adventure registry poisoned"));
                     read_at = std::time::Instant::now();
                     if brain.bond(&view, &app.content) { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }
                     // People split one thought over several lines; answer once they stop typing.

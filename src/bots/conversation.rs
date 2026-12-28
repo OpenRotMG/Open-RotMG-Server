@@ -176,7 +176,11 @@ fn addresses(text: &str, name: &str) -> bool {
 }
 /// Ads and calls speak to everyone, so they neither open nor continue an exchange.
 fn broadcast(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
     matches!(phrases::understand(text), Some(Meaning::Call(_)))
+        || phrases::called_dungeon(text).is_some()
+        // Live, Dec 28 2026: "buy t10 or t11 robe 1 spd" was taken for small talk by the nearest bot.
+        || ["buy", "sell", "trade"].iter().any(|ad| first.eq_ignore_ascii_case(ad))
         || text.split_whitespace().any(|w| {
             [
                 "wts", "wtb", "wtt", "s>", "b>", "t>", "selling", "buying", "trading",
@@ -814,7 +818,12 @@ impl Brain {
         );
         let allowed = [Intent::Talk, Intent::Decline, Intent::Silent];
         let memories = self.memories(peer.account, friend);
-        let answer = match self.plain_answer(text, (v, content, &peer.name), &allowed, &memories)? {
+        let call = self.private_call(v, content, (peer.account, &peer.name), text)?;
+        let answer = match call.map(|line| self.typed(Intent::Talk, &line)) {
+            None => self.plain_answer(text, (v, content, &peer.name), &allowed, &memories)?,
+            answer => answer,
+        };
+        let answer = match answer {
             None => self.item_answer(text, peer, (v, content), true)?,
             answer => answer,
         };

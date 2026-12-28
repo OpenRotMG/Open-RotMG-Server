@@ -138,6 +138,7 @@ pub(crate) struct Society {
     invited: BTreeMap<i32, (u8, u64)>,
     /// Bots that would walk out on whoever starts talking to them now.
     leaving: BTreeSet<i32>,
+    pub(super) refusals: refusals::Refusals,
     pub(super) chatter: chatter::Stage,
 }
 impl Society {

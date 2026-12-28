@@ -180,3 +180,178 @@ fn a_person_who_closed_a_window_can_ask_again_at_once_but_a_bot_waits() {
         assert_eq!(market.incoming.is_some(), person);
     }
 }
+
+const MAGUS: i32 = 0xa94;
+const MOON_ROBE: i32 = 0xa95;
+
+/// The line Daniel typed twelve times on Dec 28 2026; 33 bots heard only its first robe and said nothing.
+const ROBE: &str = "buy t10 or t11 robe 1 spd";
+
+#[test]
+fn an_offer_that_is_too_low_gets_the_price_and_a_yes_to_it_the_goods() {
+    for (stored, answer) in [
+        (MAGUS, Some("nty wts 1 magus for 2 spd")),
+        (MOON_ROBE, Some("nty wts 1 moon robe for 3 spd")),
+        (DHIDE, None),
+    ] {
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., -1, stored)];
+        hear(&mut crowd, &mut society, ROBE, 5);
+        assert_eq!(told(&crowd), [answer]);
+        let [(c, v, market)] = &mut crowd;
+        assert!(market.errand.is_none(), "nothing is agreed yet");
+        market.outgoing = None;
+        let yes = if stored == MAGUS { "k 2 spd" } else { "k deal" };
+        market.receive(&peer_said(yes), v, c, None).unwrap();
+        wait(&mut crowd, &mut society, 5);
+        let taken = answer.map(|line| line.replace("nty wts", "brb vault"));
+        assert_eq!(told(&crowd), [taken.as_deref()]);
+        assert_eq!(crowd[0].2.errand.is_some(), answer.is_some());
+    }
+}
+
+#[test]
+fn a_fair_offer_for_either_of_two_items_is_met_with_the_one_the_bot_has() {
+    let line = "buy t10 or t11 robe 3 spd";
+    for (stored, answer) in [
+        (MOON_ROBE, Some("brb vault 1 moon robe for 3 spd")),
+        (-1, None),
+    ] {
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., -1, stored)];
+        hear(&mut crowd, &mut society, line, 5);
+        assert_eq!(told(&crowd), [answer]);
+    }
+    let (c, ..) = trader(1, 1., -1, -1);
+    let read = |line| alternatives(line, &c);
+    for (line, both) in [
+        (ROBE, ["buy t10 robe 1 spd", "buy t11 robe 1 spd"]),
+        (
+            "wtb t10 robe or dhide for 1 spd",
+            ["wtb t10 robe for 1 spd", "wtb dhide for 1 spd"],
+        ),
+        (
+            "wts dhide for 1 spd or 1 dex",
+            ["wts dhide for 1 spd", "wts dhide for 1 dex"],
+        ),
+    ] {
+        assert_eq!(read(line), Some(both.map(str::to_owned).to_vec()), "{line}");
+    }
+    assert_eq!(read("t10 or t11"), None);
+    assert_eq!(read("wtb dhide or something for 1 spd"), None);
+}
+
+#[test]
+fn a_near_match_is_offered_when_nobody_has_the_very_thing_and_repeats_do_not_restart_the_wait() {
+    const MASTER_ROBE: i32 = 0xa60;
+    let near = Some("no: no t10, got t9 robe for 1 spd");
+    for (other, answers) in [
+        (-1, [near, None]),
+        (MAGUS, [None, Some("nty wts 1 magus for 2 spd")]),
+    ] {
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., MASTER_ROBE, -1), trader(12, 6., -1, other)];
+        // He typed it every two or three seconds.
+        for _ in 0..5 {
+            for (c, v, market) in &mut crowd {
+                market.receive(&peer_said(ROBE), v, c, None).unwrap();
+            }
+            wait(&mut crowd, &mut society, 2);
+        }
+        assert_eq!(
+            told(&crowd),
+            answers,
+            "one answer, though it was said five times"
+        );
+        for (.., market) in &mut crowd {
+            market.outgoing = None;
+        }
+        hear(&mut crowd, &mut society, ROBE, 1);
+        assert_eq!(told(&crowd), [None, None], "it was answered just now");
+        hear(&mut crowd, &mut society, "ok", 5);
+        let agreed = crowd
+            .iter()
+            .find(|(.., m)| m.promised() == Some(2))
+            .unwrap();
+        let terms = if other == MAGUS {
+            "brb vault 1 magus for 2 spd"
+        } else {
+            "deal 1 master robe for 1 spd"
+        };
+        assert_eq!(agreed.2.outgoing.as_ref().unwrap().text, terms);
+    }
+}
+
+/// Someone writes to one bot alone, from `away` tiles off and out of sight.
+fn written(line: &str, away: f32, carried: i32, stored: i32) -> [(Content, PlayerView, Market); 1] {
+    let (c, mut v, mut market) = trader(11, away, carried, stored);
+    v.objects.clear();
+    let packet = text_packet("Peer", -1, "T11", line);
+    assert!(market.receive(&packet, &v, &c, None).unwrap());
+    [(c, v, market)]
+}
+
+#[test]
+fn a_private_offer_from_across_the_nexus_is_weighed_like_any_other() {
+    for (line, carried, stored, answer) in [
+        ("wtb magus for 2 spd", MAGUS, -1, "deal 1 magus for 2 spd"),
+        (
+            "wtb magus for 2 spd",
+            -1,
+            MAGUS,
+            "brb vault 1 magus for 2 spd",
+        ),
+        (
+            "wtb magus for 1 spd",
+            -1,
+            MAGUS,
+            "nty wts 1 magus for 2 spd",
+        ),
+        ("wtb magus for 2 spd", DHIDE, -1, "no: "),
+    ] {
+        let mut crowd = written(line, 30., carried, stored);
+        let mut society = Society::default();
+        wait(&mut crowd, &mut society, 5);
+        let said = told(&crowd)[0].expect("a private message is answered");
+        assert!(said.starts_with(answer), "{line}: {said}");
+        let [(c, v, market)] = &mut crowd;
+        assert_eq!(market.promised() == Some(2), !answer.starts_with('n'));
+        let message = market.outgoing.clone().unwrap();
+        assert_eq!(message.channel, Channel::Tell("Peer".into()));
+        assert!(market.message_current(&message, v, c, None).unwrap());
+        if carried == MAGUS {
+            let grid = Grid::terrain(v);
+            let walk = market.nexus_errand(v, &grid).unwrap();
+            assert!(walk.journey.is_none() && market.incoming.is_none());
+            v.player_markers[0].position = v.position;
+            market.nexus_errand(v, &grid);
+            assert!(market.incoming.is_some(), "the window opens beside them");
+        }
+    }
+}
+
+#[test]
+fn when_nobody_deals_one_bot_sometimes_says_the_true_reason() {
+    let mut rng = rand::rngs::StdRng::seed_from_u64(3);
+    let mut said = BTreeSet::new();
+    for _ in 0..60 {
+        let mut society = Society::default();
+        let mut crowd = [
+            trader(11, 1., -1, -1),
+            trader(12, 6., -1, DHIDE),
+            trader(13, 3., -1, -1),
+        ];
+        hear(&mut crowd, &mut society, "wtb magus for 2 spd", 10);
+        assert_eq!(told(&crowd), [None, None, None]);
+        let now = crowd[0].1.elapsed_ms;
+        let lines: Vec<_> = [11, 12, 13]
+            .into_iter()
+            .filter_map(|bot| society.refusals.speak(bot, now, &mut rng))
+            .collect();
+        assert!(lines.len() <= 1, "{lines:?}");
+        said.insert(lines.first().cloned());
+    }
+    assert!(said.remove(&None), "silence is normal");
+    let known = ["dont got magus", "no magus sry", "i got no magus"];
+    assert_eq!(said, known.map(|l| Some(l.to_owned())).into());
+}
