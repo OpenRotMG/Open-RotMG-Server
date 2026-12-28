@@ -57,6 +57,55 @@ pub(super) struct Conversation {
     until: u64,
 }
 
+impl Conversation {
+    fn add(slot: &mut Option<Self>, with: (i32, &str), own: bool, text: &str, now: u64) {
+        let talk = match slot.take() {
+            Some(talk) if talk.account == with.0 && talk.until > now => talk,
+            _ => Self {
+                account: with.0,
+                name: with.1.into(),
+                turns: VecDeque::new(),
+                until: 0,
+            },
+        };
+        let talk = slot.insert(talk);
+        talk.until = now + LULL;
+        talk.turns.push_back((own, text.into()));
+        if talk.turns.len() > TURNS {
+            talk.turns.pop_front();
+        }
+    }
+}
+
+/// Whoever is talking to this player, near or by private message.
+pub(super) struct Peer {
+    pub id: i32,
+    pub account: i32,
+    pub name: String,
+    pub class: u16,
+    pub level: i32,
+    pub near: bool,
+}
+impl Peer {
+    pub(super) fn seen(p: &crate::world::view::VisibleObject) -> Result<Self> {
+        Ok(Self {
+            id: p.id,
+            account: p.account.context("dialogue peer has no account")?,
+            name: p.name.clone(),
+            class: p.kind,
+            level: p.level.unwrap_or(1),
+            near: true,
+        })
+    }
+}
+
+/// A private message to `me`, as (sender, text).
+pub(super) fn whispered(packet: &Packet, me: &str) -> Result<Option<(String, String)>> {
+    Ok(spoken(packet)?
+        .filter(|l| l.recipient == me && l.name != me)
+        .map(|l| (l.name, l.text)))
+}
+
 struct Line {
     name: String,
     actor: i32,
@@ -217,7 +266,7 @@ impl Brain {
         &self,
         v: &PlayerView,
         content: &Content,
-        peer: &crate::world::view::VisibleObject,
+        peer: &Peer,
         memories: &[&'static str],
         allowed: &[Intent],
         extra: Option<String>,
@@ -274,12 +323,16 @@ impl Brain {
             };
             text += &format!("Agreed: you are {what} {}.\n", a.partner);
         }
-        let account = peer.account.context("dialogue peer has no account")?;
         text += &format!(
-            "{}: level {} {}. You remember: {}.\n",
+            "{}: level {} {}{}. You remember: {}.\n",
             peer.name,
-            peer.level.unwrap_or(1),
-            class(peer.kind)?,
+            peer.level,
+            class(peer.class)?,
+            if peer.near {
+                ""
+            } else {
+                ", somewhere else, writing you a private message"
+            },
             if memories.is_empty() {
                 "you never met".into()
             } else {
@@ -301,7 +354,12 @@ impl Brain {
         if !nearby.is_empty() {
             text += &format!("\nOthers nearby just said:\n{}\n", nearby.join("\n"));
         }
-        if let Some(talk) = self.conversation.as_ref().filter(|t| t.account == account) {
+        let talk = if peer.near {
+            &self.conversation
+        } else {
+            &self.whispers
+        };
+        if let Some(talk) = talk.as_ref().filter(|t| t.account == peer.account) {
             text += "\nChat:\n";
             for (own, line) in &talk.turns {
                 let who = if *own {
@@ -324,24 +382,6 @@ impl Brain {
             .join(", ");
         text += &format!("\nPossible choices: {choices}.");
         Ok(text)
-    }
-
-    fn converse(&mut self, account: i32, name: &str, own: bool, text: &str, now: u64) {
-        let talk = match self.conversation.take() {
-            Some(talk) if talk.account == account && talk.until > now => talk,
-            _ => Conversation {
-                account,
-                name: name.into(),
-                turns: VecDeque::new(),
-                until: 0,
-            },
-        };
-        let talk = self.conversation.insert(talk);
-        talk.until = now + LULL;
-        talk.turns.push_back((own, text.into()));
-        if talk.turns.len() > TURNS {
-            talk.turns.pop_front();
-        }
     }
 
     pub(super) fn keep_company(&mut self, v: &PlayerView) {
@@ -406,7 +446,13 @@ impl Brain {
                         .map(|t| (t.account, t.name.clone()))
                 });
             if let Some((account, name)) = partner {
-                self.converse(account, &name, true, &line.text, now);
+                Conversation::add(
+                    &mut self.conversation,
+                    (account, &name),
+                    true,
+                    &line.text,
+                    now,
+                );
                 society.talk(account, me, now + LULL);
             }
             return Ok(None);
@@ -414,7 +460,13 @@ impl Brain {
         if self.hold_door(line.actor, &line.text, v, society) {
             let guest = v.player_markers.iter().find(|m| m.id == line.actor);
             let guest = guest.context("door held for nobody")?;
-            self.converse(guest.account, &guest.name, false, &line.text, now);
+            Conversation::add(
+                &mut self.conversation,
+                (guest.account, &guest.name),
+                false,
+                &line.text,
+                now,
+            );
             society.talk(guest.account, me, now + LULL);
             return Ok(None);
         }
@@ -478,7 +530,13 @@ impl Brain {
             invited = offered.is_some(),
             "bot addressed by a person"
         );
-        self.converse(account, &peer.name, false, &line.text, now);
+        Conversation::add(
+            &mut self.conversation,
+            (account, &peer.name),
+            false,
+            &line.text,
+            now,
+        );
         society.talk(account, me, now + LULL);
         let (allowed, extra) = if let Some(o) = &offered {
             (
@@ -498,7 +556,7 @@ impl Brain {
         let answer = ((named || continued) && offered.is_none())
             .then(|| self.plain_answer(&line.text, &allowed, &memories))
             .flatten();
-        let scene = self.scene(v, content, peer, &memories, &allowed, extra)?;
+        let scene = self.scene(v, content, &Peer::seen(peer)?, &memories, &allowed, extra)?;
         Ok(Some(dialogue::Request {
             speaker: peer.id,
             name: peer.name.clone(),
@@ -507,7 +565,61 @@ impl Brain {
             payload: serde_json::json!({"scene":scene,"allowed_intents":allowed,"message":line.text}),
             plan: offered.map(adventures::Plan::Answer),
             answer,
+            whisper: false,
         }))
+    }
+
+    /// Answers a private message, whose sender may be anywhere.
+    pub(super) fn whisper_request(
+        &mut self,
+        text: &str,
+        peer: &Peer,
+        v: &PlayerView,
+        content: &Content,
+        friend: bool,
+    ) -> Result<dialogue::Request> {
+        let now = v.elapsed_ms;
+        Conversation::add(
+            &mut self.whispers,
+            (peer.account, &peer.name),
+            false,
+            text,
+            now,
+        );
+        let allowed = [Intent::Talk, Intent::Decline, Intent::Silent];
+        let memories = self.memories(peer.account, friend);
+        Ok(dialogue::Request {
+            speaker: peer.id,
+            name: peer.name.clone(),
+            session: self.session,
+            created: std::time::Instant::now(),
+            payload: serde_json::json!({
+                "scene":self.scene(v, content, peer, &memories, &allowed, None)?,
+                "allowed_intents":allowed,"message":text}),
+            plan: None,
+            answer: self.plain_answer(text, &allowed, &memories),
+            whisper: true,
+        })
+    }
+    /// Sends a private answer; nobody nearby sees it being typed.
+    pub(super) async fn whisper(
+        &mut self,
+        app: &crate::server::App,
+        v: &PlayerView,
+        to: &str,
+        text: String,
+    ) -> Result<()> {
+        let (id, received) = (v.session.player, app.world.clock.now());
+        let line = format!("/tell {to} {text}");
+        app.world
+            .directory(move |d| d.chat(id, line, received))
+            .await?;
+        if let Some(talk) = &self.whispers {
+            let with = (talk.account, talk.name.clone());
+            let with = (with.0, with.1.as_str());
+            Conversation::add(&mut self.whispers, with, true, &text, v.elapsed_ms);
+        }
+        Ok(())
     }
 }
 
@@ -643,8 +755,15 @@ mod tests {
                 amount: 1,
             });
             let memories = brain.memories(50, false);
-            let scene =
-                (brain.scene(&v, &c, &v.objects[0], &memories, &[Intent::Talk], None)).unwrap();
+            let scene = (brain.scene(
+                &v,
+                &c,
+                &Peer::seen(&v.objects[0]).unwrap(),
+                &memories,
+                &[Intent::Talk],
+                None,
+            ))
+            .unwrap();
             let answer = brain.plain_answer("do i know u", &[Intent::Talk], &memories);
             (scene, answer.unwrap().reply.to_lowercase())
         };

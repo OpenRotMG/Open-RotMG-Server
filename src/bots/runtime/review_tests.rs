@@ -545,3 +545,52 @@ async fn aftermath_request_composition_publishes_only_current_missing_own_goal()
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_private_message_gets_a_private_answer_that_remembers_the_sender() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let (_owner, id, _output, mut brain) = tests::actor(&app, "teller", "Trader", [-1; 8]).await;
+    let (_peer_owner, peer, mut heard, _) = tests::actor(&app, "asker", "Peer", [-1; 8]).await;
+    let view = step(&app, id).await;
+    let (_, account, class, level) = (app.world.directory(|d| Ok(d.online("Peer"))).await)
+        .unwrap()
+        .unwrap();
+    let asker = conversation::Peer {
+        id: peer,
+        account,
+        name: "Peer".into(),
+        class,
+        level,
+        near: false,
+    };
+    let request = brain
+        .whisper_request("do i know u", &asker, &view, &app.content, true)
+        .unwrap();
+    let answer = request.answer.unwrap().reply;
+    assert_eq!(answer.to_lowercase(), "we did a dungeon together");
+    while heard.try_recv().is_ok() {}
+    brain
+        .whisper(&app, &view, "Peer", answer.clone())
+        .await
+        .unwrap();
+    let packet = heard.try_recv().unwrap();
+    assert_eq!(
+        conversation::whispered(&packet, "Peer").unwrap(),
+        Some(("Trader".into(), answer))
+    );
+    let follow_up = brain
+        .whisper_request("lol which one", &asker, &view, &app.content, true)
+        .unwrap();
+    let scene = follow_up.payload["scene"].as_str().unwrap();
+    assert!(scene.contains("Peer: do i know u\nTrader: "), "{scene}");
+    for player in [id, peer] {
+        lifecycle::finalize(&app, player, CloseReason::Controller)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}

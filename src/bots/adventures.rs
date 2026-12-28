@@ -556,7 +556,8 @@ impl Brain {
             .context("invitation peer no longer visible")?;
         let allowed = [dialogue::Intent::Invite];
         let memories = self.memories(peer.account, friend);
-        let scene = self.scene(v, content, actor, &memories, &allowed, Some(format!(
+        let peer_now = conversation::Peer::seen(actor)?;
+        let scene = self.scene(v, content, &peer_now, &memories, &allowed, Some(format!(
             "You want to {} and {} is right here. You have not asked yet, so nothing is agreed.\n",
             purpose.description(), peer.name
         )))?;
@@ -569,6 +570,7 @@ impl Brain {
             payload,
             plan: Some(plan),
             answer: None,
+            whisper: false,
         })
     }
 }

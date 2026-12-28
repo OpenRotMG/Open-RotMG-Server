@@ -112,6 +112,8 @@ pub(super) struct Request {
     pub(super) plan: Option<adventures::Plan>,
     /// Settled without the provider: plain commands, and facts it must not get wrong.
     pub(super) answer: Option<Reply>,
+    /// A private message, answered privately.
+    pub(super) whisper: bool,
 }
 #[derive(Debug)]
 pub(super) struct Obsolete(pub &'static str);

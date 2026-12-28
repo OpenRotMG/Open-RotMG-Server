@@ -1176,6 +1176,15 @@ pub(super) async fn launch(
                             let mut society = app.society.lock().expect("adventure registry poisoned");
                             brain.dialogue_request(&packet, &view, &app.content, &mut society)?
                         } else { None };
+                        let whispered = conversation::whispered(&packet, name.as_str())?;
+                        let addressed = if let Some((sender, text)) = whispered
+                            && let Some((id, account, class, level)) = app.world.directory({ let sender = sender.clone(); move |d| Ok(d.online(&sender)) }).await?
+                            && !app.society.lock().expect("adventure registry poisoned").inhabitant(account)
+                        {
+                            let friend = app.society.lock().expect("adventure registry poisoned").friend(view.session.account, account);
+                            let peer = conversation::Peer { id, account, name: sender, class, level, near: false };
+                            Some(brain.whisper_request(&text, &peer, &view, &app.content, friend)?)
+                        } else { addressed };
                         if let Some(mut request) = addressed {
                             // A rate-limited correction must still invalidate the older promise.
                             dialogue::supersede(&mut pending, &request);
@@ -1187,6 +1196,7 @@ pub(super) async fn launch(
                             // The body goes first: whoever says "follow me" is already walking off.
                             if let Some(mut reply) = request.answer.take() {
                                 heard = None;
+                                if request.whisper { ready_reply = Some((request, reply, "plain".into())); continue; }
                                 match dialogue::act(&app, &mut brain, &request, &reply, &view) {
                                     Ok(()) => { reply.intent = dialogue::Intent::Talk; ready_reply = Some((request, reply, "plain".into())); }
                                     Err(error) => tracing::info!(player=id,%error,"plain command came too late"),
@@ -1274,6 +1284,12 @@ pub(super) async fn launch(
                         continue;
                     };
                     if brain.activity == Activity::Survive { ready_reply = None; decision.chat = None; }
+                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(request, _, _)| request.whisper)
+                        && !reply.wordless()
+                    {
+                        let sent = brain.whisper(&app, &view, &request.name, reply.reply).await;
+                        tracing::info!(request=%request_id,player=id,speaker=request.speaker,error=?sent.err(),"bot answered a private message");
+                    }
                     if let Some((request, reply, request_id)) = ready_reply.take_if(|(_, reply, _)| reply.wordless())
                         && let Err(error) = dialogue::act(&app, &mut brain, &request, &reply, &view)
                     {

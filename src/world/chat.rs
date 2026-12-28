@@ -440,6 +440,21 @@ impl Directory {
         tracing::info!(player=id, account, world=%world.name, yell, nexus, recipients, bytes=text.len(), "public chat delivered");
         Ok(())
     }
+    /// Whoever is online under this name, wherever they are.
+    pub(crate) fn online(&self, name: &str) -> Option<(i32, i32, u16, i32)> {
+        self.worlds
+            .values()
+            .flat_map(|w| &w.players)
+            .find(|(_, p)| p.can_chat() && p.character.name == name)
+            .map(|(id, p)| {
+                (
+                    *id,
+                    p.character.account,
+                    p.character.class,
+                    p.character.level,
+                )
+            })
+    }
     pub fn in_nexus(&mut self, id: i32) -> Result<bool> {
         Ok(self.resolve(Target::World(-2))?.players.contains_key(&id))
     }

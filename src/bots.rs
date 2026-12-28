@@ -366,6 +366,7 @@ struct Brain {
     entries: entries::Entries,
     agreement: Option<dialogue::Agreement>,
     conversation: Option<conversation::Conversation>,
+    whispers: Option<conversation::Conversation>,
     /// What others said nearby and when.
     overheard: VecDeque<(u64, i32, String)>,
     /// A short line to say at the next chance, and until when it still makes sense.
@@ -487,6 +488,7 @@ impl Brain {
             entries: entries::Entries::default(),
             agreement: None,
             conversation: None,
+            whispers: None,
             overheard: VecDeque::new(),
             remark: None,
             company: BTreeMap::new(),
