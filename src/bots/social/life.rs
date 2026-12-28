@@ -16,6 +16,8 @@ pub(crate) enum Interaction {
     GaveEquipment,
     Refused,
     Recognized,
+    /// Read since Dec 28 2026; written only once no older server could be rolled back to.
+    Talked,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Episode {
