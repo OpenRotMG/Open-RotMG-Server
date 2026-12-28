@@ -71,6 +71,14 @@ fn one_bot_takes_up_a_persons_offer_and_the_next_only_when_it_drops_out() {
     );
     assert!(crowd[1].2.incoming.is_some(), "the trade window follows");
 
+    let agreed = |society: &Society, now| {
+        let deal = society.deal_with("Peer", now).unwrap();
+        (deal.dealer.clone(), deal.terms.clone())
+    };
+    let terms = Some(["1 dhide", "1 spd"].map(str::to_owned));
+    let now = crowd[1].1.elapsed_ms;
+    assert_eq!(agreed(&society, now), ("T12".into(), terms.clone()));
+
     crowd[1].2.excuse_window();
     crowd[1].2.incoming = None;
     wait(&mut crowd, &mut society, 5);
@@ -79,6 +87,11 @@ fn one_bot_takes_up_a_persons_offer_and_the_next_only_when_it_drops_out() {
         [Some("brb vault 1 dhide for 1 spd"), Some(SORRY), None, None],
         "the nearest of the others steps in, alone"
     );
+    let now = crowd[0].1.elapsed_ms;
+    assert_eq!(agreed(&society, now), ("T11".into(), terms));
+    crowd[0].2.errand = None;
+    wait(&mut crowd, &mut society, 1);
+    assert_eq!(agreed(&society, now).1, None, "nothing is agreed any more");
 }
 
 #[test]

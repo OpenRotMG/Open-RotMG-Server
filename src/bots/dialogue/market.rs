@@ -199,24 +199,6 @@ pub(super) struct Haggle {
     open: Option<(String, Instant)>,
 }
 
-/// The gear a line names, in any words `parse_goods` reads.
-fn named_item(text: &str, c: &Content) -> Option<String> {
-    let words: Vec<&str> = text
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '\'')
-        .filter(|word| !word.is_empty())
-        .collect();
-    let mut names = (1..=4)
-        .rev()
-        .flat_map(|n| words.windows(n))
-        .map(|w| w.join(" "));
-    names.find(|name| {
-        parse_goods(name, c).is_some_and(|g| {
-            c.item_values.quote_range(g.kind).is_ok()
-                && c.objects[&(g.kind as u16)].stat_increase.is_none()
-        })
-    })
-}
-
 /// "i buy for 1 spd" as ("i buy", 1 Speed).
 fn stated_price<'a>(text: &'a str, c: &Content) -> Option<(&'a str, Goods)> {
     let (before, price) = text
@@ -445,7 +427,7 @@ impl Service {
             *open = Some((offer.clone(), Instant::now()));
             return Some(offer);
         }
-        let named = named_item(line, c)?;
+        let named = lore::priced_gear(line, c)?;
         *item = Some((named.clone(), Instant::now()));
         let answer = line.split_whitespace().count() <= 3;
         let (offer, _) = open.take_if(|_| answer)?;

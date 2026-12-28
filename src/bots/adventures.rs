@@ -104,6 +104,17 @@ impl Plan {
         Ok(())
     }
 }
+/// A person's offer and the bot that took it up.
+#[derive(Clone)]
+pub(super) struct Deal {
+    pub bot: i32,
+    pub dealer: String,
+    pub person: String,
+    pub text: String,
+    /// What the bot gives and what the person pays, once that is agreed.
+    pub terms: Option<[String; 2]>,
+    pub until: u64,
+}
 #[derive(Default)]
 pub(crate) struct Society {
     actors: BTreeSet<i32>,
@@ -117,8 +128,8 @@ pub(crate) struct Society {
     pub(super) yielding: BTreeSet<i32>,
     /// The bot each person is talking with, so only one of them answers.
     talking: BTreeMap<i32, (i32, u64)>,
-    /// The bot that took up each person's last offer, the offer and until when.
-    deals: BTreeMap<i32, (i32, String, u64)>,
+    /// Each person's last offer that a bot took up.
+    deals: BTreeMap<i32, Deal>,
     /// Bots that would walk out on whoever starts talking to them now.
     leaving: BTreeSet<i32>,
     pub(super) chatter: chatter::Stage,
@@ -161,22 +172,30 @@ impl Society {
             .filter(|(_, until)| *until > now)
             .map(|(bot, _)| *bot)
     }
-    pub(super) fn deal(&mut self, person: i32, bot: i32, text: String, until: u64) {
-        self.deals.insert(person, (bot, text, until));
+    pub(super) fn deal(&mut self, person: i32, deal: Deal) {
+        self.deals.insert(person, deal);
     }
     pub(super) fn dealer(&self, person: i32, now: u64) -> Option<(i32, &str)> {
-        let (bot, text, until) = self.deals.get(&person)?;
-        (*until > now).then_some((*bot, text.as_str()))
+        let deal = self.deals.get(&person).filter(|d| d.until > now)?;
+        Some((deal.bot, deal.text.as_str()))
+    }
+    /// The offer of the person called `name` that a bot is dealing with.
+    pub(super) fn deal_with(&self, name: &str, now: u64) -> Option<&Deal> {
+        (self.deals.values()).find(|d| d.person == name && d.until > now)
     }
     pub(super) fn drop_deal(&mut self, person: i32, bot: i32) {
-        if self.deals.get(&person).is_some_and(|(b, ..)| *b == bot) {
-            self.deals.remove(&person);
-        }
+        self.deals.retain(|p, d| *p != person || d.bot != bot);
     }
     /// The offer is met: nobody else takes it up, but the same words later are a new one.
     pub(super) fn close_deal(&mut self, person: i32, until: u64) {
-        if let Some((_, _, end)) = self.deals.get_mut(&person) {
-            *end = until.min(*end);
+        if let Some(deal) = self.deals.get_mut(&person) {
+            deal.until = until.min(deal.until);
+        }
+    }
+    /// What `bot` agreed to has been traded or called off.
+    pub(super) fn end_terms(&mut self, bot: i32) {
+        for deal in self.deals.values_mut().filter(|d| d.bot == bot) {
+            deal.terms = None;
         }
     }
     pub(super) fn friend(&self, account: i32, peer: i32) -> bool {
@@ -191,7 +210,7 @@ impl Society {
         self.ignored.remove(&account);
         self.cooldown.remove(&account);
         self.release(account);
-        self.deals.retain(|_, (bot, ..)| *bot != account);
+        self.deals.retain(|_, deal| deal.bot != account);
         self.leaving.remove(&account);
         self.yielding.remove(&account);
         self.chatter.forget(account);

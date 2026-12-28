@@ -147,6 +147,9 @@ pub(crate) struct Market {
     heard: Unsaved<VecDeque<(i32, [Goods; 2], u64)>>,
     #[serde(skip)]
     called: Unsaved<Option<Called>>,
+    /// The person who last offered something here, and when.
+    #[serde(skip)]
+    offered: Unsaved<Option<(String, u64)>>,
     /// Someone whose offer this player could not settle after all.
     #[serde(skip)]
     released: Option<i32>,
@@ -361,7 +364,7 @@ impl Market {
         let carried = v.character.items.iter().skip(4);
         carried.chain(self.vault.iter().flatten()).copied()
     }
-    fn count(&self, v: &PlayerView, kind: i32) -> usize {
+    pub(in crate::bots) fn count(&self, v: &PlayerView, kind: i32) -> usize {
         self.owned(v).filter(|k| *k == kind).count()
     }
     fn carries(v: &PlayerView, goods: &Goods) -> bool {
@@ -1050,6 +1053,7 @@ impl Market {
                 _ => true,
             };
             let near = v.position.distance(peer.position);
+            self.offered.0 = Some((name.clone(), v.elapsed_ms));
             self.called.0 = Some(Called::new(v, packet, (account, name), text, near, ready));
             return Ok(true);
         }
@@ -2288,6 +2292,20 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
     Some(Goods { kind, quantity })
 }
 
+/// The item behind any name players use for it.
+pub(in crate::bots) fn named(name: &str, c: &Content) -> Option<i32> {
+    let nick = NICKNAMES.iter().find(|(_, nick)| *nick == name);
+    c.item_values.named(nick.map_or(name, |(full, _)| full))
+}
+/// What goes in a slot, in words.
+pub(in crate::bots) fn slot_word(slot: i32) -> Option<&'static str> {
+    match slot {
+        6 => Some("leather armor"),
+        7 => Some("heavy armor"),
+        9 => Some("ring"),
+        _ => (TYPE_WORDS.iter().copied()).find(|word| slot_type(word) == Some(slot)),
+    }
+}
 /// One word per type `slot_type` reads, for writing gear by tier.
 const TYPE_WORDS: [&str; 21] = [
     "sword", "dagger", "bow", "tome", "shield", "leather", "heavy", "wand", "spell", "seal",

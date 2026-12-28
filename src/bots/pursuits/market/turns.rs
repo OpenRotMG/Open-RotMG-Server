@@ -1,10 +1,12 @@
 //! One bot takes up a person's offer; the others hear it again only if that one drops out.
 use super::*;
-use crate::bots::adventures::Society;
+use crate::bots::adventures::{Deal, Society};
 
 /// The program's line for a trade that falls through, worded like every other one.
 pub(in crate::bots) const SORRY: &str = "sry cant";
 const STANDBY_MS: u64 = 60_000;
+/// By then every bot in earshot has had its first turn.
+const WEIGHING_MS: u64 = 5000;
 /// Longer than an errand lasts, with its trade window.
 const SERVING_MS: u64 = 240_000;
 
@@ -56,6 +58,11 @@ impl Market {
         let window = window.filter(|g| g.outbound && self.people.contains(&g.player));
         errand.map(|e| e.account).or(window.map(|g| g.account))
     }
+    /// Whether bots nearby may still take up what the person called `name` just offered.
+    pub(in crate::bots) fn weighs_offer(&self, name: &str, now: u64) -> bool {
+        let offer = self.offered.0.as_ref();
+        offer.is_some_and(|(person, at)| person == name && now < at + WEIGHING_MS)
+    }
     pub(super) fn excuse(&mut self, account: i32, name: String) {
         self.released = Some(account);
         self.queue(SORRY.into(), Channel::Tell(name));
@@ -89,6 +96,9 @@ impl Market {
         {
             self.stand_down(v);
         }
+        if self.promised().is_none() {
+            society.end_terms(me);
+        }
         let Some(mut call) = self.called.0.take_if(|call| now >= call.due) else {
             return Ok(());
         };
@@ -110,12 +120,27 @@ impl Market {
         }
         next.hear(&call.packet, v, &v.objects, c, future, true)?;
         let promised = next.promised() == Some(call.account);
-        let told = Channel::Tell(call.name);
+        let told = Channel::Tell(call.name.clone());
         let answers = next.outgoing.as_ref().is_some_and(|m| m.channel == told);
         if promised || answers {
             tracing::info!(account = me, peer = call.account, promised, reply = ?next.outgoing, "bot took up a person's offer");
             let lasts = if promised { SERVING_MS } else { STANDBY_MS };
-            society.deal(call.account, me, call.text, now + lasts);
+            let errand = next.errand.as_ref().map(|e| &e.quote);
+            let window = next.incoming.as_ref().and_then(|g| g.quote.as_ref());
+            let terms = errand.or(window).filter(|_| promised);
+            let terms = match terms {
+                Some([give, pay]) => Some([goods_text(give, c)?, goods_text(pay, c)?]),
+                None => None,
+            };
+            let deal = Deal {
+                bot: me,
+                dealer: self.name.clone(),
+                person: call.name,
+                text: call.text,
+                terms,
+                until: now + lasts,
+            };
+            society.deal(call.account, deal);
             *self = next;
         }
         Ok(())

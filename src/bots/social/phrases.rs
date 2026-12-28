@@ -327,6 +327,12 @@ const DUNGEONS: &[(u16, &[&str])] = &[
 ];
 const DUNGEON_CALLS: [&str; 5] = ["{} here", "{}", "{} tp", "tp {}", "{} open"];
 
+/// The portal and full name of a dungeon, by any name for it.
+pub(in crate::bots) fn dungeon(name: &str) -> Option<(u16, &'static str)> {
+    let (portal, names) = DUNGEONS.iter().find(|(_, names)| names.contains(&name))?;
+    Some((*portal, *names.last()?))
+}
+
 /// One spelling for each word, then every other spelling of it.
 const WORDS: &[(&str, &[&str])] = &[
     ("hp", &["health", "hpot", "hpots", "hppot", "hppots"]),

@@ -30,6 +30,7 @@ mod entries;
 mod events;
 mod intentions;
 mod locker;
+mod lore;
 mod oryx;
 
 mod bands;

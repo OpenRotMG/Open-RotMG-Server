@@ -498,6 +498,45 @@ fn hold_reply(app: &App, brain: &Brain, waiting: &mut Option<ReadyReply>) -> boo
 }
 
 /// Types and sends the answer that is waiting, at a safe moment.
+/// Written before a bot took the person's offer up, an answer could mock it: true while it waits for that.
+async fn weigh_offer(
+    app: &App,
+    brain: &mut Brain,
+    view: &PlayerView,
+    waiting: &mut Option<ReadyReply>,
+    heard: &mut Option<dialogue::Request>,
+) -> Result<bool> {
+    let from_model = |(request, reply, id): &ReadyReply| {
+        id != "plain" && request.plan.is_none() && !reply.wordless()
+    };
+    let Some((request, ..)) = waiting.as_mut().filter(|w| from_model(w)) else {
+        return Ok(false);
+    };
+    let (news, open) = {
+        let society = app.society.lock().expect("adventure registry poisoned");
+        let news = brain.learn_deal(request, &society, view.elapsed_ms)?;
+        (
+            news,
+            brain.offer_open(&request.name, &society, view.elapsed_ms),
+        )
+    };
+    if !news {
+        return Ok(open);
+    }
+    let (request, _, id) = waiting.take().context("reply to ask for again")?;
+    if brain.composing(composer::Source::Dialogue).is_some() {
+        brain.close_composition(app, false).await?;
+    }
+    if heard.is_some() {
+        dialogue::skipped(&request, Some(&id), "someone_else_spoke");
+        let mut society = app.society.lock().expect("adventure registry poisoned");
+        brain.give_up(&request, &mut society);
+    } else {
+        tracing::info!(request=%id,player=view.session.player,speaker=request.speaker,"bot dialogue asked again; the offer was taken up");
+        *heard = Some(request);
+    }
+    Ok(true)
+}
 async fn answer(
     app: &App,
     brain: &mut Brain,
@@ -1357,9 +1396,11 @@ pub(super) async fn launch(
                     // People split one thought over several lines; answer once they stop typing.
                     if pending.is_none() && ready_reply.is_none()
                         && last_dialogue.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
-                        && let Some(request) = heard.take_if(|r| r.created.elapsed() >= Duration::from_millis(700))
+                        && let Some(mut request) = heard.take_if(|r| r.created.elapsed() >= Duration::from_millis(700)
+                            && !brain.offer_open(&r.name, &app.society.lock().expect("adventure registry poisoned"), view.elapsed_ms))
                         && let Some(service) = &app.dialogue
                     {
+                        brain.learn_deal(&mut request, &app.society.lock().expect("adventure registry poisoned"), view.elapsed_ms)?;
                         last_dialogue = Some(std::time::Instant::now());
                         pending = Some(dialogue::Pending::start(service.clone(), request, profile));
                     }
@@ -1423,7 +1464,9 @@ pub(super) async fn launch(
                         continue;
                     };
                     if hold_reply(&app, &brain, &mut ready_reply) { decision.chat = None; }
-                    answer(&app, &mut brain, &view, &mut ready_reply).await?;
+                    if !weigh_offer(&app, &mut brain, &view, &mut ready_reply, &mut heard).await? {
+                        answer(&app, &mut brain, &view, &mut ready_reply).await?;
+                    }
                     if ending && director::may_finish(&app, &mut brain, &view) && decision.journey.is_none() {
                         decision.journey = Some(Journey::Nexus);
                         decision.chat = None;
