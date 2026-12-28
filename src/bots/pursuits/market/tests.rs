@@ -394,7 +394,7 @@ fn goal_bank_prepares_carried_surplus_and_refuses_keeps_that_cannot_fit() {
 
 const DEX: i32 = 2636;
 
-fn nexus_peer(stock: [i32; 8]) -> (Content, PlayerView) {
+pub(super) fn nexus_peer(stock: [i32; 8]) -> (Content, PlayerView) {
     let (c, mut v) = crate::bots::quest_tests::fixture();
     v.map.name = "Nexus".into();
     v.map.template = Some("nexus".into());
@@ -436,7 +436,7 @@ fn a_trader_out_of_sight_of_the_vault_portal_walks_back_to_where_it_arrived() {
     assert_eq!(d.unwrap().goal, Goal::Portal(9));
 }
 
-fn peer_said(text: &str) -> Packet {
+pub(super) fn peer_said(text: &str) -> Packet {
     let mut w = crate::wire::Writer::new();
     w.utf("Peer").i32(9).i32(0).u8(5).utf("").utf(text).utf("");
     Packet {
@@ -641,7 +641,10 @@ fn vault_stock_is_fetched_for_a_buyer_and_a_full_vault_trades_speed_up() {
     assert!(m.receive(&peer_said("wtb def"), &v, &c, None).unwrap());
     assert_eq!(m.quote.as_ref().map(|q| q[0].kind), Some(DEFENSE));
     assert!(m.sought);
-    assert_eq!(m.outgoing.unwrap().text, "brb vault");
+    assert_eq!(
+        m.outgoing.unwrap().text,
+        format!("brb vault {}", &wts(&m.quote.unwrap(), &c)["wts ".len()..])
+    );
 
     let (c, v) = nexus_peer([-1; 8]);
     let m = Market {
@@ -749,7 +752,10 @@ fn a_buyer_fetches_saved_potions_from_its_vault_for_a_wanted_item() {
     let offer = buyer.quote.clone().expect("a purchase paid from the Vault");
     assert_eq!((offer[0].kind, offer[1].kind), (SPEED, bow));
     assert!(buyer.sought);
-    assert_eq!(buyer.outgoing.as_ref().unwrap().text, "brb vault");
+    assert_eq!(
+        buyer.outgoing.as_ref().unwrap().text,
+        format!("brb vault {}", &wts(&offer, &c)["wts ".len()..])
+    );
     assert_eq!(
         buyer.quote(&v, &c, None).unwrap(),
         Some(offer),
@@ -938,43 +944,4 @@ fn no_round_trip_through_any_number_of_bots_gains_value() {
         m.receive(&peer_said(&ad), &v, &c, None).unwrap();
         assert_eq!(m.incoming.is_some(), trades, "{ad}");
     }
-}
-
-#[test]
-fn a_persons_ad_draws_a_few_of_a_crowd_of_traders_and_repeats_reach_the_rest() {
-    let (c, mut v) = nexus_peer([SPEED; 8]);
-    v.player_markers = (0..38)
-        .map(|id| crate::world::view::PlayerMarker {
-            id,
-            account: id,
-            name: format!("T{id}"),
-            position: v.position,
-        })
-        .collect();
-    let ad = peer_said("wts 1 def for 3 spd");
-    let answers = |v: &PlayerView, people: &[i32]| -> BTreeSet<i32> {
-        let took = |id: &i32| {
-            let mut trader = Market {
-                name: format!("T{id}"),
-                seat: Some(tile(v.position)),
-                people: people.iter().copied().collect(),
-                ..Market::default()
-            };
-            trader.receive(&ad, v, &c, None).unwrap();
-            trader.incoming.is_some()
-        };
-        (0..38).filter(took).collect()
-    };
-    assert!(
-        answers(&v, &[]).is_empty(),
-        "nobody is due for another bot's ad"
-    );
-    let mut reached = BTreeSet::new();
-    for _ in 0..20 {
-        let few = answers(&v, &[9]);
-        assert!((1..=16).contains(&few.len()), "{few:?}");
-        reached.extend(few);
-        v.elapsed_ms += 10_050;
-    }
-    assert!(reached.len() >= 36, "{reached:?}");
 }

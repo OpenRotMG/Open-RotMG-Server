@@ -156,7 +156,7 @@ impl Rc4 {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Packet {
     pub id: u8,
     pub body: Vec<u8>,

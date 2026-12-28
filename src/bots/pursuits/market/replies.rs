@@ -6,6 +6,10 @@ pub(super) enum ReplyKind {
     Counter([Goods; 2]),
     Bank([Goods; 2]),
     Fetch([Goods; 2]),
+    /// The offer is taken as it stands; the trade window follows.
+    Deal([Goods; 2]),
+    /// They named what they pay or want for it, but not the goods.
+    Ask(Goods),
     Thanks(TradeWitness),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,14 +41,19 @@ impl Market {
             || free + usize::from(q[0].quantity) < usize::from(q[1].quantity)
     }
     fn reply_text(kind: &ReplyKind, c: &Content) -> Result<String> {
-        Ok(match kind {
-            ReplyKind::Counter(q) => format!(
-                "nty wts {} for {}",
+        let terms = |q: &[Goods; 2]| -> Result<String> {
+            Ok(format!(
+                "{} for {}",
                 goods_text(&q[0], c)?,
                 goods_text(&q[1], c)?
-            ),
+            ))
+        };
+        Ok(match kind {
+            ReplyKind::Counter(q) => format!("nty wts {}", terms(q)?),
             ReplyKind::Bank(_) => "full inv".into(),
-            ReplyKind::Fetch(_) => "brb vault".into(),
+            ReplyKind::Fetch(q) => format!("brb vault {}", terms(q)?),
+            ReplyKind::Deal(q) => format!("deal {}", terms(q)?),
+            ReplyKind::Ask(price) => format!("ask {}", goods_text(price, c)?),
             ReplyKind::Thanks(_) => "ty".into(),
         })
     }
@@ -63,11 +72,16 @@ impl Market {
             ReplyKind::Counter(_) => "counter",
             ReplyKind::Bank(_) => "bank",
             ReplyKind::Fetch(_) => "fetch",
+            ReplyKind::Deal(_) => "deal",
+            ReplyKind::Ask(_) => "ask",
             ReplyKind::Thanks(_) => "thanks",
         };
         let quote = match &kind {
-            ReplyKind::Counter(q) | ReplyKind::Bank(q) | ReplyKind::Fetch(q) => Some(q),
-            ReplyKind::Thanks(_) => None,
+            ReplyKind::Counter(q)
+            | ReplyKind::Bank(q)
+            | ReplyKind::Fetch(q)
+            | ReplyKind::Deal(q) => Some(q),
+            ReplyKind::Ask(_) | ReplyKind::Thanks(_) => None,
         };
         let transaction = match &kind {
             ReplyKind::Thanks(w) => Some(w.transaction.as_str()),
@@ -122,7 +136,11 @@ impl Market {
                 && message.text == Self::reply_text(&r.kind, c)?,
             "invalid bound market reply intent"
         );
-        if let ReplyKind::Counter(q) | ReplyKind::Bank(q) | ReplyKind::Fetch(q) = &r.kind {
+        if let ReplyKind::Counter(q)
+        | ReplyKind::Bank(q)
+        | ReplyKind::Fetch(q)
+        | ReplyKind::Deal(q) = &r.kind
+        {
             ensure!(
                 q[0].kind != q[1].kind
                     && q.iter()
@@ -196,12 +214,23 @@ impl Market {
                     && v.objects.iter().any(|p| p.kind == 0x720 && p.usable)
             }
             ReplyKind::Fetch(q) => {
-                self.errand.is_some()
-                    && self.quote(v, c, future)?.as_ref() == Some(q)
-                    && v.objects.iter().any(|p| p.kind == 0x720 && p.usable)
+                self.errand.is_some() && self.quote(v, c, future)?.as_ref() == Some(q)
             }
-            ReplyKind::Thanks(_) => true,
+            ReplyKind::Deal(_) => self
+                .incoming
+                .as_ref()
+                .is_some_and(|g| g.account == r.peer.1),
+            ReplyKind::Ask(_) | ReplyKind::Thanks(_) => true,
         }))
+    }
+    /// An answer that never went out leaves the person to another bot.
+    pub(in crate::bots) fn unsaid(&mut self) {
+        if self.promised().is_none()
+            && let Some(r) = &self.reply
+            && self.people.contains(&r.peer.0)
+        {
+            self.released = Some(r.peer.1);
+        }
     }
     pub(in crate::bots) async fn recover_trade_reply(
         &mut self,

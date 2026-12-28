@@ -75,6 +75,7 @@ pub(super) async fn incoming(
                         Ok(())
                     })
                     .await?;
+                brain.mind.market.excuse_window();
                 brain.mind.market.end_incoming(v);
                 brain.mind.market.trade = None;
                 return Ok(false);

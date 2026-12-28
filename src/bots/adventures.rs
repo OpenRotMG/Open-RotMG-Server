@@ -117,6 +117,8 @@ pub(crate) struct Society {
     pub(super) yielding: BTreeSet<i32>,
     /// The bot each person is talking with, so only one of them answers.
     talking: BTreeMap<i32, (i32, u64)>,
+    /// The bot that took up each person's last offer, the offer and until when.
+    deals: BTreeMap<i32, (i32, String, u64)>,
     /// Bots that would walk out on whoever starts talking to them now.
     leaving: BTreeSet<i32>,
     pub(super) chatter: chatter::Stage,
@@ -159,6 +161,24 @@ impl Society {
             .filter(|(_, until)| *until > now)
             .map(|(bot, _)| *bot)
     }
+    pub(super) fn deal(&mut self, person: i32, bot: i32, text: String, until: u64) {
+        self.deals.insert(person, (bot, text, until));
+    }
+    pub(super) fn dealer(&self, person: i32, now: u64) -> Option<(i32, &str)> {
+        let (bot, text, until) = self.deals.get(&person)?;
+        (*until > now).then_some((*bot, text.as_str()))
+    }
+    pub(super) fn drop_deal(&mut self, person: i32, bot: i32) {
+        if self.deals.get(&person).is_some_and(|(b, ..)| *b == bot) {
+            self.deals.remove(&person);
+        }
+    }
+    /// The offer is met: nobody else takes it up, but the same words later are a new one.
+    pub(super) fn close_deal(&mut self, person: i32, until: u64) {
+        if let Some((_, _, end)) = self.deals.get_mut(&person) {
+            *end = until.min(*end);
+        }
+    }
     pub(super) fn friend(&self, account: i32, peer: i32) -> bool {
         self.friends
             .get(&account)
@@ -171,6 +191,7 @@ impl Society {
         self.ignored.remove(&account);
         self.cooldown.remove(&account);
         self.release(account);
+        self.deals.retain(|_, (bot, ..)| *bot != account);
         self.leaving.remove(&account);
         self.yielding.remove(&account);
         self.chatter.forget(account);

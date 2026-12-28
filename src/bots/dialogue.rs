@@ -116,6 +116,9 @@ pub(super) enum Intent {
     MarketCounter,
     MarketBank,
     MarketFetch,
+    MarketDeal,
+    MarketAsk,
+    MarketSorry,
     MarketThanks,
     MarketTranslate,
 }
@@ -277,6 +280,7 @@ pub(crate) struct Service {
     budget: Mutex<Budget>,
     voices: Mutex<market::Voices>,
     translations: Mutex<BTreeMap<String, Option<String>>>,
+    haggles: Mutex<BTreeMap<i32, market::Haggle>>,
 }
 impl Service {
     pub fn configured(
@@ -330,6 +334,7 @@ impl Service {
             slots: Arc::new(Semaphore::new(2)),
             voices: Mutex::default(),
             translations: Mutex::new(BTreeMap::new()),
+            haggles: Mutex::default(),
             budget: Mutex::new(Budget::new(Instant::now())),
         })
     }
@@ -1035,6 +1040,9 @@ impl Brain {
             | Intent::MarketCounter
             | Intent::MarketBank
             | Intent::MarketFetch
+            | Intent::MarketDeal
+            | Intent::MarketAsk
+            | Intent::MarketSorry
             | Intent::MarketThanks
             | Intent::MarketTranslate => {}
         }
