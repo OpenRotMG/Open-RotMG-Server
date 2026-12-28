@@ -589,8 +589,9 @@ async fn a_private_message_gets_a_private_answer_that_remembers_the_sender() {
     let follow_up = brain
         .whisper_request("lol which one", &asker, &view, &app.content, true)
         .unwrap();
-    let scene = follow_up.payload["scene"].as_str().unwrap();
-    assert!(scene.contains("Peer: do i know u\nTrader: "), "{scene}");
+    let scene = &follow_up.payload["scene"]["messages"];
+    assert_eq!(scene[1]["content"], "Peer: do i know u");
+    assert_eq!(scene[2]["role"], "assistant");
     for player in [id, peer] {
         lifecycle::finalize(&app, player, CloseReason::Controller)
             .unwrap()

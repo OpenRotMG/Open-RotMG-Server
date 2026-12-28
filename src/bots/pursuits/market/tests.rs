@@ -509,11 +509,11 @@ fn nexus_market_spaces_unchanged_ads_without_delaying_changed_terms() {
     };
     let give = goods_text(&changed[0], &c).unwrap().to_lowercase();
     let told = facts(market.clone());
-    let offer = format!("Your trade offer now: you give {give}, you want 1 spd.");
+    let offer = format!("You are selling {give} for 1 spd, not less.");
     assert!(told.contains(&offer), "{told}");
     market.session = None;
     let told = facts(market);
-    assert!(told.contains("You have nothing to trade now."), "{told}");
+    assert!(told.contains("You are not selling anything now."), "{told}");
 }
 
 #[test]
