@@ -156,7 +156,7 @@
   {"by":"other","say":["its vintage","thats an antique","collectors item","very retro","oh wow retro gear"]}]},
 {"id":"too_young_for_it","on":"loot","turns":[
   {"by":"opener","when":{"item":["usable"],"range":{"tier":[5,14],"level":[1,12]}},"say":["{item} at lvl {level} lol","lvl {level} and i got {item}","{item} already??","only lvl {level} and got {item}"]},
-  {"by":"other","when":{"range":{"my_level":[15,20]}},"say":["im {my_level} and jealous of a {level}","lvl {level}s shouldnt own that","that should be illegal at lvl {level}","a lvl {level} with that. sick game"]},
+  {"by":"other","when":{"range":{"my_level":[15,20]}},"say":["im lvl {my_level} and jealous of a lvl {level}","lvl {level}s shouldnt own that","that should be illegal at lvl {level}","a lvl {level} with that. sick game"]},
   {"by":"opener","chance":0.8,"say":["try being lvl {level}","natural talent","ok grandpa","u had ur time"]}]},
 {"id":"ring_wedding","on":"loot","turns":[
   {"by":"opener","when":{"is":{"item":["para hp","para mp","para atk","para def","para spd","para vit","para wis","para dex","exa hp","exa mp","exa atk","exa def","exa spd","exa vit","exa wis","exa dex"]}},"chance":0.8,"say":["{item} ring!","ooh shiny ring","{item} ring ring ring","look at my new ring"]},
@@ -224,7 +224,7 @@
   {"by":"opener","when":{"item":["useless"],"range":{"tier":[5,14]}},"chance":0.5,"say":["does the game know im {class}","ah yes {item}. classic {class} gear","this game hates {class}s","{item}. very funny game"]}]},
 {"id":"poor_kid","on":"loot","turns":[
   {"by":"opener","when":{"item":["useless"],"range":{"tier":[3,14]}},"chance":0.7,"say":["cant even wear {item}","my {class} cant use {item}","{item} does nothing for me","{item} is useless on a {class}"]},
-  {"by":"other","when":{"item":["usable"],"range":{"my_level":[1,12]}},"say":["pls im lvl {my_level}","im {my_level} and poor pls","pls sir i am a small {my_class}","spare gear for a lvl {my_level}"]},
+  {"by":"other","when":{"item":["usable"],"range":{"my_level":[1,12]}},"say":["pls im lvl {my_level}","im lvl {my_level} and poor pls","pls sir i am a small {my_class}","spare gear for a lvl {my_level}"]},
   {"by":"opener","chance":0.9,"say":["get a job","suffering builds character","no begging at my bag","try being rich"]},
   {"by":"other","chance":0.7,"say":["i am a child","wow ok","i hope it breaks","ill remember this at lvl 20"]}]},
 {"id":"pot_hoarder","on":"full_pack","turns":[
@@ -305,7 +305,7 @@
 {"id":"mugging","on":"gear_seen","turns":[
   {"by":"opener","when":{"item":["usable"],"range":{"tier":[8,14]}},"chance":0.6,"say":["{other} hand over the {item} slowly","{item} or ur life","drop the {item} and nobody gets hurt","this is a robbery. {item} pls"]}]},
 {"id":"ding_no_gz","on":"level_up","turns":[
-  {"by":"opener","when":{"range":{"level":[4,18]}},"chance":0.4,"say":["lvl {level} guys","hey im {level} now","{level} everyone","guys {level}","psst im {level}"]},
+  {"by":"opener","when":{"range":{"level":[4,18]}},"chance":0.4,"say":["lvl {level} guys","hey im lvl {level} now","lvl {level} everyone","guys lvl {level}","psst im lvl {level}"]},
   {"by":"opener","chance":0.7,"say":["no gz?","ok nobody cares","tough crowd","not even 1 gz","hello??"]},
   {"by":"other","chance":0.7,"say":["do it again i missed it","saving it for 20","gz isnt free","we saw","ask again at 20"]}]},
 {"id":"ding_applause","on":"level_up","turns":[
@@ -315,7 +315,7 @@
   {"by":"other","say":["thats not how numbers work","did u skip math","count again","so {level}"]},
   {"by":"opener","chance":0.5,"say":["i round up","close enough","dont ruin this","numbers r opinions"]}]},
 {"id":"ding_two","on":"level_up","turns":[
-  {"by":"opener","when":{"range":{"level":[2,2]}},"chance":0.5,"say":["2. watch out oryx","lvl 2 oryx is so dead","2!! where is oryx","oryx i am 2 now"]},
+  {"by":"opener","when":{"range":{"level":[2,2]}},"chance":0.5,"say":["2. watch out oryx","lvl 2 oryx is so dead","2!! where is oryx","oryx i am lvl 2 now"]},
   {"by":"other","say":["someone warn oryx","oryx is shaking","he just moved castle","poor oryx"]},
   {"by":"third","chance":0.4,"say":["wait till he hits 3","3 is when it gets real","stop encouraging it","oryx was 2 once"]}]},
 {"id":"ding_nineteen","on":"level_up","turns":[
@@ -327,7 +327,7 @@
   {"by":"other","say":["we noticed","it shows","explains a lot","we can tell"]}]},
 {"id":"ding_grandpa","on":"level_up","turns":[
   {"by":"opener","when":{"range":{"level":[2,9]}},"chance":0.5,"say":["{level}!! im so strong now","{level} fear me","{level} nobody can stop me","omg {level} im huge"]},
-  {"by":"other","when":{"range":{"my_level":[15,20]}},"say":["cute im {my_level}","im {my_level} but ok","{my_level} here","call me at {my_level}"]},
+  {"by":"other","when":{"range":{"my_level":[15,20]}},"say":["cute im lvl {my_level}","im lvl {my_level} but ok","{my_level} here","call me at {my_level}"]},
   {"by":"opener","chance":0.7,"say":["ok grandpa","nobody asked grandpa","didnt ask","how old r u"]}]},
 {"id":"ding_lost_kid","on":"level_up","turns":[
   {"by":"opener","when":{"range":{"level":[4,14]},"place":["godlands"]},"say":["{level} in godlands lol","godlands at {level} dont tell mom","ding {level} in godlands","{level} up here is fine right"]},
@@ -343,7 +343,7 @@
   {"by":"third","chance":0.6,"say":["thats generous","ur being nice","less","i say 5 min"]},
   {"by":"opener","chance":0.5,"say":["i can hear u","im right here","thx guys","wow ok"]}]},
 {"id":"ding_mom","on":"level_up","turns":[
-  {"by":"opener","when":{"range":{"level":[20,20]}},"chance":0.6,"say":["mom!! 20!!","mom im 20","mom come look im 20","omg mom 20"]},
+  {"by":"opener","when":{"range":{"level":[20,20]}},"chance":0.6,"say":["mom!! 20!!","mom im lvl 20","mom come look im lvl 20","omg mom 20"]},
   {"by":"other","chance":0.8,"say":["ur mom says gz","ur mom says bed","she says u adopted","mom says get a job"]}]},
 {"id":"ding_priest","on":"level_up","turns":[
   {"by":"opener","when":{"range":{"level":[6,19]},"is":{"class":["priest"]}},"chance":0.6,"say":["{level} on priest is like 40","priest {level} = hard work","{level} priest. hardest class","do u know how long {level} takes on priest"]},
@@ -891,7 +891,7 @@
   {"by":"opener","chance":0.9,"say":["stand here looking good","its for looking at","decoration","nexus fashion"]}]},
 {"id":"game_starts_at","on":"quiet","turns":[
   {"by":"opener","when":{"place":["nexus"],"range":{"level":[20,20]}},"chance":0.7,"say":["game doesnt start til 20","under 20 is just the tutorial","anything below 20 doesnt count","lvl 20 is where it starts"]},
-  {"by":"other","when":{"range":{"my_level":[2,19]}},"say":["im {my_level}","rude im {my_level}","{my_level} here thanks","im {my_level} be nice"]},
+  {"by":"other","when":{"range":{"my_level":[2,19]}},"say":["im lvl {my_level}","rude im lvl {my_level}","{my_level} here thanks","im lvl {my_level} be nice"]},
   {"by":"opener","chance":0.8,"say":["aww","adorable","enjoy the tutorial","like i said"]}]},
 {"id":"name_review","on":"quiet","turns":[
   {"by":"opener","when":{"place":["nexus"]},"chance":0.6,"say":["honest opinion on my name","rate my name","is my name cool","what do u think of my name"]},
