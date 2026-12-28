@@ -10,6 +10,8 @@ const LULL: u64 = 45_000;
 /// How long this player stands around for the next line.
 const ATTENTION: u64 = 12_000;
 const TURNS: usize = 8;
+/// Talk among others stays worth a comment this long.
+const ECHO: u64 = 30_000;
 
 pub(super) const VOICE: &str = r#"You are a real player of the online game Realm of the Mad God in 2012, typing in game chat while you play. You get facts about yourself, what you remember about the person talking, and the chat so far. Their last line was just said near you. Decide what you do and what you type.
 
@@ -290,6 +292,15 @@ impl Brain {
         if !allowed.contains(&Intent::Follow) && !allowed.contains(&Intent::Invite) {
             text += "You are busy or hurt: you can't follow or wait for anyone now.\n";
         }
+        let nearby: Vec<_> = self
+            .overheard
+            .iter()
+            .filter(|(at, actor, _)| *actor != peer.id && v.elapsed_ms < at + ECHO)
+            .map(|(_, _, said)| said.as_str())
+            .collect();
+        if !nearby.is_empty() {
+            text += &format!("\nOthers nearby just said:\n{}\n", nearby.join("\n"));
+        }
         if let Some(talk) = self.conversation.as_ref().filter(|t| t.account == account) {
             text += "\nChat:\n";
             for (own, line) in &talk.turns {
@@ -406,6 +417,13 @@ impl Brain {
             self.converse(guest.account, &guest.name, false, &line.text, now);
             society.talk(guest.account, me, now + LULL);
             return Ok(None);
+        }
+        if line.actor > 0 && !broadcast(&line.text) {
+            let said = format!("{}: {}", line.name, line.text);
+            self.overheard.push_back((now, line.actor, said));
+            if self.overheard.len() > 4 {
+                self.overheard.pop_front();
+            }
         }
         let Some(peer) = v.objects.iter().filter(person).find(|p| {
             p.id == line.actor
@@ -587,7 +605,12 @@ mod tests {
             hear(&mut brain, &v, &c, &mut society, rue, "wait").is_none(),
             "Rue turned to Jo"
         );
-        assert!(hear(&mut brain, &v, &c, &mut society, rue, &format!("{me} hi")).is_some());
+        let request = hear(&mut brain, &v, &c, &mut society, rue, &format!("{me} hi")).unwrap();
+        let scene = request.payload["scene"].as_str().unwrap();
+        assert!(
+            scene.contains("Others nearby just said:\nJo: how do u know me\n"),
+            "{scene}"
+        );
         v.elapsed_ms += LULL;
         assert!(
             hear(&mut brain, &v, &c, &mut society, rue, "wait").is_none(),
