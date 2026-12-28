@@ -372,15 +372,13 @@ impl Society {
             })
             .max_by_key(|p| {
                 let a = p.account.expect("filtered identity");
-                let familiar = self.friend(v.session.account, a) || brain.mind.social.known(a);
+                let friend = usize::from(self.friend(v.session.account, a));
+                let bond = brain.mind.social.bond(a).max(friend) as u64;
                 let variation = ((now / 90000)
                     ^ (a as u64).wrapping_mul(2654435761)
                     ^ v.session.account as u64)
                     % 64;
-                (
-                    (if familiar { 24 } else { 0 }) + variation,
-                    std::cmp::Reverse(p.id),
-                )
+                (24 * bond + variation, std::cmp::Reverse(p.id))
             })?;
         self.next_call = now + 5000;
         self.cooldown.insert(v.session.account, now + 90000);
@@ -593,6 +591,42 @@ fn all_bots_together_invite_a_person_every_half_hour_and_a_silent_one_twice() {
         }
         assert_eq!(asked, expected, "speaks: {speaks}");
     }
+}
+#[cfg(test)]
+#[test]
+fn of_two_people_the_better_known_one_is_more_likely_to_get_the_invitation() {
+    let (c, mut v) = quest_tests::fixture();
+    v.objects.clear();
+    v.character.items[0] = -1;
+    for id in [50, 60] {
+        let mut p = quest_tests::fixture().1.objects.remove(0);
+        (p.id, p.account, p.name) = (id, Some(id), format!("P{id}"));
+        (p.kind, p.hp, p.position) = (v.character.class, 100, v.position);
+        v.objects.push(p);
+    }
+    use social::Interaction::*;
+    let moments = [Talked, Adventured, BeatBoss];
+    let invited = [0, 1, 3].map(|shared| {
+        let mut brain = Brain::new(ARCHETYPES[0], &v);
+        brain.company = [(50, 0), (60, 0)].into();
+        for moment in &moments[..shared] {
+            (brain.mind.social).remember(&v, 60, "P60".into(), moment.clone(), 0, true);
+        }
+        let mut chosen = 0;
+        for window in 1..=64 {
+            v.elapsed_ms = window * 90_000;
+            let plan = Society::default().next(&brain, &v, &c, true);
+            let Some(Plan::Invite { peer, .. }) = plan else {
+                panic!("nobody invited: {plan:?}")
+            };
+            chosen += usize::from(peer.account == 60);
+        }
+        chosen
+    });
+    assert!(
+        (16..=48).contains(&invited[0]) && invited[0] < invited[1] && invited[2] == 64,
+        "{invited:?}"
+    );
 }
 #[cfg(test)]
 #[test]

@@ -8,7 +8,7 @@ const ASK_AGAIN_MS: u64 = 20 * 60_000;
 const THANK_AGAIN_MS: u64 = 120_000;
 /// How long each player nearer to a request gets to answer it first.
 const TURN_MS: u64 = 3000;
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Interaction {
     HealedBy,
     ReceivedHealth,
@@ -294,7 +294,10 @@ impl Life {
                         Interaction::Refused | Interaction::Recognized
                     )
             })
-            .count()
+            // Minds saved before Dec 28 2026 can hold many heals from one account.
+            .map(|e| &e.interaction)
+            .collect::<BTreeSet<_>>()
+            .len()
             .min(3)
     }
     pub(in crate::bots) fn known(&self, account: i32) -> bool {
@@ -1287,7 +1290,7 @@ mod tests {
         v.map.template = Some("realm".into());
         v.character.items[4..].fill(-1);
         let mut life = Life::default();
-        life.remember(&v, 2, "Friend".into(), Interaction::HealedBy, 50);
+        life.remember(&v, 2, "Friend".into(), Interaction::HealedBy, 50, true);
         let (start, mut asked) = (v.elapsed_ms, vec![]);
         for minute in 0..120 {
             v.elapsed_ms = start + minute * 60_000;
