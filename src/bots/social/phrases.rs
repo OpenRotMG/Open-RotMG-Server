@@ -30,6 +30,7 @@ pub(in crate::bots) enum Meaning {
     Release,
     WhoAreYou,
     AreYouBot,
+    AskOffer,
     Coming,
 }
 use Meaning::*;
@@ -292,6 +293,24 @@ const PEOPLE: &[(Meaning, &[&str])] = &[
             "are u real",
             "r u human",
             "are u human",
+        ],
+    ),
+    (
+        AskOffer,
+        &[
+            "what r u selling",
+            "what are u selling",
+            "what u selling",
+            "wat r u selling",
+            "whats ur price",
+            "how much",
+            "how much is it",
+            "how much is that",
+            "how much do u want",
+            "how much for {item}",
+            "what do u want for {item}",
+            "i want that {item}",
+            "can i buy {item}",
         ],
     ),
 ];

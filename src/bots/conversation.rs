@@ -56,7 +56,6 @@ hold on / wait: k
 stop following me / stop: fine
 ok bye / stop: cya
 gimme some free stuff / decline: nah earn it lol
-i want that ring (you are selling 1 ring for 2 att) / talk: 2 att n its urs
 wait for me (you are playing with Pip) / decline: cant im with pip"#;
 
 /// The exchange this player is having with one person, by what was really said aloud.
@@ -266,23 +265,45 @@ impl Brain {
     fn plain_answer(
         &mut self,
         text: &str,
+        (v, content, peer): (&PlayerView, &Content, &str),
         allowed: &[Intent],
         memories: &[&'static str],
-    ) -> Option<dialogue::Reply> {
+    ) -> Result<Option<dialogue::Reply>> {
         let me = self.mind.market.name.as_str();
-        let meaning =
-            phrases::understand(&phrases::addressed(text, me).unwrap_or_else(|| text.to_owned()))?;
-        let intent = match meaning {
+        let words = phrases::addressed(text, me).unwrap_or_else(|| text.to_owned());
+        let Some(meaning) = phrases::understand(&words) else {
+            return Ok(None);
+        };
+        let mut intent = match meaning {
             Meaning::FollowMe => Intent::Follow,
             Meaning::WaitHere => Intent::Wait,
             Meaning::Release => Intent::Leave,
-            Meaning::WhoAreYou | Meaning::AreYouBot => Intent::Talk,
-            _ => return None,
+            Meaning::WhoAreYou | Meaning::AreYouBot | Meaning::AskOffer => Intent::Talk,
+            _ => return Ok(None),
         };
-        if !allowed.contains(&intent) {
-            return None;
+        let mut situated = None;
+        if meaning == Meaning::AskOffer {
+            let Some(offer) = self.mind.market.offer() else {
+                return Ok(None);
+            };
+            let [give, want] = offer
+                .each_ref()
+                .map(|g| pursuits::market::goods_text(g, content));
+            situated = Some(format!("{} for {}", give?, want?).to_lowercase());
+        } else if !allowed.contains(&intent) {
+            if !matches!(intent, Intent::Follow | Intent::Wait) {
+                return Ok(None);
+            }
+            let Some(why) = self.tied(v, peer) else {
+                return Ok(None);
+            };
+            intent = Intent::Decline;
+            let why = why.replacen("you are", "im", 1).replacen("you", "i", 1);
+            situated = Some(format!("cant {why}").to_lowercase());
         }
-        let lines = if meaning == Meaning::WhoAreYou && !memories.is_empty() {
+        let lines = if let Some(line) = &situated {
+            &[line.as_str()][..]
+        } else if meaning == Meaning::WhoAreYou && !memories.is_empty() {
             &memories[..1]
         } else if meaning == Meaning::WhoAreYou && text.to_lowercase().contains("remember") {
             &["nah", "should i", "nope", "not rly", "no lol", "from where"][..]
@@ -291,14 +312,14 @@ impl Brain {
         };
         let line = lines[self.rng.gen_range(0..lines.len())];
         let shouts = phrases::Habits::of(self.profile.identity).shouts;
-        Some(dialogue::Reply {
+        Ok(Some(dialogue::Reply {
             intent,
             reply: if shouts {
                 line.to_uppercase()
             } else {
                 line.into()
             },
-        })
+        }))
     }
 
     /// Everything the model may know, facts first and then the chat as its own turns: written as one script, 24 of 75
@@ -345,7 +366,7 @@ impl Brain {
         let goods = |g| pursuits::market::goods_text(g, content).map(|text| text.to_lowercase());
         facts += &match self.mind.market.offer() {
             Some([give, want]) => format!(
-                "You are selling {} for {}, not less. You sell nothing else.\n",
+                "You are selling {} for {1}, not less: they pay {1}. You sell nothing else.\n",
                 goods(give)?,
                 goods(want)?
             ),
@@ -659,7 +680,11 @@ impl Brain {
         };
         let memories = self.memories(account, society.friend(me, account));
         let answer = ((named || continued) && offered.is_none())
-            .then(|| self.plain_answer(&line.text, &allowed, &memories))
+            .then(|| {
+                let around = (v, content, peer.name.as_str());
+                self.plain_answer(&line.text, around, &allowed, &memories)
+            })
+            .transpose()?
             .flatten();
         let scene = self.scene(v, content, &Peer::seen(peer)?, &memories, &allowed, extra)?;
         Ok(Some(dialogue::Request {
@@ -702,7 +727,7 @@ impl Brain {
                 "scene":self.scene(v, content, peer, &memories, &allowed, None)?,
                 "allowed_intents":allowed,"message":text}),
             plan: None,
-            answer: self.plain_answer(text, &allowed, &memories),
+            answer: self.plain_answer(text, (v, content, &peer.name), &allowed, &memories)?,
             whisper: true,
         })
     }
@@ -925,6 +950,11 @@ mod tests {
                 why.to_owned()
             });
             assert_eq!(free, why.is_none(), "{facts}");
+            let allowed = brain.dialogue_allowed(v, "Rue");
+            let answer = brain.plain_answer("wait", (v, &c, "Rue"), &allowed, &[]);
+            let answer = answer.unwrap().unwrap();
+            assert_eq!(answer.intent == Intent::Wait, free, "{}", answer.reply);
+            assert_eq!(answer.reply.to_lowercase().starts_with("cant i"), !free);
             why.unwrap_or_default()
         };
         let member = |account, name: &str| adventures::Member {
@@ -967,11 +997,12 @@ mod tests {
 
     #[test]
     fn a_forgotten_person_is_not_told_who_the_bot_is() {
-        let (_, v) = quest_tests::fixture();
+        let (c, v) = quest_tests::fixture();
         let mut brain = Brain::new(ARCHETYPES[0], &v);
         for _ in 0..50 {
-            let answer = brain.plain_answer("remember me", &[Intent::Talk], &[]);
-            let reply = answer.unwrap().reply.to_lowercase();
+            let around = (&v, &c, "Rue");
+            let answer = brain.plain_answer("remember me", around, &[Intent::Talk], &[]);
+            let reply = answer.unwrap().unwrap().reply.to_lowercase();
             assert!(
                 !["nobody lol", "who r u", "idk u"].contains(&reply.as_str()),
                 "{reply}"
@@ -1049,8 +1080,9 @@ mod tests {
             let scene = brain
                 .scene(&v, &c, &peer, &memories, &[Intent::Talk], None)
                 .unwrap();
-            let answer = brain.plain_answer("do i know u", &[Intent::Talk], &memories);
-            (facts(&scene), answer.unwrap().reply.to_lowercase())
+            let around = (&v, &c, "Rue");
+            let answer = brain.plain_answer("do i know u", around, &[Intent::Talk], &memories);
+            (facts(&scene), answer.unwrap().unwrap().reply.to_lowercase())
         };
         let (scene, answer) = brain(Interaction::ReceivedHealth);
         assert!(

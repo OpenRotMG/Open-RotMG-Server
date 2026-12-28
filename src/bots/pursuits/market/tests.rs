@@ -504,15 +504,19 @@ fn nexus_market_spaces_unchanged_ads_without_delaying_changed_terms() {
     let mut facts = |market: Market| {
         brain.mind.market = market;
         let peer = crate::bots::conversation::Peer::seen(&v.objects[0]).unwrap();
-        let scene = brain.scene(&v, &c, &peer, &[], &[], None).unwrap();
-        scene["messages"][0]["content"].as_str().unwrap().to_owned()
+        let request = (brain.whisper_request("whats ur price", &peer, &v, &c, false)).unwrap();
+        let facts = request.payload["scene"]["messages"][0]["content"].as_str();
+        let answer = request.answer.map(|a| a.reply.to_lowercase());
+        (facts.unwrap().to_owned(), answer)
     };
     let give = goods_text(&changed[0], &c).unwrap().to_lowercase();
-    let told = facts(market.clone());
-    let offer = format!("You are selling {give} for 1 spd, not less.");
+    let (told, answer) = facts(market.clone());
+    assert_eq!(answer, Some(format!("{give} for 1 spd")));
+    let offer = format!("You are selling {give} for 1 spd, not less");
     assert!(told.contains(&offer), "{told}");
     market.session = None;
-    let told = facts(market);
+    let (told, answer) = facts(market);
+    assert_eq!(answer, None);
     assert!(told.contains("You are not selling anything now."), "{told}");
 }
 
