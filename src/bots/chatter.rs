@@ -483,7 +483,7 @@ fn calm(v: &PlayerView, c: &Content) -> bool {
 /// Many bots hardly ever say anything; a few talk most of the time.
 fn talkativeness(identity: &str) -> f32 {
     let share = (persona::seed(identity) >> 20) % 1000;
-    (share as f32 / 1000.).powi(2).max(0.02)
+    (share as f32 / 999.).powi(2).max(0.02)
 }
 fn dice(seed: u64, salt: &str) -> rand::rngs::StdRng {
     rand::rngs::StdRng::seed_from_u64(persona::seed(&format!("{seed}:{salt}")))
