@@ -610,7 +610,7 @@ fn of_two_people_the_better_known_one_is_more_likely_to_get_the_invitation() {
         let mut brain = Brain::new(ARCHETYPES[0], &v);
         brain.company = [(50, 0), (60, 0)].into();
         for moment in &moments[..shared] {
-            (brain.mind.social).remember(&v, 60, "P60".into(), moment.clone(), 0, true);
+            (brain.mind.social).remember(&v, 60, "P60".into(), moment.clone(), 0);
         }
         let mut chosen = 0;
         for window in 1..=64 {

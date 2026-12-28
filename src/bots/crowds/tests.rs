@@ -99,7 +99,7 @@ fn a_known_face_decides_between_equal_crowds() {
         observe(&mut b, &mut v, &c, 6, &spots);
         if let Some(id) = friend {
             let moment = social::Interaction::Adventured;
-            (b.mind.social).remember(&v, 100 + id, format!("P{id}"), moment, 0, true);
+            (b.mind.social).remember(&v, 100 + id, format!("P{id}"), moment, 0);
         }
         let journey = b.decide(&v, &c).unwrap().journey;
         assert!(

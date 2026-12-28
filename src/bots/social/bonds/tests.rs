@@ -16,10 +16,10 @@ fn run(template: &str) -> (Content, PlayerView, Brain) {
     brain.holiday.humans = [50].into();
     (c, v, brain)
 }
-fn remembered(brain: &Brain) -> Vec<(i32, bool, Interaction)> {
+fn remembered(brain: &Brain) -> Vec<(i32, Interaction)> {
     let episodes = brain.mind.social.episodes.iter();
     episodes
-        .map(|e| (e.account, e.person, e.interaction.clone()))
+        .map(|e| (e.account, e.interaction.clone()))
         .collect()
 }
 fn follow(waiting: Option<Pos>) -> Option<dialogue::Agreement> {
@@ -50,7 +50,7 @@ fn a_minute_in_a_dungeon_or_on_an_agreed_outing_is_remembered_once() {
             assert_eq!(brain.bond(&v, &c), counts && second == 60, "{what}");
             v.elapsed_ms += 1000;
         }
-        let expected = [(50, true, Interaction::Adventured)];
+        let expected = [(50, Interaction::Adventured)];
         assert_eq!(remembered(&brain), expected[..usize::from(counts)]);
     }
 }
@@ -68,7 +68,7 @@ fn a_boss_beaten_together_is_not_one_that_was_left_behind() {
         v.elapsed_ms += 200;
         v.position.x += if moved { 8. } else { 0. };
         assert_eq!(brain.bond(&v, &c), survived);
-        let expected = [(50, true, Interaction::BeatBoss)];
+        let expected = [(50, Interaction::BeatBoss)];
         assert_eq!(remembered(&brain), expected[..usize::from(survived)]);
     }
 }
@@ -91,5 +91,5 @@ fn only_a_neighbors_death_is_remembered() {
         assert_eq!(brain.bond(&v, &c), seen == 1, "{victim}");
         assert_eq!(remembered(&brain).len(), seen);
     }
-    assert_eq!(remembered(&brain), [(50, true, Interaction::SawDie)]);
+    assert_eq!(remembered(&brain), [(50, Interaction::SawDie)]);
 }

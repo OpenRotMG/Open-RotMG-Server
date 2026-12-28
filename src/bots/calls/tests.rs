@@ -162,7 +162,7 @@ fn answers_of_32(known: bool) -> i32 {
                 social::Interaction::Adventured,
                 social::Interaction::BeatBoss,
             ] {
-                (b.mind.social).remember(&v, 200, "GuestObserved".into(), moment, 0, true);
+                (b.mind.social).remember(&v, 200, "GuestObserved".into(), moment, 0);
             }
         }
         let main = serde_json::to_value(&b.mind.intentions).unwrap();
@@ -197,7 +197,7 @@ fn a_rusher_holds_the_door_longer_for_someone_it_knows() {
         let mut b = Brain::new(profile, &v);
         if known {
             let moment = social::Interaction::Talked;
-            (b.mind.social).remember(&v, 200, "GuestObserved".into(), moment, 0, true);
+            (b.mind.social).remember(&v, 200, "GuestObserved".into(), moment, 0);
         }
         b.portal = Some((9, v.time_ms + 4000));
         let society = adventures::Society::default();

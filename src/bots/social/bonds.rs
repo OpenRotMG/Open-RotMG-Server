@@ -102,7 +102,7 @@ impl Brain {
         let moments = std::mem::take(&mut bonds.moments);
         let any = !moments.is_empty();
         for (p, interaction) in moments {
-            (self.mind.social).remember(v, p.account, p.name, interaction, 0, p.person);
+            (self.mind.social).remember(v, p.account, p.name, interaction, 0);
         }
         any
     }

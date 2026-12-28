@@ -381,7 +381,7 @@ async fn memories_of_others_survive_death_and_restart_without_promises_or_gear()
         social::Interaction::BeatBoss,
         social::Interaction::SawDie,
     ] {
-        (brain.mind.social).remember(&view, rue, "Rue".into(), moment, 1, true);
+        (brain.mind.social).remember(&view, rue, "Rue".into(), moment, 1);
     }
     brain.agreement = Some(dialogue::Agreement {
         partner: "Rue".into(),

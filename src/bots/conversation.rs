@@ -1302,7 +1302,6 @@ mod tests {
                 own_character: 1,
                 interaction,
                 amount: 1,
-                person: true,
             });
             let memories = brain.memories(50, false);
             let peer = Peer::seen(&v.objects[0]).unwrap();
