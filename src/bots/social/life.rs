@@ -3,7 +3,7 @@ use phrases::Meaning::{self, *};
 use serde::{Deserialize, Serialize};
 
 const HEALTH: i32 = 0xa22;
-const ASK_AGAIN_MS: u64 = 300_000;
+const ASK_AGAIN_MS: u64 = 600_000;
 const THANK_AGAIN_MS: u64 = 120_000;
 /// How long each player nearer to a request gets to answer it first.
 const TURN_MS: u64 = 3000;

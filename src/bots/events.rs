@@ -177,14 +177,14 @@ impl Events {
                 .iter()
                 .any(|p| p.id == actor && p.name == speaker && p.account.is_some() && p.hp > 0)
         {
-            if text == "blue water clears the green pool" {
+            if text == BLUE_WATER {
                 self.knows_blue = true;
                 tracing::info!(
                     account = v.session.account,
                     actor,
                     "autonomous received Lab remedy advice"
                 );
-            } else if self.knows_blue && text == "hexed; need help" {
+            } else if self.knows_blue && text == HEXED {
                 self.advice = true;
             }
         }
@@ -429,20 +429,16 @@ impl Events {
         {
             d.goal = Goal::Remedy(blue.id);
             d.movement = Some(next);
-            if !o.status_reported {
-                d.chat = Some("hexed; trying blue water");
-                o.status_reported = true;
-            }
             return Ok(Some(d));
         }
         if hexed && !o.status_reported {
-            d.chat = Some("hexed; need help");
+            d.chat = Some(HEXED);
             o.status_reported = true;
             return Ok(Some(d));
         }
         if self.advice {
             self.advice = false;
-            d.chat = Some("blue water clears the green pool");
+            d.chat = Some(BLUE_WATER);
             return Ok(Some(d));
         }
         if !idle_safe(v, c) {
@@ -552,8 +548,12 @@ impl Events {
     }
 }
 
+/// Other bots in the Lab act on these two, so they are matched whole.
+pub(super) const HEXED: &str = "help im hexed";
+pub(super) const BLUE_WATER: &str = "go in blue water";
+
 pub(super) fn loot_report(text: &str) -> bool {
-    matches!(text, "got wis" | "got a drop" | "no drop here for me")
+    matches!(text, "got wis" | "got a drop" | "no loot :(")
 }
 fn audience(v: &PlayerView) -> bool {
     v.objects.iter().any(|p| {
@@ -611,7 +611,7 @@ fn report(o: &Outing, v: &PlayerView, c: &Content) -> Option<&'static str> {
                     .is_some_and(|(_, x, y)| p.position.distance(Pos { x, y }) < 3.)
         })
     {
-        Some("no drop here for me")
+        Some("no loot :(")
     } else {
         None
     }
@@ -651,7 +651,7 @@ impl Events {
             o.requested = true;
             (
                 Some((id, target)),
-                format!("need {}", c.get(target as u16)?.name),
+                format!("need {}", pursuits::market::short_name(target, c)?),
             )
         } else {
             return Ok(None);

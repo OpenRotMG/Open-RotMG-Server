@@ -262,26 +262,31 @@ impl Holiday {
         {
             let item = *kind as u16;
             let name = name(c, item);
-            let pick = (seed ^ u64::from(item)) as usize % 3;
             let line = if pet(c, item).is_some() {
-                [
+                vec![
                     format!("{name} pet!!"),
                     format!("got {name} pet :D"),
                     format!("omg {name} pet"),
+                    format!("FINALLY {name} pet"),
+                    format!("look a {name} lol"),
+                    format!("who else got {name} pet"),
+                    "omg i got a pet".into(),
+                    "lol i have a pet now".into(),
                 ]
             } else if drops[&item] == crate::endgame::ORYX {
-                [
+                vec![
                     format!("oryx dropped {name} lol"),
                     format!("got {name} from oryx!!"),
                     format!("{name} from oryx :D"),
                 ]
             } else {
-                [
+                vec![
                     format!("got {name} :D"),
                     format!("{name}!!"),
                     format!("nice {name} drop"),
                 ]
             };
+            let pick = (seed ^ u64::from(item)) as usize % line.len();
             self.say(v, line[pick].clone(), "holiday drop announced");
         }
         self.held = Some((v.session.character, held));

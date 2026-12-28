@@ -396,7 +396,7 @@ async fn public_call(
                         "public call companion left view"
                     );
                 }
-                if text.starts_with("hexed;") {
+                if text == events::HEXED {
                     ensure!(
                         current.map.template.as_deref() == Some("mad-lab")
                             && current.character.conditions
@@ -405,7 +405,7 @@ async fn public_call(
                         "public call status ended"
                     );
                 }
-                if text == "blue water clears the green pool" {
+                if text == events::BLUE_WATER {
                     ensure!(
                         current.map.template.as_deref() == Some("mad-lab"),
                         "public call context changed"

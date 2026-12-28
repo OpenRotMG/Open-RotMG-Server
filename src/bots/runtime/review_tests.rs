@@ -245,7 +245,7 @@ async fn review_informational_event_calls_survive_planning_changes_and_reach_ent
                 .i32(0)
                 .u8(5)
                 .utf("")
-                .utf("hexed; need help")
+                .utf(events::HEXED)
                 .utf("");
             brain
                 .mind
@@ -273,9 +273,9 @@ async fn review_informational_event_calls_survive_planning_changes_and_reach_ent
             .unwrap()
             .unwrap();
         let text = if advice {
-            "blue water clears the green pool"
+            events::BLUE_WATER
         } else {
-            "hexed; need help"
+            events::HEXED
         };
         assert_eq!(initial.chat, Some(text));
         assert_eq!(initial.goal, Goal::Wait);
