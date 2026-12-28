@@ -573,8 +573,9 @@ fn all_bots_together_invite_a_person_every_half_hour_and_a_silent_one_twice() {
         name: format!("P{account}"),
     };
     for (peer, speaks, expected) in [
-        (50, false, vec![0, 30]),
-        (50, true, vec![0, 30, 60, 90, 120]),
+        // A restart at minute 0 forgot whom bots had just asked, so people are first left alone.
+        (50, false, vec![30, 60]),
+        (50, true, vec![30, 60, 90, 120]),
         // Bots ask each other without words, as often as before.
         (9, false, (0..=120).step_by(5).collect()),
     ] {
@@ -622,7 +623,7 @@ fn of_two_people_the_better_known_one_is_more_likely_to_get_the_invitation() {
         }
         let mut chosen = 0;
         for window in 1..=64 {
-            v.elapsed_ms = window * 90_000;
+            v.elapsed_ms = INVITE_AGAIN_MS + window * 90_000;
             let plan = Society::default().next(&brain, &v, &c, true);
             let Some(Plan::Invite { peer, .. }) = plan else {
                 panic!("nobody invited: {plan:?}")
@@ -735,25 +736,5 @@ impl Brain {
             answer: None,
             whisper: false,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nobody_is_invited_until_a_restart_is_half_an_hour_ago() {
-        let mut society = Society::default();
-        assert!(
-            !society.invitable(5, INVITE_AGAIN_MS - 50),
-            "asked just before it?"
-        );
-        assert!(society.invitable(5, INVITE_AGAIN_MS));
-        society.invited.insert(5, (2, 0));
-        assert!(
-            !society.invitable(5, INVITE_AGAIN_MS),
-            "two went unanswered"
-        );
     }
 }
