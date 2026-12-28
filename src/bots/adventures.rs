@@ -2,6 +2,9 @@ use super::*;
 
 use serde::Serialize;
 
+/// How long a person is left alone by all bots together after one asked them along.
+const INVITE_AGAIN_MS: u64 = 30 * 60_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Purpose {
@@ -131,6 +134,8 @@ pub(crate) struct Society {
     talking: BTreeMap<i32, (i32, u64)>,
     /// Each person's last offer that a bot took up.
     deals: BTreeMap<i32, Deal>,
+    /// Invitations each person got since they last said anything, and from when the next is welcome.
+    invited: BTreeMap<i32, (u8, u64)>,
     /// Bots that would walk out on whoever starts talking to them now.
     leaving: BTreeSet<i32>,
     pub(super) chatter: chatter::Stage,
@@ -148,6 +153,17 @@ impl Society {
     }
     pub(super) fn invites_person(&self, plan: &Plan) -> bool {
         matches!(plan, Plan::Invite { peer, .. } if !self.inhabitant(peer.account))
+    }
+    /// Live, Dec 28 2026: one silent person got 37 of 41 invitations in three hours.
+    fn invitable(&self, person: i32, now: u64) -> bool {
+        let invited = self.invited.get(&person);
+        invited.is_none_or(|(unanswered, next)| *unanswered < 2 && *next <= now)
+    }
+    /// This person said something in public or to a bot.
+    pub(crate) fn heard_from(&mut self, person: i32) {
+        if let Some((unanswered, _)) = self.invited.get_mut(&person) {
+            *unanswered = 0;
+        }
     }
     pub(super) fn talk(&mut self, person: i32, bot: i32, until: u64) {
         self.release(bot);
@@ -340,7 +356,9 @@ impl Society {
                         && !self.occupied(a)
                         && self.cooldown.get(&a).is_none_or(|until| *until <= now)
                         && (self.actors.contains(&a)
-                            || language && (brain.conversing(a, now) || brain.lingering(p.id, now)))
+                            || language
+                                && self.invitable(a, now)
+                                && (brain.conversing(a, now) || brain.lingering(p.id, now)))
                 }) && !self
                     .ignored
                     .get(&v.session.account)
@@ -394,6 +412,7 @@ impl Society {
         match plan {
             Plan::Invite { peer, .. } => ensure!(
                 !self.occupied(peer.account)
+                    && (self.inhabitant(peer.account) || self.invitable(peer.account, now))
                     && !self.offers.iter().any(|o| o.until > now
                         && [o.from.account, o.to.account]
                             .iter()
@@ -423,6 +442,11 @@ impl Society {
                     ?purpose,
                     "autonomous adventure offered"
                 );
+                if !self.inhabitant(peer.account) {
+                    let (unanswered, next) = self.invited.entry(peer.account).or_default();
+                    *unanswered += 1;
+                    *next = now + INVITE_AGAIN_MS;
+                }
                 self.offers.push(Offer {
                     from: owner,
                     to: peer,
@@ -532,6 +556,42 @@ impl Society {
         trip.until = trip.until.min(v.elapsed_ms + 10000);
         tracing::info!(account, ?peers, "autonomous adventure objective cleared");
         peers
+    }
+}
+#[cfg(test)]
+#[test]
+fn all_bots_together_invite_a_person_every_half_hour_and_a_silent_one_twice() {
+    const MINUTE: u64 = 60_000;
+    let member = |account| Member {
+        account,
+        name: format!("P{account}"),
+    };
+    for (peer, speaks, expected) in [
+        (50, false, vec![0, 30]),
+        (50, true, vec![0, 30, 60, 90, 120]),
+        // Bots ask each other without words, as often as before.
+        (9, false, (0..=120).step_by(5).collect()),
+    ] {
+        let mut society = Society::default();
+        society.actors.extend(1..10);
+        let mut asked = vec![];
+        for minute in (0..=120).step_by(5) {
+            let now = minute * MINUTE;
+            society.expire(now);
+            let owner = member(1 + minute as i32 / 5 % 8);
+            let plan = Plan::Invite {
+                peer: member(peer),
+                purpose: Purpose::Equipment,
+            };
+            if society.validate(owner.account, &plan, now).is_ok() {
+                society.apply(owner, plan, false, now);
+                asked.push(minute);
+                if speaks {
+                    society.heard_from(peer);
+                }
+            }
+        }
+        assert_eq!(asked, expected, "speaks: {speaks}");
     }
 }
 #[cfg(test)]

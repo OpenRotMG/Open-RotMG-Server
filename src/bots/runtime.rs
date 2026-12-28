@@ -1346,7 +1346,11 @@ pub(super) async fn launch(
                             && let Some(online @ (_, account, ..)) = app.world.directory({ let sender = sender.clone(); move |d| Ok(d.online(&sender)) }).await?
                             && !app.society.lock().expect("adventure registry poisoned").inhabitant(account)
                         {
-                            let friend = app.society.lock().expect("adventure registry poisoned").friend(view.session.account, account);
+                            let friend = {
+                                let mut society = app.society.lock().expect("adventure registry poisoned");
+                                society.heard_from(account);
+                                society.friend(view.session.account, account)
+                            };
                             let peer = conversation::Peer::online(&view, sender, online);
                             Some(brain.whisper_request(&text, &peer, &view, &app.content, friend)?)
                         } else { addressed };

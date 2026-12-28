@@ -2143,6 +2143,13 @@ async fn handle_inner(
                 let said = text.clone();
                 match a.world.directory(move |d| d.chat(id, said, received)).await {
                     Ok(()) => {
+                        if !text.starts_with('/')
+                            && let Some(owner) = account
+                        {
+                            let mut society =
+                                a.society.lock().expect("adventure registry poisoned");
+                            society.heard_from(owner.id);
+                        }
                         if let Some(service) = &a.dialogue {
                             service.translate_trade(a.world.clone(), a.content.clone(), id, text);
                         }

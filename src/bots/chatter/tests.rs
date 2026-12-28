@@ -406,18 +406,15 @@ fn every_kind_of_event_is_noticed_with_its_own_facts() {
 }
 
 #[test]
-fn an_exchange_ends_when_its_fact_company_or_safety_is_gone_or_a_person_speaks() {
+fn an_exchange_ends_when_its_fact_or_company_is_gone_or_a_person_speaks() {
     type Change = fn(&mut Crowd);
-    let cases: [(&str, Change); 5] = [
+    let cases: [(&str, Change); 4] = [
         ("no_longer_true", |crowd| {
             crowd.views[0].character.items.fill(-1)
         }),
         ("out_of_range", |crowd| {
             crowd.views[1].position.x += 40.;
             crowd.views[2].position.x += 40.;
-        }),
-        ("busy_or_in_danger", |crowd| {
-            crowd.views[0].character.hp = 100
         }),
         ("opener_gone", |crowd| crowd.views[0].session.character = 77),
         ("person_spoke", |crowd| {
@@ -467,6 +464,26 @@ fn a_fight_delays_a_line_only_until_it_would_be_stale() {
         crowd.views[0].objects.push(object(901, 0x678, position));
         assert_eq!(crowd.run(seconds), []);
         crowd.views[0].objects.retain(|o| o.id != 901);
+        assert_eq!(crowd.run(20).len(), lines, "after {seconds} s of fighting");
+    }
+}
+
+#[test]
+fn a_fight_delays_an_answer_only_until_it_would_be_stale() {
+    for (seconds, lines) in [(6, 1), (14, 0)] {
+        let mut crowd = Crowd::new(2);
+        crowd.play(
+            r#"[{"id":"loot","on":"loot","turns":[{"by":"opener","say":["{item}"]},{"by":"other","say":["gz"]}]}]"#,
+        );
+        crowd.loot(0, ATT);
+        while crowd.tick().is_empty() {}
+        for v in &mut crowd.views {
+            v.objects.push(object(901, 0x678, v.position));
+        }
+        assert_eq!(crowd.run(seconds), []);
+        for v in &mut crowd.views {
+            v.objects.retain(|o| o.id != 901);
+        }
         assert_eq!(crowd.run(20).len(), lines, "after {seconds} s of fighting");
     }
 }

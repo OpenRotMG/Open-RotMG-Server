@@ -827,10 +827,7 @@ impl Stage {
         });
         self.end_where("stale", now, |p| now >= p.expires);
         if !calm {
-            // Before its first line an opener may still find a safe moment.
-            self.end_where("busy_or_in_danger", now, |p| {
-                p.turn > 0 && p.cast.values().any(|a| *a == account)
-            });
+            // Its line can wait for a safe moment until it is stale: ending here left 5 of 6 openers in Realms unanswered.
             return Ok(None);
         }
         if let Some(i) = self.speaking(account) {
