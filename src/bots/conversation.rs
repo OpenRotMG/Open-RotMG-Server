@@ -259,6 +259,8 @@ impl Brain {
         }
         let lines = if meaning == Meaning::WhoAreYou && !memories.is_empty() {
             &memories[..1]
+        } else if meaning == Meaning::WhoAreYou && text.to_lowercase().contains("remember") {
+            &["nah", "should i", "nope", "not rly", "no lol", "from where"][..]
         } else {
             answers(intent, meaning)
         };
@@ -928,6 +930,20 @@ mod tests {
         assert_eq!(told(&v, &following), "you are following Jo");
         v.character.hp /= 2;
         assert_eq!(told(&v, &|_| {}), "you are hurt");
+    }
+
+    #[test]
+    fn a_forgotten_person_is_not_told_who_the_bot_is() {
+        let (_, v) = quest_tests::fixture();
+        let mut brain = Brain::new(ARCHETYPES[0], &v);
+        for _ in 0..50 {
+            let answer = brain.plain_answer("remember me", &[Intent::Talk], &[]);
+            let reply = answer.unwrap().reply.to_lowercase();
+            assert!(
+                !["nobody lol", "who r u", "idk u"].contains(&reply.as_str()),
+                "{reply}"
+            );
+        }
     }
 
     #[test]
