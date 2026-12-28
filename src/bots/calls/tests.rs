@@ -345,7 +345,7 @@ fn a_caller_holds_the_door_for_whoever_is_coming_and_goes_in_without_them_otherw
         name: "Rue".into(),
         position: Pos { x, y: 10.5 },
     };
-    let (start, society) = (v.time_ms, adventures::Society::default());
+    let (start, mut society) = (v.time_ms, adventures::Society::default());
     // What Rue says, where Rue is ten seconds later, and whether the caller has gone in by then.
     for (lines, x, entered) in [
         (vec![], 100., true),
@@ -358,11 +358,22 @@ fn a_caller_holds_the_door_for_whoever_is_coming_and_goes_in_without_them_otherw
         let mut b = Brain::new(ARCHETYPES[1], &v);
         b.portal = Some((2, v.time_ms + 4000));
         for line in &lines {
-            b.hold_door(50, line, &v, &society);
+            let mut out = wire::Writer::new();
+            out.utf("Rue").i32(50).i32(0).u8(5).utf("");
+            out.utf(line).utf("");
+            let packet = Packet {
+                id: wire::TEXT,
+                body: out.0,
+            };
+            b.dialogue_request(&packet, &v, &c, &mut society).unwrap();
         }
         v.time_ms += 10_000;
         v.player_markers = vec![marker(x)];
         b.meet_guest(&v);
+        assert!(
+            !entered || !b.chatting(v.elapsed_ms),
+            "{lines:?}: talk keeps the caller out"
+        );
         let journey = crate::bots::quest_tests::adventure(&mut b, &v, &c).journey;
         assert_eq!(
             matches!(journey, Some(Journey::Portal(2))),

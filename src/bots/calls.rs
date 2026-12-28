@@ -20,7 +20,8 @@ const RUNS: &[(u16, i32)] = &[
     (crate::dungeon::tomb::PORTAL, 0xae9),
 ];
 /// How long a caller holds the door for someone who said they were coming.
-const HOLD_MS: u64 = 40_000;
+/// Dungeon portals close after 30 seconds, some of which have already passed.
+const HOLD_MS: u64 = 20_000;
 /// One train caller is enough for a Realm.
 const TRAIN_QUIET_MS: u64 = 900_000;
 
@@ -166,6 +167,9 @@ impl Brain {
         }
         true
     }
+    pub(super) fn holding_door(&self) -> bool {
+        self.calls.guest.is_some()
+    }
     fn remark(&mut self, v: &PlayerView, lines: &[&str]) {
         let line = lines[self.rng.gen_range(0..lines.len())];
         let shouts = phrases::Habits::of(self.profile.identity).shouts;
@@ -178,6 +182,7 @@ impl Brain {
     }
     fn enter_now(&mut self, v: &PlayerView, reason: &'static str) {
         self.calls.guest = None;
+        self.stop_chatting(v.elapsed_ms);
         if let Some((_, until)) = &mut self.portal {
             *until = v.time_ms;
         }
@@ -188,16 +193,21 @@ impl Brain {
         );
     }
     pub(super) fn meet_guest(&mut self, v: &PlayerView) {
-        let Some(guest) = self.calls.guest else {
+        let (Some(guest), Some((portal, until))) = (self.calls.guest, self.portal) else {
             return;
         };
+        if !v.objects.iter().any(|o| o.id == portal && o.usable) {
+            self.enter_now(v, "door_closed");
+            self.remark(v, &["it closed", "aw it closed", "too late it closed"]);
+            return;
+        }
         match v.player_markers.iter().find(|m| m.id == guest) {
             None => self.enter_now(v, "guest_left"),
             Some(m) if m.position.distance(v.position) <= 4. => {
                 self.enter_now(v, "guest_arrived");
                 self.remark(v, &["go", "lets go", "k go"]);
             }
-            Some(_) if self.portal.is_none_or(|(_, until)| v.time_ms >= until) => {
+            Some(_) if v.time_ms >= until => {
                 self.enter_now(v, "guest_late");
             }
             Some(_) => {}

@@ -409,6 +409,12 @@ impl Brain {
             .as_ref()
             .is_some_and(|t| t.until > now + LULL - ATTENTION)
     }
+    /// Something else needs doing now; the exchange can still be picked up on the way.
+    pub(super) fn stop_chatting(&mut self, now: u64) {
+        if let Some(talk) = &mut self.conversation {
+            talk.until = talk.until.min(now + LULL - ATTENTION);
+        }
+    }
     pub(super) fn conversing(&self, account: i32, now: u64) -> bool {
         self.conversation
             .as_ref()
@@ -443,7 +449,7 @@ impl Brain {
                 .or_else(|| {
                     self.conversation
                         .as_ref()
-                        .filter(|t| t.until > now && !broadcast(&line.text))
+                        .filter(|t| t.until > now + LULL - ATTENTION && !broadcast(&line.text))
                         .map(|t| (t.account, t.name.clone()))
                 });
             if let Some((account, name)) = partner {
@@ -461,6 +467,9 @@ impl Brain {
         if self.hold_door(line.actor, &line.text, v, society) {
             let guest = v.player_markers.iter().find(|m| m.id == line.actor);
             let guest = guest.context("door held for nobody")?;
+            if !self.holding_door() {
+                return Ok(None);
+            }
             Conversation::add(
                 &mut self.conversation,
                 (guest.account, &guest.name),
