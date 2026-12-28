@@ -7,6 +7,8 @@ use social::{
 
 /// An exchange is over after this long without a line.
 const LULL: u64 = 45_000;
+/// How long this player stands around for the next line.
+const ATTENTION: u64 = 12_000;
 const TURNS: usize = 8;
 
 pub(super) const VOICE: &str = r#"You are a real player of the online game Realm of the Mad God in 2012, typing in game chat while you play. You get facts about yourself, what you remember about the person talking, and the chat so far. Their last line was just said near you. Decide what you do and what you type.
@@ -348,6 +350,12 @@ impl Brain {
         self.company
             .get(&person)
             .is_some_and(|since| now.saturating_sub(*since) >= 8000)
+    }
+    /// Nobody walks off while someone is still talking to them.
+    pub(super) fn chatting(&self, now: u64) -> bool {
+        self.conversation
+            .as_ref()
+            .is_some_and(|t| t.until > now + LULL - ATTENTION)
     }
     pub(super) fn conversing(&self, account: i32, now: u64) -> bool {
         self.conversation

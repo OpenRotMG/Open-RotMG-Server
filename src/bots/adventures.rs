@@ -79,8 +79,6 @@ pub(super) struct Offer {
     pub to: Member,
     pub purpose: Purpose,
     pub until: u64,
-    /// `None` for an invitation settled without wording; its answer stays silent too.
-    pub text: Option<String>,
     pub(super) answer_started: bool,
 }
 #[derive(Clone, Debug)]
@@ -228,7 +226,7 @@ impl Society {
             let plan = Plan::Answer(o.clone());
             if o.purpose == Purpose::Speed && brain.prefers_godlands(v) {
                 let owner = o.to.clone();
-                self.apply(owner, plan, false, None, now);
+                self.apply(owner, plan, false, now);
                 return None;
             }
             return Some(plan);
@@ -355,21 +353,13 @@ impl Society {
         }
         Ok(())
     }
-    pub(super) fn apply(
-        &mut self,
-        owner: Member,
-        plan: Plan,
-        joined: bool,
-        text: Option<String>,
-        now: u64,
-    ) {
+    pub(super) fn apply(&mut self, owner: Member, plan: Plan, joined: bool, now: u64) {
         match plan {
             Plan::Invite { peer, purpose } => {
                 tracing::info!(
                     account = owner.account,
                     peer = peer.account,
                     ?purpose,
-                    ?text,
                     "autonomous adventure offered"
                 );
                 self.offers.push(Offer {
@@ -377,7 +367,6 @@ impl Society {
                     to: peer,
                     purpose,
                     until: now + 60000,
-                    text,
                     answer_started: false,
                 });
             }
@@ -433,7 +422,7 @@ impl Society {
                 ready,
                 "adventure plan settled without wording"
             );
-            self.apply(owner, plan, ready, None, v.elapsed_ms);
+            self.apply(owner, plan, ready, v.elapsed_ms);
         }
     }
     pub(super) fn remember(&mut self, account: i32, peer: i32) -> bool {
@@ -534,7 +523,6 @@ fn godlands_farmer_does_not_start_or_accept_a_speed_outing() {
             purpose: Purpose::Speed,
         },
         false,
-        None,
         v.elapsed_ms,
     );
     assert!(society.next(&brain, &v, &c, false).is_none());

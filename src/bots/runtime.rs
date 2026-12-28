@@ -1269,10 +1269,10 @@ pub(super) async fn launch(
                         continue;
                     };
                     if brain.activity == Activity::Survive { ready_reply = None; decision.chat = None; }
-                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(_, reply, _)| reply.wordless()) {
-                        if let Err(error) = dialogue::act(&app, &mut brain, &request, &reply, &view) {
-                            tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published");
-                        }
+                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(_, reply, _)| reply.wordless())
+                        && let Err(error) = dialogue::act(&app, &mut brain, &request, &reply, &view)
+                    {
+                        tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published");
                     }
                     if let Some((request, reply, request_id)) = ready_reply.take() {
                         let validation = brain.validate_dialogue(&request, &reply, &view);

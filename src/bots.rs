@@ -1935,7 +1935,8 @@ impl Brain {
             || self
                 .offered
                 .as_ref()
-                .is_some_and(|o| o.until > v.elapsed_ms))
+                .is_some_and(|o| o.until > v.elapsed_ms)
+            || self.agreement.is_none() && self.chatting(v.elapsed_ms))
             && peaceful(&s.enemies, v.position)
         {
             self.destination = None;

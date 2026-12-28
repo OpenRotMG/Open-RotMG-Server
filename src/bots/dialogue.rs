@@ -775,7 +775,7 @@ pub(super) async fn publish(
             if let Some(plan) = plan
                 && (joined || matches!(reply_intent, Intent::Invite | Intent::Decline))
             {
-                state.apply(owner, plan, joined, Some(text), now);
+                state.apply(owner, plan, joined, now);
             }
             Ok(true)
         })
