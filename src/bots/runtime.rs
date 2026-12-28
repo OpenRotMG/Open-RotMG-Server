@@ -1167,11 +1167,11 @@ pub(super) async fn launch(
                             social::MarketUptake::PendingCommit => { deferred_market=Some((packet,received_view)); break; },
                             social::MarketUptake::Unrelated => {},
                         }
-                        let addressed = if app.dialogue.is_some() {
+                        let addressed = {
                             let mut society = app.society.lock().expect("adventure registry poisoned");
                             brain.dialogue_request(&packet, &view, &app.content, &mut society)?
-                        } else { None };
-                        if let Some(request) = addressed {
+                        };
+                        if let Some(mut request) = addressed {
                             // A rate-limited correction must still invalidate the older promise.
                             dialogue::supersede(&mut pending, &request);
                             if let Some((old, _, _)) = &ready_reply
@@ -1179,18 +1179,22 @@ pub(super) async fn launch(
                                 ready_reply = None;
                                 if brain.composing(composer::Source::Dialogue).is_some() { brain.close_composition(&app, false).await?; }
                             }
+                            // The body goes first: whoever says "follow me" is already walking off.
+                            if let Some(mut reply) = request.answer.take() {
+                                heard = None;
+                                match dialogue::act(&app, &mut brain, &request, &reply, &view) {
+                                    Ok(()) => { reply.intent = dialogue::Intent::Talk; ready_reply = Some((request, reply, "plain".into())); }
+                                    Err(error) => tracing::info!(player=id,%error,"plain command came too late"),
+                                }
+                                continue;
+                            }
+                            if app.dialogue.is_none() { continue; }
                             if let Some(old) = heard.replace(request).filter(|old| Some(old.speaker) != heard.as_ref().map(|r| r.speaker)) {
                                 dialogue::skipped(&old, None, "someone_else_spoke");
                             }
                             continue;
                         }
-                        if brain.receive(packet, &view, app.dialogue.is_none(), &app.content)? {
-                            if brain.draft.is_none() {
-                                let _ = brain.compose(&app, &view, composer::Source::Call, "omw").await?;
-                                brain.call_goal = brain.companion.map(Goal::Follow);
-                            }
-                            tracing::info!(player=id, companion=brain.companion, "visible invitation accepted");
-                        }
+                        brain.receive(packet, &view, &app.content)?;
                     }
                     if deferred_market.is_some() {
                         stop_inputs(&app, id).await?;
@@ -1200,12 +1204,11 @@ pub(super) async fn launch(
                     // People split one thought over several lines; answer once they stop typing.
                     if pending.is_none() && ready_reply.is_none()
                         && last_dialogue.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
-                        && let Some(mut request) = heard.take_if(|r| r.created.elapsed() >= Duration::from_millis(700))
+                        && let Some(request) = heard.take_if(|r| r.created.elapsed() >= Duration::from_millis(700))
                         && let Some(service) = &app.dialogue
                     {
                         last_dialogue = Some(std::time::Instant::now());
-                        if let Some(reply) = request.answer.take() { ready_reply = Some((request, reply, "plain".into())); }
-                        else { pending = Some(dialogue::Pending::start(service.clone(), request, profile)); }
+                        pending = Some(dialogue::Pending::start(service.clone(), request, profile));
                     }
                     if heard.is_none() && pending.is_none() && ready_reply.is_none() && brain.mind.market.outgoing.is_none() && brain.mind.market.bargain.as_ref().is_none_or(|b|b.resolution.is_some()) {
                         let speaking=app.dialogue.clone().filter(|service|service.automatic_available());
@@ -1267,9 +1270,9 @@ pub(super) async fn launch(
                     };
                     if brain.activity == Activity::Survive { ready_reply = None; decision.chat = None; }
                     if let Some((request, reply, request_id)) = ready_reply.take_if(|(_, reply, _)| reply.wordless()) {
-                        let validation = brain.validate_dialogue(&request, &reply, &view);
-                        if validation.is_ok() { brain.apply_dialogue(&request, &reply, &view); }
-                        tracing::info!(request=%request_id,player=id,intent=?reply.intent,error=?validation.err(),"bot dialogue answered without words");
+                        if let Err(error) = dialogue::act(&app, &mut brain, &request, &reply, &view) {
+                            tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published");
+                        }
                     }
                     if let Some((request, reply, request_id)) = ready_reply.take() {
                         let validation = brain.validate_dialogue(&request, &reply, &view);

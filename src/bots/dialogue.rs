@@ -793,6 +793,26 @@ pub(super) async fn publish(
     Ok(published)
 }
 
+/// Acts on a settled intention that needs no published line.
+pub(super) fn act(
+    app: &crate::server::App,
+    brain: &mut Brain,
+    request: &Request,
+    reply: &Reply,
+    v: &PlayerView,
+) -> Result<()> {
+    brain.validate_dialogue(request, reply, v)?;
+    brain.apply_dialogue(request, reply, v);
+    if reply.intent == Intent::Leave {
+        app.society
+            .lock()
+            .expect("adventure registry poisoned")
+            .leave(v.session.account);
+    }
+    tracing::info!(player=v.session.player,speaker=request.speaker,intent=?reply.intent,"bot dialogue acted on");
+    Ok(())
+}
+
 impl Brain {
     pub(super) fn dialogue_allowed(&self, v: &PlayerView, name: &str) -> Vec<Intent> {
         let mut allowed = vec![Intent::Talk, Intent::Decline];

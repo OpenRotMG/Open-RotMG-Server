@@ -514,15 +514,9 @@ impl Brain {
             performance: Arc::default(),
         }
     }
-    fn receive(
-        &mut self,
-        packet: Packet,
-        view: &PlayerView,
-        legacy_invitations: bool,
-        content: &Content,
-    ) -> Result<bool> {
+    fn receive(&mut self, packet: Packet, view: &PlayerView, content: &Content) -> Result<()> {
         if packet.id != wire::TEXT {
-            return Ok(false);
+            return Ok(());
         }
         let mut r = Reader::new(&packet.body);
         let name = r.utf()?;
@@ -538,21 +532,7 @@ impl Brain {
             self.holiday
                 .heard(view, actor, &text, persona::seed(self.profile.identity));
         }
-        if legacy_invitations
-            && actor > 0
-            && actor != self.session.1
-            && recipient.is_empty()
-            && view
-                .objects
-                .iter()
-                .any(|o| o.id == actor && o.hp > 0 && !o.equipped.is_empty())
-            && text.eq_ignore_ascii_case(&format!("{} follow me", self.mind.market.name.as_str()))
-        {
-            self.companion = Some(actor);
-            self.invitation_until = view.time_ms + 60000;
-            return Ok(true);
-        }
-        Ok(false)
+        Ok(())
     }
 
     fn navigation_grid(&mut self, v: &PlayerView, content: &Content, avoid: &[Pos]) -> Arc<Grid> {

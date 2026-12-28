@@ -11,7 +11,9 @@ assert(after!==undefined,'Set EXPECT=before (names required) or EXPECT=after (fo
 assert(process.argv.includes('--bot-llm'),'Run this case with --bot-llm; its provider is a local stub');
 
 const bot='Cody',wait=bot+' wait here a sec',follow='ok follow me',release='nvm go do ur thing';
-const answers=new Map([[wait,['wait','k']],[follow,['follow','k coming']],[release,['leave','k cya']]]),asked=[];
+// Banter needs the provider; before this feature so did the three commands.
+const joke=bot+' u think a straw has 1 hole or 2',retort='so pants have 4';
+const answers=new Map([[wait,['wait','k']],[follow,['follow','k coming']],[release,['leave','k cya']],[joke,['talk','2']],[retort,['talk','whered u get those pants']]]),asked=[];
 const model='nvidia/nemotron-3.5-lightning-free';
 const provider=createServer(async(request,response)=>{
   let body='';for await(const chunk of request)body+=chunk;
@@ -91,24 +93,28 @@ export async function run(game){
       meeting=(await act('0-approach-'+i,game,[{keys,duration_ms:Math.round(Math.hypot(dx,dy)*95)},idle(400)])).at(-1);
     }
     game.check('the player walks up to the bot',apart(meeting.bot,meeting.player)<8);
+    await act('0-joke',game,[say(joke),idle(5500)]);
+    await act('0-retort',game,[say(retort),idle(5500)]);
+    if(after)game.check('the second line reaches the provider with the whole exchange',asked.some(a=>a.line===retort&&a.content.includes(`: ${joke}\n${bot}: 2\n`)&&a.content.includes(`: ${retort}`))&&trace.said.some(s=>s.text.toLowerCase()==='whered u get those pants'));
+    else game.check('BEFORE: the retort gets no answer',requests(retort)===0);
     await act('1-wait',game,[say(wait),idle(5500)]);
     const held=await act('1-holds',game,[idle(6000)]);
-    game.check('the named request reached the provider and the bot answered k',requests(wait)===1&&trace.said.some(s=>s.text==='k'));
+    game.check('the bot answers the request to wait',requests(wait)===(after?0:1)&&trace.said.some(s=>s.step.startsWith('1-')));
     game.check('the bot stands still for six seconds after agreeing to wait',moved(held)<.5);
 
     // Pure south on the default 45 degree camera; past 12 tiles the bot drops a reply it is still typing.
     const followed=await act('2-follow',game,[say(follow),{keys:['a','s'],duration_ms:800},idle(6700)]),end=followed.at(-1);
     trace.follow={requested:requests(follow),playerWalked:apart(end.player,followed[0].player),botWalked:moved(followed),finalGap:apart(end.bot,end.player)};await save();
     game.check('the player walks about ten tiles away',trace.follow.playerWalked>7&&trace.follow.playerWalked<11);
-    if(after)game.check('without its name repeated, the bot comes along',trace.follow.requested===1&&trace.follow.botWalked>4&&trace.follow.finalGap<5);
+    if(after)game.check('without its name repeated, the bot comes along',trace.follow.requested===0&&trace.follow.botWalked>4&&trace.follow.finalGap<5);
     else game.check('BEFORE: the unnamed follow-up is ignored and the bot stays put, still in earshot',trace.follow.requested===0&&trace.follow.botWalked<.5&&trace.follow.finalGap>7&&trace.follow.finalGap<12);
 
     // Said while the bot still has its agreement: afterwards it leaves for the Realm by itself.
     const crowd=await act('3-bystander',bystander,[say(stray),{keys:['a','s'],duration_ms:700},idle(4500)]);
     game.check('a bystander talking to somebody else never moves the bot',requests(stray)===0&&moved(crowd)<1&&!trace.server.some(e=>e.step==='3-bystander'&&e.message.startsWith('bot dialogue')));
 
-    const freed=await act('4-release',game,[say(release),idle(4300)]),left=trace.server.some(e=>e.step==='4-release'&&e.message==='bot dialogue intention applied'&&e.intent==='Leave');
-    if(after)game.check('nvm releases the bot',requests(release)===1&&left&&!/^(Follow|Gather)/.test(freed.at(-1).goal));
+    const freed=await act('4-release',game,[say(release),idle(4300)]),left=trace.server.some(e=>e.step==='4-release'&&e.intent==='Leave');
+    if(after)game.check('nvm releases the bot',requests(release)===0&&left&&!/^(Follow|Gather)/.test(freed.at(-1).goal));
     else game.check('BEFORE: the bot never hears nvm and keeps holding',requests(release)===0&&!left&&moved(freed)<.5);
     game.check('the provider was asked nothing unexpected',asked.every(a=>a.line));
   }finally{
