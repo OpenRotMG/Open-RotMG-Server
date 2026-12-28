@@ -476,6 +476,13 @@ impl Brain {
             talk.until = talk.until.min(now + LULL - ATTENTION);
         }
     }
+    /// A person whose answer will not come is free for another bot.
+    pub(super) fn give_up(&self, request: &dialogue::Request, society: &mut adventures::Society) {
+        let spoken = self.conversation.as_ref();
+        if !request.whisper && spoken.is_some_and(|t| t.name == request.name) {
+            society.release(self.mind.account);
+        }
+    }
     pub(super) fn conversing(&self, account: i32, now: u64) -> bool {
         self.conversation
             .as_ref()

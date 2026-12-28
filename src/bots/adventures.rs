@@ -134,7 +134,12 @@ impl Society {
         matches!(plan, Plan::Invite { peer, .. } if !self.inhabitant(peer.account))
     }
     pub(super) fn talk(&mut self, person: i32, bot: i32, until: u64) {
+        self.release(bot);
         self.talking.insert(person, (bot, until));
+    }
+    /// Lets another bot answer whoever this one was talking with.
+    pub(super) fn release(&mut self, bot: i32) {
+        self.talking.retain(|_, (b, _)| *b != bot);
     }
     pub(super) fn partner(&self, person: i32, now: u64) -> Option<i32> {
         self.talking
@@ -153,7 +158,7 @@ impl Society {
         self.friends.remove(&account);
         self.ignored.remove(&account);
         self.cooldown.remove(&account);
-        self.talking.retain(|_, (bot, _)| *bot != account);
+        self.release(account);
         self.yielding.remove(&account);
         self.chatter.forget(account);
     }

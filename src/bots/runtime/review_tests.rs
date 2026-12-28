@@ -602,3 +602,52 @@ async fn a_private_message_gets_a_private_answer_that_remembers_the_sender() {
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn a_reply_lost_to_danger_is_logged_and_frees_the_person() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let (_owner, id, _output, mut brain) = tests::actor(&app, "fighter", "Trader", [-1; 8]).await;
+    let (_peer_owner, peer, _heard, _) = tests::actor(&app, "asker", "Peer", [-1; 8]).await;
+    let view = step(&app, id).await;
+    brain.holiday.humans = [peer].into();
+    let account = view.objects.iter().find(|o| o.id == peer).unwrap();
+    let account = account.account.unwrap();
+    let mut out = wire::Writer::new();
+    out.utf("Peer").i32(peer).i32(0).u8(5).utf("");
+    out.utf("Trader u ok").utf("");
+    let packet = Packet {
+        id: wire::TEXT,
+        body: out.0,
+    };
+    let request = brain.dialogue_request(
+        &packet,
+        &view,
+        &app.content,
+        &mut app.society.lock().unwrap(),
+    );
+    let partner = || {
+        let society = app.society.lock().unwrap();
+        society.partner(account, view.elapsed_ms)
+    };
+    assert_eq!(partner(), Some(brain.mind.account));
+    let reply = dialogue::Reply {
+        intent: dialogue::Intent::Talk,
+        reply: "ye".into(),
+    };
+    let mut ready = Some((request.unwrap().unwrap(), reply, "lost".into()));
+    let log = dir.join("dropped.log");
+    let logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(std::fs::File::create(&log).unwrap()))
+            .finish(),
+    );
+    drop_reply(&app, &brain, &mut ready, "danger");
+    drop(logs);
+    assert_eq!((ready.is_none(), partner()), (true, None));
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.contains("request=\"lost\"") && logged.contains("reason=\"danger\""));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
