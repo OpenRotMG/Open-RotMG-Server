@@ -1167,10 +1167,10 @@ pub(super) async fn launch(
                             social::MarketUptake::PendingCommit => { deferred_market=Some((packet,received_view)); break; },
                             social::MarketUptake::Unrelated => {},
                         }
-                        let addressed = {
+                        let addressed = if packet.id == wire::TEXT {
                             let mut society = app.society.lock().expect("adventure registry poisoned");
                             brain.dialogue_request(&packet, &view, &app.content, &mut society)?
-                        };
+                        } else { None };
                         if let Some(mut request) = addressed {
                             // A rate-limited correction must still invalidate the older promise.
                             dialogue::supersede(&mut pending, &request);
