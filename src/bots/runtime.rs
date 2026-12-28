@@ -852,6 +852,7 @@ async fn continue_selected(
 }
 
 pub async fn start(app: &App) -> Result<()> {
+    std::sync::LazyLock::force(&chatter::SCENES);
     director::start(app).await
 }
 pub(super) async fn start_test_persona(
@@ -1158,6 +1159,9 @@ pub(super) async fn launch(
                     brain.holiday.observe(&view, &app.content, persona::seed(brain.profile.identity));
                     while let Some((packet, received_view)) = deferred_market.take().or_else(||output.try_recv().ok().map(|p|(p,view.clone()))) {
                         app.cctv.heard(name.as_str(), id, &packet)?;
+                        if packet.id == wire::TEXT {
+                            app.society.lock().expect("adventure registry poisoned").chatter.hear(&packet, &received_view, &brain.holiday.humans)?;
+                        }
                         let settled_view = if matches!(packet.id,12|23|67) { Some(app.world.player_view(id).await?) } else { None };
                         let social_view = settled_view.as_ref().unwrap_or(&received_view);
                         let event_before = brain.mind.events.clone();
@@ -1340,6 +1344,8 @@ pub(super) async fn launch(
                         Some(hash)
                     } else { None };
                     public_call(&app, &mut brain, &view, &decision).await?;
+                    let free = heard.is_none() && pending.is_none() && ready_reply.is_none() && !brain.chatting(view.elapsed_ms);
+                    chatter::perform(&app, &mut brain, &view, &decision, free).await?;
                     if brain.draft.is_some() {
                         decision.movement = None; decision.aim = None; decision.item = None; decision.journey = None;
                     }

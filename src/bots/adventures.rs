@@ -117,6 +117,7 @@ pub(crate) struct Society {
     pub(super) yielding: BTreeSet<i32>,
     /// The bot each person is talking with, so only one of them answers.
     talking: BTreeMap<i32, (i32, u64)>,
+    pub(super) chatter: chatter::Stage,
 }
 impl Society {
     pub(super) fn register(&mut self, account: i32, lists: crate::store::AccountLists) {
@@ -154,6 +155,7 @@ impl Society {
         self.cooldown.remove(&account);
         self.talking.retain(|_, (bot, _)| *bot != account);
         self.yielding.remove(&account);
+        self.chatter.forget(account);
     }
     pub(super) fn leave(&mut self, account: i32) {
         self.offers

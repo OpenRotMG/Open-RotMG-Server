@@ -6,6 +6,7 @@ pub(super) enum Source {
     Market,
     Gift,
     Call,
+    Chatter,
 }
 
 pub(super) struct Draft {

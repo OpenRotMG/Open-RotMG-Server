@@ -17,6 +17,7 @@ pub(crate) mod adventures;
 mod calls;
 pub(crate) mod cctv;
 mod cellar;
+mod chatter;
 mod combat;
 mod composer;
 mod conversation;
