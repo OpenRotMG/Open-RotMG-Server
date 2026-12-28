@@ -117,6 +117,8 @@ pub(crate) struct Society {
     pub(super) yielding: BTreeSet<i32>,
     /// The bot each person is talking with, so only one of them answers.
     talking: BTreeMap<i32, (i32, u64)>,
+    /// Bots that would walk out on whoever starts talking to them now.
+    leaving: BTreeSet<i32>,
     pub(super) chatter: chatter::Stage,
 }
 impl Society {
@@ -141,6 +143,16 @@ impl Society {
     pub(super) fn release(&mut self, bot: i32) {
         self.talking.retain(|_, (b, _)| *b != bot);
     }
+    pub(super) fn set_leaving(&mut self, bot: i32, leaving: bool) {
+        if leaving {
+            self.leaving.insert(bot);
+        } else {
+            self.leaving.remove(&bot);
+        }
+    }
+    pub(super) fn leaving(&self, bot: i32) -> bool {
+        self.leaving.contains(&bot)
+    }
     pub(super) fn partner(&self, person: i32, now: u64) -> Option<i32> {
         self.talking
             .get(&person)
@@ -159,6 +171,7 @@ impl Society {
         self.ignored.remove(&account);
         self.cooldown.remove(&account);
         self.release(account);
+        self.leaving.remove(&account);
         self.yielding.remove(&account);
         self.chatter.forget(account);
     }

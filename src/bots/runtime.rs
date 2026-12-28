@@ -1115,6 +1115,7 @@ pub(super) async fn launch(
                         let mut society=app.society.lock().expect("adventure registry poisoned");
                         brain.group=society.group(account,view.elapsed_ms);
                         brain.offered=society.outgoing(account,view.elapsed_ms);
+                        society.set_leaving(account,brain.leaving(&view));
                     }
                     let observed_phase=brain.group.as_ref().map_or(adventures::Phase::Seeking,|g|g.phase(&view));
                     if observed_phase!=phase {tracing::info!(account,?observed_phase,"autonomous adventure phase changed");phase=observed_phase;}
@@ -1376,10 +1377,13 @@ pub(super) async fn launch(
                         Some(hash)
                     } else { None };
                     public_call(&app, &mut brain, &view, &decision).await?;
-                    let free = heard.is_none() && pending.is_none() && ready_reply.is_none() && !brain.chatting(view.elapsed_ms);
+                    let answering = heard.is_some() || pending.is_some() || ready_reply.is_some();
+                    let free = !answering && !brain.chatting(view.elapsed_ms);
                     chatter::perform(&app, &mut brain, &view, &decision, free).await?;
                     if brain.draft.is_some() {
                         decision.movement = None; decision.aim = None; decision.item = None; decision.journey = None;
+                    } else if answering && brain.activity != Activity::Survive {
+                        decision.journey = None;
                     }
                     if !brain.decision_logged || decision.goal != brain.goal {
                         tracing::info!(account,character=view.session.character,world=view.session.world,player=id,name=name.as_str(),tick=view.tick,hp=view.character.hp,

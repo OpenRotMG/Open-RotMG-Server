@@ -607,13 +607,14 @@ impl Brain {
         let partner = society.partner(account, now);
         let continued = partner == Some(me) && self.conversing(account, now);
         let distance = peer.position.distance(v.position);
-        // Someone talking to nobody in particular gets the closest bot, unless other people are around.
+        // Someone talking to nobody in particular gets the closest bot free to stay, unless other people are around.
         let approached = partner.is_none()
+            && !society.leaving(me)
             && distance <= 5.
             && !v.objects.iter().any(|p| {
                 p.id != peer.id
                     && p.hp > 0
-                    && p.account.is_some()
+                    && p.account.is_some_and(|a| !society.leaving(a))
                     && p.position.distance(peer.position)
                         < if society.inhabitant(p.account.expect("checked account")) {
                             distance
@@ -994,6 +995,38 @@ mod tests {
             assert_eq!(chat(&request).last().unwrap().1, "Rue: where r u");
             assert!(brain.conversation.is_none(), "private words stay private");
         }
+    }
+
+    #[test]
+    fn a_bot_about_to_leave_lets_the_next_closest_one_answer() {
+        let (c, mut v) = quest_tests::fixture();
+        v.objects.push(quest_tests::fixture().1.objects.remove(0));
+        for (index, name) in ["Rue", "Moss"].into_iter().enumerate() {
+            let p = &mut v.objects[index];
+            (p.id, p.account, p.name) = (70 + index as i32, Some(50 + index as i32), name.into());
+            (p.hp, p.kind, p.equipped) = (100, v.character.class, vec![-1; 4]);
+            p.position = v.position;
+            p.position.x += 4. - index as f32;
+        }
+        let mut brain = Brain::new(ARCHETYPES[0], &v);
+        brain.holiday.humans = [70].into();
+        let mut society = adventures::Society::default();
+        for bot in [v.session.account, 51] {
+            society.register(bot, Default::default());
+        }
+        let mut answers = |society: &mut adventures::Society| {
+            hear(&mut brain, &v, &c, society, (70, "Rue"), "nice hat").is_some()
+        };
+        assert!(!answers(&mut society), "Moss stands closer");
+        society.set_leaving(51, true);
+        society.set_leaving(v.session.account, true);
+        assert!(!answers(&mut society), "this bot is leaving too");
+        society.set_leaving(v.session.account, false);
+        assert!(answers(&mut society));
+
+        assert!(!brain.leaving(&v));
+        (brain.plan).start(plan::now(), plan::Owner::Bank, "Vault".into());
+        assert!(brain.leaving(&v));
     }
 
     #[test]

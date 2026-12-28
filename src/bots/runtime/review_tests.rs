@@ -651,3 +651,124 @@ async fn a_reply_lost_to_danger_is_logged_and_frees_the_person() {
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A real controller on its way into the Vault is spoken to aloud and in private.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_banking_bot_answers_before_the_vault_and_then_lets_go() {
+    use dialogue::MODEL;
+    use serde_json::json;
+    let (dir, mut app) = server::test_app();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let answer = async || {
+        let call = json!({"intent":"talk","reply":"medusa"}).to_string();
+        axum::Json(
+            json!({"model":MODEL,"choices":[{"finish_reason":"tool_calls","message":{
+            "provider_metadata":{"gateway":{"cost":"0","routing":{"canonicalSlug":MODEL,"finalProvider":"nvidia"}}},
+            "tool_calls":[{"type":"function","function":{"name":"reply_to_player","arguments":call}}]}}]}),
+        )
+    };
+    let provider = axum::Router::new().route("/", axum::routing::post(answer));
+    tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let service = dialogue::Service::new("unused", &endpoint, Duration::from_secs(5)).unwrap();
+    app.dialogue = Some(std::sync::Arc::new(service));
+    app.world.clock.set_paused(true);
+    let (_owner, person, mut heard, _) = tests::actor(&app, "asker", "Rue", [-1; 8]).await;
+    let (_owner, friend, mut told, _) = tests::actor(&app, "friend", "Jo", [-1; 8]).await;
+    let door = app
+        .world
+        .in_world(-2)
+        .call(move |w| {
+            let vault = w.entities.values().find(|e| e.kind == 0x720);
+            let door = vault.context("no Vault portal")?.pos;
+            for player in [person, friend] {
+                w.players.get_mut(&player).unwrap().pos = door;
+            }
+            Ok(door)
+        })
+        .await
+        .unwrap();
+
+    let class = app.content.get(crate::content::WIZARD).unwrap();
+    let mut character = Character::fresh(class).unwrap();
+    character.items[4] = 0xa47;
+    let character = app
+        .store
+        .persona_character(
+            "persona:v1:Banker".into(),
+            vec![character],
+            vec![[-1; 8]],
+            None,
+        )
+        .await
+        .unwrap();
+    let bot = character.account;
+    let mut mind = pursuits::Mind::new(bot);
+    mind.veteran_alt = true;
+    app.store.save_bot_mind(mind).await.unwrap();
+    let profile = Profile {
+        name: "Banker",
+        ..ARCHETYPES[0]
+    };
+    let owner = app.claim(bot).unwrap();
+    launch(
+        &app,
+        profile,
+        character,
+        (-2, Some(door)),
+        None,
+        owner,
+        None,
+    )
+    .await
+    .unwrap();
+    let (asker, received) = (
+        app.world.player_view(person).await.unwrap().session.account,
+        app.world.clock.now(),
+    );
+    app.world
+        .directory(move |d| {
+            d.chat(person, "Banker what killed ur knight".into(), received)?;
+            d.chat(friend, "/tell Banker remember me".into(), received)
+        })
+        .await
+        .unwrap();
+    app.world.clock.set_paused(false);
+    let asked = std::time::Instant::now();
+    let (mut spoken, mut private, mut banked) = (None, None, false);
+    let from_bot = |packet: &Packet| {
+        packet.id == wire::TEXT && Reader::new(&packet.body).utf().unwrap() == "Banker"
+    };
+    while !banked && asked.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        while let Ok(packet) = heard.try_recv() {
+            let body = String::from_utf8_lossy(&packet.body).to_lowercase();
+            if from_bot(&packet) && body.contains("medusa") {
+                spoken.get_or_insert(asked.elapsed());
+            }
+        }
+        while let Ok(packet) = told.try_recv() {
+            if from_bot(&packet) && conversation::whispered(&packet, "Jo").unwrap().is_some() {
+                private.get_or_insert(asked.elapsed());
+            }
+        }
+        banked = app
+            .world
+            .directory(|d| {
+                Ok(d.online("Banker")
+                    .is_some_and(|b| !d.location(b.0).is_ok_and(|w| w == -2)))
+            })
+            .await
+            .unwrap();
+    }
+    assert!(banked, "never banked");
+    assert!(spoken.is_some(), "left in the middle of a talk");
+    let private = private.expect("no private answer");
+    assert!(private >= Duration::from_secs(1), "answered in {private:?}");
+    let now = app.world.player_view(person).await.unwrap().elapsed_ms;
+    let partner = app.society.lock().unwrap().partner(asker, now);
+    assert_eq!(partner, None, "a bot in the Vault still owns the person");
+    app.stop_persona(bot).await.unwrap();
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
