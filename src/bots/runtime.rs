@@ -466,6 +466,108 @@ fn drop_reply(app: &App, brain: &Brain, reply: &mut Option<ReadyReply>, reason: 
     }
 }
 
+/// What was said since makes the waiting answer pointless.
+fn outdate_reply(
+    app: &App,
+    brain: &Brain,
+    waiting: &mut Option<ReadyReply>,
+    request: &dialogue::Request,
+) -> bool {
+    // The same person is still talking with this bot, so nobody is given up.
+    if let Some((old, _, id)) = waiting.take_if(|(old, _, _)| old.speaker == request.speaker) {
+        dialogue::skipped(&old, Some(&id), "newer_line");
+        return true;
+    }
+    let outdated = waiting.is_some() && request.answer.is_some();
+    if outdated {
+        drop_reply(app, brain, waiting, "someone_else_spoke");
+    }
+    outdated
+}
+
+/// Danger comes before typing, but in a Realm it is over in seconds and the person still waits for the answer.
+fn hold_reply(app: &App, brain: &Brain, waiting: &mut Option<ReadyReply>) -> bool {
+    let danger = brain.activity == Activity::Survive;
+    let given_up = |(request, _, _): &ReadyReply| {
+        request.plan.is_some() || request.created.elapsed() > dialogue::PATIENCE
+    };
+    if danger && waiting.as_ref().is_some_and(given_up) {
+        drop_reply(app, brain, waiting, "danger");
+    }
+    danger
+}
+
+/// Types and sends the answer that is waiting, at a safe moment.
+async fn answer(
+    app: &App,
+    brain: &mut Brain,
+    view: &PlayerView,
+    waiting: &mut Option<ReadyReply>,
+) -> Result<()> {
+    if brain.activity == Activity::Survive {
+        return Ok(());
+    }
+    let id = view.session.player;
+    if let Some((request, reply, request_id)) = waiting.take_if(|(request, reply, _)| {
+        request.whisper && request.created.elapsed() >= conversation::typing_time(&reply.reply)
+    }) && !reply.wordless()
+    {
+        let sent = brain.whisper(app, view, &request.name, reply.reply).await;
+        tracing::info!(request=%request_id,player=id,speaker=request.speaker,error=?sent.err(),"bot answered a private message");
+    }
+    if let Some((request, reply, request_id)) =
+        waiting.take_if(|(request, reply, _)| !request.whisper && reply.wordless())
+        && let Err(error) = dialogue::act(app, brain, &request, &reply, view)
+    {
+        tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published");
+        brain.give_up(
+            &request,
+            &mut app.society.lock().expect("adventure registry poisoned"),
+        );
+    }
+    if let Some((request, reply, request_id)) = waiting.take_if(|(request, _, _)| !request.whisper)
+    {
+        let validation = brain.validate_dialogue(&request, &reply, view);
+        if validation.is_ok()
+            && !brain
+                .compose(app, view, composer::Source::Dialogue, &reply.reply)
+                .await?
+        {
+            *waiting = Some((request, reply, request_id));
+        } else {
+            let result = match validation {
+                Ok(()) => dialogue::publish(app, brain, &request, &reply, view).await,
+                Err(error) => Err(error),
+            };
+            if brain.composing(composer::Source::Dialogue).is_some() {
+                brain
+                    .close_composition(app, matches!(result, Ok(true)))
+                    .await?;
+            }
+            if result.is_err() {
+                brain.give_up(
+                    &request,
+                    &mut app.society.lock().expect("adventure registry poisoned"),
+                );
+            }
+            match result {
+                Ok(true) => {
+                    tracing::info!(request=%request_id,player=id,speaker=request.speaker,intent=?reply.intent,text=reply.reply,"bot dialogue intention applied")
+                }
+                Ok(false) => {}
+                Err(error) if error.is::<dialogue::Obsolete>() => {
+                    tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published")
+                }
+                Err(error) => {
+                    tracing::error!(request=%request_id,player=id,%error,"bot dialogue intention rejected");
+                    dialogue::failed(app, &request, &request_id, "rejected").await;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Nobody in the old world can be answered from the next one.
 async fn leave_talks(
     app: &App,
@@ -1094,9 +1196,7 @@ pub(super) async fn launch(
                         }).await?;
                     }
                     ensure!(view.session.account == account, "autonomous account binding changed");
-                    let composing = brain.draft.is_some();
                     brain.advance_composition(&app, &view).await?;
-                    if composing && brain.draft.is_none() { drop_reply(&app, &brain, &mut ready_reply, "typing_interrupted"); }
                     app.cctv.inputs(name.as_str(), &view);
                     if let Some(blocked) = view.inputs.as_ref().and_then(|input| input.blocked) {
                         let tile = tile(blocked);
@@ -1219,10 +1319,8 @@ pub(super) async fn launch(
                         if let Some(mut request) = addressed {
                             // A rate-limited correction must still invalidate the older promise.
                             dialogue::supersede(&mut pending, &request);
-                            if let Some((old, _, _)) = &ready_reply
-                                && (old.speaker == request.speaker || request.answer.is_some()) {
-                                if old.speaker == request.speaker { ready_reply = None; } else { drop_reply(&app, &brain, &mut ready_reply, "someone_else_spoke"); }
-                                if brain.composing(composer::Source::Dialogue).is_some() { brain.close_composition(&app, false).await?; }
+                            if outdate_reply(&app, &brain, &mut ready_reply, &request) && brain.composing(composer::Source::Dialogue).is_some() {
+                                brain.close_composition(&app, false).await?;
                             }
                             // The body goes first: whoever says "follow me" is already walking off.
                             if let Some(mut reply) = request.answer.take() {
@@ -1314,47 +1412,12 @@ pub(super) async fn launch(
                     if view.lifecycle.busy { continue; }
                     if view.tick < brain.next_decision { continue; }
                     let Some(mut decision) = decide_before_social(&app, &mut brain, &view).await? else {
-                        if brain.activity == Activity::Survive { drop_reply(&app, &brain, &mut ready_reply, "danger"); }
+                        hold_reply(&app, &brain, &mut ready_reply);
                         stop_inputs(&app, id).await?;
                         continue;
                     };
-                    if brain.activity == Activity::Survive { drop_reply(&app, &brain, &mut ready_reply, "danger"); decision.chat = None; }
-                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(request, reply, _)| request.whisper && request.created.elapsed() >= conversation::typing_time(&reply.reply))
-                        && !reply.wordless()
-                    {
-                        let sent = brain.whisper(&app, &view, &request.name, reply.reply).await;
-                        tracing::info!(request=%request_id,player=id,speaker=request.speaker,error=?sent.err(),"bot answered a private message");
-                    }
-                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(request, reply, _)| !request.whisper && reply.wordless())
-                        && let Err(error) = dialogue::act(&app, &mut brain, &request, &reply, &view)
-                    {
-                        tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published");
-                        brain.give_up(&request, &mut app.society.lock().expect("adventure registry poisoned"));
-                    }
-                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(request, _, _)| !request.whisper) {
-                        let validation = brain.validate_dialogue(&request, &reply, &view);
-                        if validation.is_ok() && !brain.compose(&app, &view, composer::Source::Dialogue, &reply.reply).await? {
-                            if brain.draft.is_some() { ready_reply = Some((request, reply, request_id)); }
-                        } else {
-                            let result = match validation {
-                                Ok(()) => dialogue::publish(&app, &mut brain, &request, &reply, &view).await,
-                                Err(error) => Err(error),
-                            };
-                            if brain.composing(composer::Source::Dialogue).is_some() {
-                                brain.close_composition(&app, matches!(result, Ok(true))).await?;
-                            }
-                            if result.is_err() { brain.give_up(&request, &mut app.society.lock().expect("adventure registry poisoned")); }
-                            match result {
-                                Ok(true) => tracing::info!(request=%request_id,player=id,speaker=request.speaker,intent=?reply.intent,text=reply.reply,"bot dialogue intention applied"),
-                                Ok(false) => {},
-                                Err(error) if error.is::<dialogue::Obsolete>() => tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published"),
-                                Err(error) => {
-                                    tracing::error!(request=%request_id,player=id,%error,"bot dialogue intention rejected");
-                                    dialogue::failed(&app, &request, &request_id, "rejected").await;
-                                }
-                            }
-                        }
-                    }
+                    if hold_reply(&app, &brain, &mut ready_reply) { decision.chat = None; }
+                    answer(&app, &mut brain, &view, &mut ready_reply).await?;
                     if ending && director::may_finish(&app, &mut brain, &view) && decision.journey.is_none() {
                         decision.journey = Some(Journey::Nexus);
                         decision.chat = None;

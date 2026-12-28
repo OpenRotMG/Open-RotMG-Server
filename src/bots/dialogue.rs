@@ -44,6 +44,8 @@ fn publication_at(created: Instant, profile: Profile, incoming: &str) -> Instant
 pub const MODEL: &str = "nvidia/nemotron-3.5-lightning-free";
 const ENDPOINT: &str = "https://ai-gateway.vercel.sh/v1/chat/completions";
 const DEADLINE: Duration = Duration::from_secs(8);
+/// How long a person's line stays worth an answer.
+pub(super) const PATIENCE: Duration = Duration::from_secs(15);
 fn reply_schema(payload: &Value) -> Value {
     let market_generation = payload["market_generation"] == true;
     let reply_limit = if market_generation || payload["market_translation"] == true {
@@ -958,7 +960,7 @@ impl Brain {
         // Once typing starts the line is on its way, however slowly it is typed.
         ensure!(
             self.composing(composer::Source::Dialogue).is_some()
-                || request.created.elapsed() <= DEADLINE + Duration::from_secs(2),
+                || request.created.elapsed() <= PATIENCE,
             Obsolete("response_expired")
         );
         ensure!(
@@ -993,7 +995,7 @@ impl Brain {
                     || self
                         .dialogue_allowed(v, &request.name)
                         .contains(&reply.intent),
-                "dialogue intention no longer allowed"
+                Obsolete("no_longer_possible")
             );
         }
         Ok(())

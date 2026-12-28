@@ -161,7 +161,7 @@ async fn review_enter_revision_race_cancels_call_and_dialogue_before_text_or_soc
     };
     let ready = typed(&app, &mut brain, Source::Dialogue, &reply.reply).await;
     let slow = dialogue::Request {
-        created: std::time::Instant::now() - Duration::from_secs(11),
+        created: std::time::Instant::now() - Duration::from_secs(16),
         ..request.clone()
     };
     brain.validate_dialogue(&slow, &reply, &ready).unwrap();
@@ -604,50 +604,77 @@ async fn a_private_message_gets_a_private_answer_that_remembers_the_sender() {
 }
 
 #[tokio::test]
-async fn a_reply_lost_to_danger_is_logged_and_frees_the_person() {
+async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
     let (dir, app) = server::test_app();
     app.world.clock.set_paused(true);
     let (_owner, id, _output, mut brain) = tests::actor(&app, "fighter", "Trader", [-1; 8]).await;
-    let (_peer_owner, peer, _heard, _) = tests::actor(&app, "asker", "Peer", [-1; 8]).await;
-    let view = step(&app, id).await;
+    let (_peer_owner, peer, mut heard, _) = tests::actor(&app, "asker", "Peer", [-1; 8]).await;
+    let mut view = step(&app, id).await;
     brain.holiday.humans = [peer].into();
     let account = view.objects.iter().find(|o| o.id == peer).unwrap();
     let account = account.account.unwrap();
-    let mut out = wire::Writer::new();
-    out.utf("Peer").i32(peer).i32(0).u8(5).utf("");
-    out.utf("Trader u ok").utf("");
-    let packet = Packet {
-        id: wire::TEXT,
-        body: out.0,
+    let say = |brain: &mut Brain, view: &PlayerView, text: &str, seconds| {
+        let mut out = wire::Writer::new();
+        out.utf("Peer").i32(peer).i32(0).u8(5).utf("");
+        out.utf(text).utf("");
+        let packet = Packet {
+            id: wire::TEXT,
+            body: out.0,
+        };
+        let mut society = app.society.lock().unwrap();
+        let request = brain.dialogue_request(&packet, view, &app.content, &mut society);
+        let mut request = request.unwrap().unwrap();
+        request.created -= Duration::from_secs(seconds);
+        let reply = dialogue::Reply {
+            intent: dialogue::Intent::Talk,
+            reply: "ye".into(),
+        };
+        (request, reply, format!("asked {seconds} s ago"))
     };
-    let request = brain.dialogue_request(
-        &packet,
-        &view,
-        &app.content,
-        &mut app.society.lock().unwrap(),
-    );
-    let partner = || {
+    let partner = |view: &PlayerView| {
         let society = app.society.lock().unwrap();
         society.partner(account, view.elapsed_ms)
     };
-    assert_eq!(partner(), Some(brain.mind.account));
-    let reply = dialogue::Reply {
-        intent: dialogue::Intent::Talk,
-        reply: "ye".into(),
-    };
-    let mut ready = Some((request.unwrap().unwrap(), reply, "lost".into()));
     let log = dir.join("dropped.log");
-    let logs = tracing::subscriber::set_default(
+    let _logs = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_ansi(false)
             .with_writer(std::sync::Mutex::new(std::fs::File::create(&log).unwrap()))
             .finish(),
     );
-    drop_reply(&app, &brain, &mut ready, "danger");
-    drop(logs);
-    assert_eq!((ready.is_none(), partner()), (true, None));
-    let logged = std::fs::read_to_string(&log).unwrap();
-    assert!(logged.contains("request=\"lost\"") && logged.contains("reason=\"danger\""));
+    let logged = |id: &str, reason: &str| {
+        let log = std::fs::read_to_string(&log).unwrap();
+        (log.lines()).any(|l| l.contains(id) && l.contains(&format!("reason=\"{reason}\"")))
+    };
+
+    let mut waiting = Some(say(&mut brain, &view, "Trader u ok", 5));
+    brain.activity = Activity::Survive;
+    assert!(hold_reply(&app, &brain, &mut waiting));
+    answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
+    assert!(waiting.is_some() && brain.draft.is_none(), "danger first");
+    brain.activity = Activity::Adventure;
+    assert!(!hold_reply(&app, &brain, &mut waiting));
+    for _ in 0..40 {
+        answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
+        view = step(&app, id).await;
+        brain.advance_composition(&app, &view).await.unwrap();
+    }
+    assert!(waiting.is_none() && text_sent(&mut heard, id));
+
+    waiting = Some(say(&mut brain, &view, "whats that", 6));
+    let newer = say(&mut brain, &view, "nvm that how do i heal", 0);
+    assert!(outdate_reply(&app, &brain, &mut waiting, &newer.0));
+    assert!(waiting.is_none() && logged("asked 6 s ago", "newer_line"));
+    let messages = newer.0.payload["scene"]["messages"].to_string();
+    assert!(messages.contains("whats that") && messages.contains("how do i heal"));
+    assert_eq!(partner(&view), Some(brain.mind.account));
+
+    waiting = Some(say(&mut brain, &view, "hello", 16));
+    brain.activity = Activity::Survive;
+    assert!(hold_reply(&app, &brain, &mut waiting));
+    assert!(waiting.is_none() && logged("asked 16 s ago", "danger"));
+    assert_eq!(partner(&view), None);
+    drop(_logs);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
