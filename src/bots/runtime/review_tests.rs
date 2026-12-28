@@ -684,7 +684,7 @@ async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
 }
 
 #[tokio::test]
-async fn only_what_a_person_says_in_public_is_logged() {
+async fn a_public_line_by_a_person_is_logged_without_its_words() {
     let (dir, app) = server::test_app();
     app.world.clock.set_paused(true);
     let (_owner, person, _output, _) = tests::actor(&app, "asker", "Asker", [-1; 8]).await;
@@ -730,7 +730,7 @@ async fn only_what_a_person_says_in_public_is_logged() {
         .filter(|l| l.contains("person said"))
         .collect();
     assert_eq!(said.len(), 1, "{logged}");
-    assert!(said[0].contains("nice hat"), "{logged}");
+    assert!(!logged.contains("nice hat"), "{logged}");
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }

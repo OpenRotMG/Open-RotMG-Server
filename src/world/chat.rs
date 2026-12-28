@@ -439,7 +439,7 @@ impl Directory {
         }
         tracing::info!(player=id, account, world=%world.name, yell, nexus, recipients, bytes=text.len(), "public chat delivered");
         if world.players[&id].controller == Controller::Human && !yell {
-            tracing::info!(player=id, account, world=%world.name, x=pos.x, y=pos.y, text, "person said");
+            tracing::info!(player=id, account, world=%world.name, x=pos.x, y=pos.y, "person said");
         }
         Ok(())
     }
