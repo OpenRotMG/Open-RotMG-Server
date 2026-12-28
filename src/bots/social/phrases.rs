@@ -24,6 +24,12 @@ pub(in crate::bots) enum Meaning {
     FullRealm,
     OfferItem,
     Call(Activity),
+    // Only people say these, to a bot they are talking with.
+    FollowMe,
+    WaitHere,
+    Release,
+    WhoAreYou,
+    AreYouBot,
 }
 use Meaning::*;
 
@@ -183,6 +189,95 @@ const LINES: &[(Meaning, &[&str], &[&str])] = &[
     ),
 ];
 
+/// What only people say.
+const PEOPLE: &[(Meaning, &[&str])] = &[
+    (
+        FollowMe,
+        &[
+            "follow me",
+            "ok follow me",
+            "follow",
+            "come",
+            "ok come",
+            "come with me",
+            "come on",
+            "cmon",
+            "lets go",
+            "ok lets go",
+        ],
+    ),
+    (
+        WaitHere,
+        &[
+            "wait",
+            "wait here",
+            "wait here a sec",
+            "wait a sec",
+            "wait up",
+            "wait for me",
+            "hold on",
+            "hold on a sec",
+            "sec",
+            "gimme a sec",
+            "stay",
+            "stay here",
+            "dont move",
+        ],
+    ),
+    (
+        Release,
+        &[
+            "nvm",
+            "ok nvm",
+            "nvm go",
+            "go",
+            "ok go",
+            "go do ur thing",
+            "nvm go do ur thing",
+            "u can go",
+            "nvm u can go",
+            "stop following me",
+            "stop following",
+            "dont follow me",
+            "leave me alone",
+            "bye",
+            "ok bye",
+            "cya",
+            "gtg",
+        ],
+    ),
+    (
+        WhoAreYou,
+        &[
+            "do i know u",
+            "who r u",
+            "who are u",
+            "how do u know me",
+            "do u know me",
+            "u know me",
+            "have we met",
+            "remember me",
+            "do u remember me",
+        ],
+    ),
+    (
+        AreYouBot,
+        &[
+            "bot",
+            "r u a bot",
+            "are u a bot",
+            "u a bot",
+            "ur a bot",
+            "u r a bot",
+            "is this a bot",
+            "r u real",
+            "are u real",
+            "r u human",
+            "are u human",
+        ],
+    ),
+];
+
 const DUNGEONS: &[(u16, &[&str])] = &[
     (0x717, &["pc", "pirate cave"]),
     (0x718, &["snake", "snakes", "snake pit"]),
@@ -272,6 +367,7 @@ static GRAMMAR: LazyLock<(Said, HashMap<String, Meaning>)> = LazyLock::new(|| {
     for (meaning, ours, others) in LINES
         .iter()
         .map(|(m, ours, others)| (*m, owned(ours), owned(others)))
+        .chain(PEOPLE.iter().map(|(m, lines)| (*m, vec![], owned(lines))))
         .chain(calls)
     {
         for line in ours.iter().chain(&others) {

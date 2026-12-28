@@ -567,7 +567,8 @@ impl Brain {
             .find(|o| o.account == Some(peer.account))
             .context("invitation peer no longer visible")?;
         let allowed = [dialogue::Intent::Invite];
-        let scene = self.scene(v, content, actor, friend, &allowed, Some(format!(
+        let memories = self.memories(peer.account, friend);
+        let scene = self.scene(v, content, actor, &memories, &allowed, Some(format!(
             "You want to {} and {} is right here. You have not asked yet, so nothing is agreed.\n",
             purpose.description(), peer.name
         )))?;
@@ -579,6 +580,7 @@ impl Brain {
             created: std::time::Instant::now(),
             payload,
             plan: Some(plan),
+            answer: None,
         })
     }
 }

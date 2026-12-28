@@ -1199,13 +1199,13 @@ pub(super) async fn launch(
                     read_at = std::time::Instant::now();
                     // People split one thought over several lines; answer once they stop typing.
                     if pending.is_none() && ready_reply.is_none()
-                        && heard.as_ref().is_some_and(|r| r.created.elapsed() >= Duration::from_millis(700))
                         && last_dialogue.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
+                        && let Some(mut request) = heard.take_if(|r| r.created.elapsed() >= Duration::from_millis(700))
                         && let Some(service) = &app.dialogue
                     {
-                        let request = heard.take().expect("heard request");
                         last_dialogue = Some(std::time::Instant::now());
-                        pending = Some(dialogue::Pending::start(service.clone(), request, profile));
+                        if let Some(reply) = request.answer.take() { ready_reply = Some((request, reply, "plain".into())); }
+                        else { pending = Some(dialogue::Pending::start(service.clone(), request, profile)); }
                     }
                     if heard.is_none() && pending.is_none() && ready_reply.is_none() && brain.mind.market.outgoing.is_none() && brain.mind.market.bargain.as_ref().is_none_or(|b|b.resolution.is_some()) {
                         let speaking=app.dialogue.clone().filter(|service|service.automatic_available());

@@ -88,7 +88,7 @@ pub(super) enum Intent {
     MarketThanks,
     MarketTranslate,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Reply {
     pub intent: Intent,
@@ -110,6 +110,8 @@ pub(super) struct Request {
     pub(super) created: Instant,
     pub(super) payload: Value,
     pub(super) plan: Option<adventures::Plan>,
+    /// Settled without the provider: plain commands, and facts it must not get wrong.
+    pub(super) answer: Option<Reply>,
 }
 #[derive(Debug)]
 pub(super) struct Obsolete(pub &'static str);

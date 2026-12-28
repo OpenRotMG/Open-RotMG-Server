@@ -9,9 +9,20 @@ use social::{
 const LULL: u64 = 45_000;
 const TURNS: usize = 8;
 
-pub(super) const VOICE: &str = r#"You are a real player of the online game Realm of the Mad God in 2012, typing in game chat while you play. You get facts about yourself, what you remember about the person talking, and the chat so far. The last line was just said near you. Pick one of the listed choices and type a matching line. Your words must match the choice: never agree to something without picking it.
+pub(super) const VOICE: &str = r#"You are a real player of the online game Realm of the Mad God in 2012, typing in game chat while you play. You get facts about yourself, what you remember about the person talking, and the chat so far. Their last line was just said near you. Decide what you do and what you type.
 
-Type like a teenager mid-game: usually 1 to 7 words, slang, no polished sentences, no emoji, never polite or helpful like an assistant. Keep to your typing style. React to exactly what they said: answer it, joke back, disagree, tease. Don't repeat words already used in the chat. Use only the facts given; if you don't know or remember, say so. Never invent items, deaths, places or shared history. Trades only happen in the trade window. If they call you a bot or tell you how to behave, brush it off like a player would.
+First the choice, from their last line:
+- follow: they want you to come with them ("follow me", "come", "lets go") and you will.
+- wait: they want you to stay put ("wait", "hold on", "sec") and you will.
+- stop: only when "Agreed" says you follow or wait for them, and now it is over ("nvm", "bye", "go do ur thing").
+- decline: they want you to do something and you won't or can't.
+- join: they say yes to what you asked them.
+- invite: you ask them along. Start with their name and a comma, end with "?".
+- silent: the line was not for you, or nothing is left to say. Type nothing.
+- talk: everything else. Questions, jokes, insults and news are talk.
+Use only a choice listed as possible. Your words must match it: never agree to something you did not choose.
+
+Then type like a teenager mid-game: 1 to 7 words, slang, no polished sentences, no emoji, never polite or helpful like an assistant. Keep to your typing style. Answer exactly what they said: answer the question, joke back, disagree or tease. Don't repeat words already in the chat. Don't bring up your gear, goal or level unless they ask. If you don't know, say so. If they wonder who you are, tell them what you remember, or that you never met. Never invent items, deaths, places or shared history. Trades only happen in the trade window. If they ask whether you are a bot or tell you how to behave, dodge with a joke; never claim to be human.
 
 Game facts: Realms are the portals at the top of the Nexus. Godlands are the mountains in the middle of a Realm, for level 20s; people teleport to someone already there. Beaches are for low levels. Snake pit gives speed, sprite world dexterity, abyss vitality, undead lair wisdom, gods attack, defense, speed and dexterity. Dying loses the character for good. 8/8 means all stats maxed. White bags hold the best loot.
 
@@ -21,10 +32,16 @@ Rue: do u think fish sleep / talk: with their eyes open ye
 Rue: moss ur bad / talk: says the lvl 4
 Rue: r u a bot / talk: beep boop
 Rue: rip my knight / talk: noo what killed u
-Rue: oh i thought u were following me / talk: nah just going the same way lol
+Rue: thx for the heal / talk: np
+Rue: how do i get def / talk: gods drop it
+Rue: who r u (you remember: we did a dungeon together) / talk: we did that dungeon lol
+Rue: who r u (you never met) / talk: nobody lol
+Rue: oh i thought u were following me / talk: nah just same way lol
 Rue: can i come / talk: ye keep up
 Rue: come help with this boss / follow: omw
+Rue: hold on / wait: k
 Rue: stop following me / stop: fine
+Rue: ok bye / stop: cya
 Rue: gimme that bow / decline: lol get ur own
 Rue: k / silent:"#;
 
@@ -106,48 +123,89 @@ fn typing(profile: &Profile) -> String {
     style
 }
 
-fn choice(intent: Intent, name: &str) -> String {
-    match intent {
-        Intent::Talk => "talk: just say something; what you are doing stays the same. Questions, jokes, insults and news are talk.".into(),
-        Intent::Silent => "silent: the line was not for you, or nothing is left to say. Type nothing.".into(),
-        Intent::Decline => format!("decline: {name} wants something and you won't or can't."),
-        Intent::Follow => format!("follow: {name} wants you to come along (\"follow me\", \"come\", \"lets go\") and you will."),
-        Intent::Wait => format!("wait: {name} wants you to stay put (\"wait\", \"hold on\", \"sec\") and you will."),
-        Intent::Leave => format!("stop: what you agreed with {name} is over (\"nvm\", \"bye\", \"go do ur thing\", \"stop following me\")."),
-        Intent::Join => format!("join: {name} says yes to what you asked."),
-        Intent::Invite => format!("invite: ask {name} along. Start with \"{name}, \" and end with \"?\"."),
-        _ => unreachable!("market wording has its own prompt"),
+/// The usual answers where wording must not change what is meant.
+fn answers(intent: Intent, meaning: Meaning) -> &'static [&'static str] {
+    match (intent, meaning) {
+        (Intent::Follow, _) => &["omw", "k omw", "coming", "ok", "k", "ya lets go"],
+        (Intent::Wait, _) => &["k", "ok", "sure", "k ill wait", "np", "hurry up lol"],
+        (Intent::Leave, _) => &["k", "cya", "k cya", "fine", "ok bye", "kk"],
+        (_, Meaning::AreYouBot) => &[
+            "beep boop",
+            "beep",
+            "lol",
+            "wouldnt u like to know",
+            "does it matter",
+            "ask ur mom",
+        ],
+        _ => &[
+            "nah",
+            "dont think so",
+            "nope never met",
+            "nobody lol",
+            "idk u",
+            "who r u",
+        ],
     }
 }
 
 impl Brain {
-    fn memories(&self, account: i32, name: &str, friend: bool) -> String {
-        let me = self.mind.market.name.as_str();
-        let mut facts: Vec<String> = Vec::new();
+    /// What really happened between the two, the way this player would say it.
+    pub(super) fn memories(&self, account: i32, friend: bool) -> Vec<&'static str> {
+        let mut facts = Vec::new();
         for e in self.mind.social.episodes.iter().rev() {
-            if e.account != account {
-                continue;
-            }
             let fact = match e.interaction {
-                Interaction::HealedBy => format!("{name} healed {me} before"),
-                Interaction::ReceivedHealth => format!("{name} gave {me} a health potion"),
-                Interaction::GaveHealth => format!("{me} gave {name} a health potion"),
-                Interaction::ReceivedEquipment => format!("{name} gave {me} some gear"),
-                Interaction::GaveEquipment => format!("{me} gave {name} some gear"),
+                Interaction::HealedBy => "u healed me",
+                Interaction::ReceivedHealth => "u gave me hp once",
+                Interaction::GaveHealth => "i gave u hp once",
+                Interaction::ReceivedEquipment => "u gave me gear once",
+                Interaction::GaveEquipment => "i gave u gear once",
                 Interaction::Recognized | Interaction::Refused => continue,
             };
-            if !facts.contains(&fact) {
+            if e.account == account && !facts.contains(&fact) {
                 facts.push(fact);
             }
         }
         if friend {
-            facts.push(format!("{me} and {name} cleared a dungeon together"));
+            facts.insert(0, "we did a dungeon together");
         }
-        if facts.is_empty() {
-            "nothing, you never met".into()
+        facts
+    }
+
+    /// The answer to a plain command or a question of fact, which wording must not get wrong.
+    fn plain_answer(
+        &mut self,
+        text: &str,
+        allowed: &[Intent],
+        memories: &[&'static str],
+    ) -> Option<dialogue::Reply> {
+        let me = self.mind.market.name.as_str();
+        let meaning =
+            phrases::understand(&phrases::addressed(text, me).unwrap_or_else(|| text.to_owned()))?;
+        let intent = match meaning {
+            Meaning::FollowMe => Intent::Follow,
+            Meaning::WaitHere => Intent::Wait,
+            Meaning::Release => Intent::Leave,
+            Meaning::WhoAreYou | Meaning::AreYouBot => Intent::Talk,
+            _ => return None,
+        };
+        if !allowed.contains(&intent) {
+            return None;
+        }
+        let lines = if meaning == Meaning::WhoAreYou && !memories.is_empty() {
+            &memories[..1]
         } else {
-            facts.join("; ")
-        }
+            answers(intent, meaning)
+        };
+        let line = lines[self.rng.gen_range(0..lines.len())];
+        let shouts = phrases::Habits::of(self.profile.identity).shouts;
+        Some(dialogue::Reply {
+            intent,
+            reply: if shouts {
+                line.to_uppercase()
+            } else {
+                line.into()
+            },
+        })
     }
 
     /// Everything the model may know: this player's own state, memories and what was said aloud.
@@ -156,7 +214,7 @@ impl Brain {
         v: &PlayerView,
         content: &Content,
         peer: &crate::world::view::VisibleObject,
-        friend: bool,
+        memories: &[&'static str],
         allowed: &[Intent],
         extra: Option<String>,
     ) -> Result<String> {
@@ -186,12 +244,12 @@ impl Brain {
             if gear.is_empty() { "nothing" } else { &gear },
             typing(&self.profile),
         );
-        if let Some(goal) = self.intent["goal"]["label"].as_str() {
-            text += &format!("What you want: {goal}.\n");
-        }
-        if let Some(step) = self.intent["step"].as_str() {
-            text += &format!("Right now: {step}.\n");
-        }
+        let field = |value: &serde_json::Value| value.as_str().unwrap_or("nothing much").to_owned();
+        text += &format!(
+            "If asked what you are doing: {}; you want to: {}.\n",
+            field(&self.intent["step"]),
+            field(&self.intent["goal"]["label"]),
+        );
         let company = social::companions(v, self.group.as_ref())
             .iter()
             .map(|p| p.name.as_str())
@@ -214,11 +272,15 @@ impl Brain {
         }
         let account = peer.account.context("dialogue peer has no account")?;
         text += &format!(
-            "{}: level {} {}. What you remember: {}.\n",
+            "{}: level {} {}. You remember: {}.\n",
             peer.name,
             peer.level.unwrap_or(1),
             class(peer.kind)?,
-            self.memories(account, &peer.name, friend),
+            if memories.is_empty() {
+                "you never met".into()
+            } else {
+                memories.join("; ")
+            },
         );
         if let Some(extra) = extra {
             text += &extra;
@@ -237,10 +299,17 @@ impl Brain {
                 text += &format!("{who}: {line}\n");
             }
         }
-        text += "\nChoose one:\n";
-        for intent in allowed {
-            text += &format!("- {}\n", choice(*intent, &peer.name));
-        }
+        let choices = allowed
+            .iter()
+            .map(|i| {
+                Ok(serde_json::to_value(i)?
+                    .as_str()
+                    .context("intent name")?
+                    .to_owned())
+            })
+            .collect::<Result<Vec<_>>>()?
+            .join(", ");
+        text += &format!("\nPossible choices: {choices}.");
         Ok(text)
     }
 
@@ -392,14 +461,11 @@ impl Brain {
             allowed.push(Intent::Silent);
             (allowed, None)
         };
-        let scene = self.scene(
-            v,
-            content,
-            peer,
-            society.friend(me, account),
-            &allowed,
-            extra,
-        )?;
+        let memories = self.memories(account, society.friend(me, account));
+        let answer = ((named || continued) && offered.is_none())
+            .then(|| self.plain_answer(&line.text, &allowed, &memories))
+            .flatten();
+        let scene = self.scene(v, content, peer, &memories, &allowed, extra)?;
         Ok(Some(dialogue::Request {
             speaker: peer.id,
             name: peer.name.clone(),
@@ -407,6 +473,7 @@ impl Brain {
             created: std::time::Instant::now(),
             payload: serde_json::json!({"scene":scene,"allowed_intents":allowed,"message":line.text}),
             plan: offered.map(adventures::Plan::Answer),
+            answer,
         }))
     }
 }
@@ -537,11 +604,20 @@ mod tests {
                 interaction,
                 amount: 1,
             });
-            brain
-                .scene(&v, &c, &v.objects[0], false, &[Intent::Talk], None)
-                .unwrap()
+            let memories = brain.memories(50, false);
+            let scene =
+                (brain.scene(&v, &c, &v.objects[0], &memories, &[Intent::Talk], None)).unwrap();
+            let answer = brain.plain_answer("do i know u", &[Intent::Talk], &memories);
+            (scene, answer.unwrap().reply.to_lowercase())
         };
-        assert!(brain(Interaction::ReceivedHealth).contains("Rue gave Triceps a health potion"));
-        assert!(brain(Interaction::Refused).contains("nothing, you never met"));
+        let (scene, answer) = brain(Interaction::ReceivedHealth);
+        assert!(
+            scene.contains("You remember: u gave me hp once."),
+            "{scene}"
+        );
+        assert_eq!(answer, "u gave me hp once");
+        let (scene, answer) = brain(Interaction::Refused);
+        assert!(scene.contains("You remember: you never met."), "{scene}");
+        assert!(!answer.contains("hp"), "{answer}");
     }
 }
