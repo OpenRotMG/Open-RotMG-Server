@@ -17,7 +17,8 @@ const answers=new Map([[wait,['wait','k']],[follow,['follow','k coming']],[relea
 const model='nvidia/nemotron-3.5-lightning-free';
 const provider=createServer(async(request,response)=>{
   let body='';for await(const chunk of request)body+=chunk;
-  const content=JSON.parse(body).messages.at(-1).content;
+  const content=JSON.parse(body).messages.slice(1).filter(m=>m.role!=='tool')
+    .map(m=>m.tool_calls?bot+': '+JSON.parse(m.tool_calls[0].function.arguments).reply:m.content).join('\n');
   // Follow-up prompts may carry earlier lines, so the newest known line is the question.
   const [line]=[...answers.keys()].filter(l=>content.includes(l)).sort((a,b)=>content.lastIndexOf(b)-content.lastIndexOf(a));
   asked.push({at:Date.now(),line:line??null,content});

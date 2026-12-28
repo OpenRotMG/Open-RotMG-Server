@@ -21,7 +21,7 @@ First the choice, from their last line:
 - stop: only when "Agreed" says you follow or wait for them, and now it is over ("nvm", "bye", "go do ur thing").
 - decline: they want you to do something and you won't or can't. Say why in a word or two, from your facts.
 - join: they say yes to what you asked them.
-- invite: you ask them along. Start with their name and a comma, end with "?".
+- invite: you ask them along, in one short question about what you want to do.
 - silent: the line was not for you, or nothing is left to say. Type nothing.
 - talk: everything else. Questions, jokes, insults and news are talk.
 Use only a choice listed as possible. Your words must match it: never agree to something you did not choose.

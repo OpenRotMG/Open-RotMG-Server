@@ -59,8 +59,22 @@ fn reply_schema(payload: &Value) -> Value {
 fn invitation(text: &str, name: &str) -> bool {
     let prefix = format!("{name}, ");
     text.strip_prefix(&prefix).is_some_and(|question| {
-        !question.starts_with(&prefix) && question.trim_end().ends_with('?')
+        !question.starts_with(&prefix) && question.trim_end().ends_with('?') && question != "?"
     })
+}
+/// The model often left out the name or the question mark, so both are put in here.
+fn ask_along(words: &str, name: &str) -> String {
+    let mut words: Vec<_> = words.split_whitespace().collect();
+    let named = |word: &&str| {
+        let word = word.trim_matches(|c: char| c.is_ascii_punctuation());
+        word.eq_ignore_ascii_case(name)
+    };
+    words.pop_if(|word| named(word));
+    if words.first().is_some_and(named) {
+        words.remove(0);
+    }
+    let words = words.join(" ");
+    format!("{name}, {}?", words.trim_end_matches(['?', '.', '!', ',']))
 }
 
 /// Whether the words are a line the scene already had, which small models like to send back.
@@ -70,9 +84,7 @@ fn copied(payload: &Value, reply: &Reply) -> bool {
         kept.flat_map(char::to_lowercase).collect::<String>()
     };
     let words = plain(&reply.reply);
-    // "k" twice still says that two orders were taken.
-    matches!(reply.intent, Intent::Talk | Intent::Decline)
-        && !reply.wordless()
+    !reply.wordless()
         && payload["scene"]["said"].as_array().is_some_and(|said| {
             said.iter()
                 .any(|l| l.as_str().is_some_and(|l| plain(l) == words))
@@ -488,7 +500,7 @@ impl Service {
         let text = calls[0]["function"]["arguments"]
             .as_str()
             .ok_or(Failure::Error("invalid_response"))?;
-        let reply: Reply =
+        let mut reply: Reply =
             serde_json::from_str(text).map_err(|_| Failure::Error("invalid_response"))?;
         if !payload["allowed_intents"]
             .as_array()
@@ -496,18 +508,26 @@ impl Service {
         {
             return Err(Failure::Error("intent_not_offered"));
         }
-        if !reply.wordless() {
-            crate::world::chat::validate(&reply.reply)
-                .map_err(|_| Failure::Error("invalid_reply"))?;
+        let length = reply.reply.encode_utf16().count();
+        let name = payload["speaker"]["name"].as_str().unwrap_or_default();
+        if reply.intent == Intent::Invite {
+            reply.reply = ask_along(&reply.reply, name);
         }
-        if reply.reply.encode_utf16().count() > reply_limit
-            || reply.reply.trim().starts_with('/')
-            || (reply.intent == Intent::Invite
-                && payload["speaker"]["name"]
-                    .as_str()
-                    .is_none_or(|name| !invitation(&reply.reply, name)))
-        {
-            return Err(Failure::Error("invalid_reply"));
+        let said = &reply.reply;
+        let reason = if !reply.wordless() && crate::world::chat::validate(said).is_err() {
+            Some("reply_not_valid_chat")
+        } else if said.encode_utf16().count() > reply_limit {
+            Some("reply_too_long")
+        } else if said.trim().starts_with('/') {
+            Some("reply_is_a_command")
+        } else if reply.intent == Intent::Invite && !invitation(said, name) {
+            Some("invitation_asks_nothing")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            tracing::warn!(request,reason,length,intent=?reply.intent,"bot dialogue reply rejected");
+            return Err(Failure::Error(reason));
         }
         tracing::info!(
             request,
@@ -658,11 +678,19 @@ impl Pending {
             if let Ok(reply) = &mut result
                 && copied(&payload, reply)
             {
-                tracing::info!(request=%log_id,player=bot,speaker,reason="copied_reply",line=reply.reply,
+                tracing::info!(request=%log_id,player=bot,speaker,reason="copied_reply",intent=?reply.intent,line=reply.reply,
                     "bot dialogue reply dropped; it was already in the chat");
-                *reply = Reply {
-                    intent: Intent::Silent,
-                    reply: String::new(),
+                // Whoever goes along or waits still says so.
+                *reply = if matches!(reply.intent, Intent::Talk | Intent::Decline) {
+                    Reply {
+                        intent: Intent::Silent,
+                        reply: String::new(),
+                    }
+                } else {
+                    Reply {
+                        intent: reply.intent,
+                        reply: "k".into(),
+                    }
                 };
             }
             match &result {
@@ -1081,6 +1109,20 @@ mod reply_tests {
     use super::*;
     use axum::{Json, Router, routing::post};
 
+    #[test]
+    fn an_invitation_gets_its_name_and_question_mark_from_code() {
+        for (words, asked) in [
+            ("wanna lvl up", "Rue, wanna lvl up?"),
+            ("rue wanna lvl up?", "Rue, wanna lvl up?"),
+            ("wanna lvl up, rue?", "Rue, wanna lvl up?"),
+            ("ruei come", "Rue, ruei come?"),
+        ] {
+            assert_eq!(ask_along(words, "Rue"), asked);
+            assert!(invitation(asked, "Rue"));
+        }
+        assert!(!invitation(&ask_along("Rue?", "Rue"), "Rue"));
+    }
+
     #[tokio::test]
     async fn chat_is_sent_as_turns_and_a_copied_line_is_not_said_again() {
         let (seen, answers) = (
@@ -1126,7 +1168,7 @@ mod reply_tests {
         for expected in [
             (Intent::Talk, "top of nexus"),
             (Intent::Silent, ""),
-            (Intent::Follow, "ya its me"),
+            (Intent::Follow, "k"),
         ] {
             let mut pending = Pending::start(service.clone(), request.clone(), ARCHETYPES[0]);
             let reply = (&mut pending.task).await.unwrap().unwrap();
