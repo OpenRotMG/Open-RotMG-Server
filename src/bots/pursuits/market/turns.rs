@@ -51,6 +51,26 @@ pub(super) fn open_price(text: &str, c: &Content) -> Option<Goods> {
 }
 
 impl Market {
+    /// "wts dhide for any pot" with the first potion that is a fair price, best one this player carries or owns.
+    pub(super) fn any_pot(&self, text: &str, v: &PlayerView, c: &Content) -> Option<Advertisement> {
+        let offer = text.trim().to_ascii_lowercase();
+        let offer = offer.strip_suffix("any pot")?;
+        let mut pots: Vec<_> = c
+            .item_values
+            .kinds()
+            .filter(|k| stat_potion(c, *k))
+            .collect();
+        pots.sort_by_key(|k| {
+            let carried = v.character.items[4..].contains(k);
+            std::cmp::Reverse((carried, self.count(v, *k) > 0))
+        });
+        pots.into_iter().find_map(|pot| {
+            let priced = format!("{offer}{}", short_name(pot, c).ok()?);
+            let ad = parse_advertisement(&priced, |s| parse_goods(s, c))?;
+            matches!(&ad, Advertisement::Quote([pays, asks]) if agreeable(&[asks.clone(), pays.clone()], c))
+                .then_some(ad)
+        })
+    }
     /// The person this player is fetching goods for or about to trade with.
     pub(super) fn promised(&self) -> Option<i32> {
         let errand = self.errand.as_ref().filter(|e| e.person.is_some());

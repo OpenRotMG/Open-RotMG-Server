@@ -1030,6 +1030,7 @@ impl Market {
         } else {
             parse_advertisement(body, |s| parse_goods(s, c))
         };
+        let ad = ad.or_else(|| self.any_pot(body, v, c));
         let price = turns::open_price(body, c);
         if ad.is_none() && price.is_none() {
             return Ok(false);

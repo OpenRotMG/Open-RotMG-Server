@@ -32,7 +32,7 @@
     {"item_id":2661,"name":"Golden Quiver","aliases":["gquiv","gquiver"]},
     {"item_id":2666,"name":"Steel Helm","aliases":[]},
     {"item_id":2667,"name":"Golden Helm","aliases":["ghelm"]},
-    {"item_id":2691,"name":"Dragonsoul Sword","aliases":["dsoul"]},
+    {"item_id":2691,"name":"Dragonsoul Sword","aliases":["dsoul","dragonsoul"]},
     {"item_id":2692,"name":"Archon Sword","aliases":["archon"]},
     {"item_id":2693,"name":"Wand of Deep Sorcery","aliases":["DEEP SORCERY WAND","dsorc"]},
     {"item_id":2694,"name":"Wand of Shadow","aliases":["shadow","shadow wand"]},

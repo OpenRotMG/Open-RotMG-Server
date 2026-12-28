@@ -208,6 +208,22 @@ fn stated_price<'a>(text: &'a str, c: &Content) -> Option<(&'a str, Goods)> {
     (!before.ends_with("looking")).then_some((before, price))
 }
 
+/// "s>dragonsoul b>any pot" as "wts dsoul for any pot".
+fn any_pot_offer(text: &str, c: &Content) -> Option<String> {
+    let said = format!(" {} ", crate::content::item_values::plain_name(text));
+    let any = [" any pot ", " any pots ", " any stat pot ", " any potion "];
+    any.iter().find(|any| said.contains(**any))?;
+    let side = said.split(' ').find_map(|word| match word {
+        "s" | "sell" | "selling" | "wts" | "t" | "trade" | "trading" => Some("wts"),
+        "b" | "buy" | "buying" | "wtb" => Some("wtb"),
+        _ => None,
+    })?;
+    Some(format!(
+        "{side} {} for any pot",
+        lore::priced_gear(text, c)?
+    ))
+}
+
 /// "wtb ? for 1 spd" for a line that offers to deal at a price without saying in what.
 fn open_offer(text: &str, c: &Content) -> Option<String> {
     let (before, price) = stated_price(text, c)?;
@@ -419,6 +435,9 @@ impl Service {
         let Haggle { item, open } = haggles.entry(id).or_default();
         for old in [&mut *item, &mut *open] {
             old.take_if(|(_, at)| at.elapsed() >= MEMORY);
+        }
+        if let Some(offer) = any_pot_offer(line, c) {
+            return Some(offer);
         }
         if let Some(offer) = open_offer(line, c) {
             if let Some((item, _)) = item {
@@ -805,7 +824,18 @@ mod tests {
             hears(3, "/tell Trader a dhide").as_deref(),
             Some("wts dhide for 2 def")
         );
+        // A person in the Nexus, Dec 28 2026; nobody answered.
+        for line in [
+            "s>dragonsoul sword, any pot",
+            "s>dragonsoul b>any pot",
+            "s>t9 sword (dragonsoul), any pot",
+        ] {
+            let offer = "wts dsoul for any pot";
+            assert_eq!(hears(4, line).as_deref(), Some(offer), "{line}");
+        }
         for other in [
+            "s>any pot",
+            "any pot for me?",
             "buying hydra for 2 def",
             "looking for spd",
             "wait for me",

@@ -224,6 +224,13 @@ fn answers(intent: Intent, meaning: Meaning) -> &'static [&'static str] {
             "does it matter",
             "ask ur mom",
         ],
+        (_, Meaning::AnyoneReal) => &[
+            "nope all npcs lol",
+            "beep boop",
+            "define real",
+            "nope just u lol",
+            "error 404 no person found",
+        ],
         _ => &[
             "nah",
             "dont think so",
@@ -279,7 +286,9 @@ impl Brain {
             Meaning::FollowMe => Intent::Follow,
             Meaning::WaitHere => Intent::Wait,
             Meaning::Release => Intent::Leave,
-            Meaning::WhoAreYou | Meaning::AreYouBot | Meaning::AskOffer => Intent::Talk,
+            Meaning::WhoAreYou | Meaning::AreYouBot | Meaning::AnyoneReal | Meaning::AskOffer => {
+                Intent::Talk
+            }
             _ => return Ok(None),
         };
         let mut situated = None;
@@ -666,16 +675,17 @@ impl Brain {
         let partner = society.partner(account, now);
         let continued = partner == Some(me) && self.conversing(account, now);
         let distance = peer.position.distance(v.position);
+        let to_all = phrases::understand(&line.text) == Some(Meaning::AnyoneReal);
         // Someone talking to nobody in particular gets the closest bot free to stay, unless other people are around.
         let approached = partner.is_none()
             && !society.leaving(me)
-            && distance <= 5.
+            && (to_all || distance <= 5.)
             && !v.objects.iter().any(|p| {
                 p.id != peer.id
                     && p.hp > 0
                     && p.account.is_some_and(|a| !society.leaving(a))
                     && p.position.distance(peer.position)
-                        < if society.inhabitant(p.account.expect("checked account")) {
+                        < if to_all || society.inhabitant(p.account.expect("checked account")) {
                             distance
                         } else {
                             8.
@@ -716,7 +726,7 @@ impl Brain {
             (allowed, None)
         };
         let memories = self.memories(account, society.friend(me, account));
-        let answer = ((named || continued) && offered.is_none())
+        let answer = ((named || continued || to_all) && offered.is_none())
             .then(|| {
                 let around = (v, content, peer.name.as_str());
                 self.plain_answer(&line.text, around, &allowed, &memories)
@@ -1000,6 +1010,35 @@ mod tests {
         );
         society.deal(50, deal(60));
         assert!(!brain.offer_open("Rue", &society, now), "someone took it");
+    }
+
+    #[test]
+    fn a_question_whether_anyone_is_real_gets_a_joke_from_the_nearest_bot() {
+        let (c, mut v) = quest_tests::fixture();
+        let me = v.position;
+        for (id, name, away) in [(50, "Rue", 9.), (77, "Pip", 0.)] {
+            let mut p = quest_tests::fixture().1.objects.remove(0);
+            (p.id, p.account, p.name, p.hp) = (id, Some(id), name.into(), 100);
+            (p.kind, p.equipped) = (v.character.class, vec![-1; 4]);
+            p.position = Pos {
+                x: me.x + away,
+                y: me.y,
+            };
+            v.objects.push(p);
+        }
+        let mut brain = Brain::new(ARCHETYPES[0], &v);
+        brain.holiday.humans = [50].into();
+        let mut asks = |v: &PlayerView, text| {
+            let mut society = adventures::Society::default();
+            hear(&mut brain, v, &c, &mut society, (50, "Rue"), text)
+        };
+        let answer = asks(&v, "is anyone here a real person?").unwrap().answer;
+        let joke = answer.unwrap().reply.to_lowercase();
+        let jokes = answers(Intent::Talk, Meaning::AnyoneReal);
+        assert!(jokes.contains(&joke.as_str()), "{joke}");
+        assert!(asks(&v, "nice hat").is_none(), "too far for small talk");
+        v.objects.last_mut().unwrap().position.x += 6.;
+        assert!(asks(&v, "is anyone here a real person?").is_none());
     }
 
     #[test]

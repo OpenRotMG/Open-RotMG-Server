@@ -154,10 +154,6 @@ fn worth(kind: i32, c: &Content) -> Result<String> {
     let Some((range, relation)) = value.and_then(|v| v.range.zip(v.relation.as_ref())) else {
         return Ok("you don't know what it is worth".into());
     };
-    if range.max < 12 {
-        let count = amount(144 / range.max, 144 / range.min);
-        return Ok(format!("{count} of them are worth 1 def"));
-    }
     let potion = c.objects[&(relation.denomination as u16)]
         .stat_increase
         .is_some();
@@ -166,6 +162,13 @@ fn worth(kind: i32, c: &Content) -> Result<String> {
     } else {
         (DEFENSE, range)
     };
+    if price.max < 12 {
+        let count = amount(144 / price.max, 144 / price.min);
+        return Ok(format!(
+            "{count} of them are worth 1 {}",
+            short_name(unit, c)?
+        ));
+    }
     Ok(format!(
         "worth about {} {}",
         amount(price.min, price.max),

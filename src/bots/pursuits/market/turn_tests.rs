@@ -126,6 +126,22 @@ fn an_offer_without_an_item_is_asked_about_and_one_with_an_item_is_not() {
 }
 
 #[test]
+fn an_offer_for_any_pot_is_met_with_a_fair_potion_the_bot_has() {
+    const DEX: i32 = 0xa4c;
+    const LIFE: i32 = 0xae9;
+    let mut society = Society::default();
+    let mut crowd = [trader(11, 1., LIFE, -1), trader(12, 2., DEX, -1)];
+    crowd[1].1.character.items[5] = DEX;
+    let line = "wts dsoul for any pot";
+    hear(&mut crowd, &mut society, line, 10);
+    assert_eq!(
+        told(&crowd),
+        [None, Some("deal 1 dex for 1 dsoul")],
+        "a Life is far too much"
+    );
+}
+
+#[test]
 fn a_fetched_item_opens_the_trade_and_a_missing_one_is_apologized_for() {
     for found in [true, false] {
         let mut society = Society::default();
