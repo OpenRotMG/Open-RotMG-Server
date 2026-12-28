@@ -170,7 +170,7 @@ fn answers_of_32(known: bool) -> i32 {
         assert_eq!(b.call_rejection(&v, &c, SNAKE, 200).unwrap(), None);
         b.receive_call(&v, &c, 3, "GuestObserved", "", "snake here")
             .unwrap();
-        if b.calls.opportunity.is_some() {
+        if (b.calls.opportunity.take_if(|o| o.reserve.is_some())).is_none() {
             assert_eq!(b.calls.opportunity.as_ref().unwrap().name, "GuestObserved");
             assert_eq!(b.call_target(&v, &c).unwrap(), Some(3));
             assert_eq!(b.calls.last.as_ref().unwrap()["motive"], "max_stat");
@@ -226,7 +226,7 @@ fn own_readiness_and_existing_commitments_decline_without_changing_goals() {
     );
     pending(&mut b, &v);
     assert_eq!(b.call_target(&v, &c).unwrap(), None);
-    assert_eq!(b.calls.last.as_ref().unwrap()["reason"], "health_or_weapon");
+    assert!(b.calls.opportunity.take().is_some(), "it may heal in time");
     v.character.hp = 500;
     v.character.items[4..].fill(0xa5c);
     assert_eq!(

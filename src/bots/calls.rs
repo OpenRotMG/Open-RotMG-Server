@@ -24,10 +24,12 @@ const RUNS: &[(u16, i32)] = &[
 const HOLD_MS: u64 = 20_000;
 /// One train caller is enough for a Realm.
 const TRAIN_QUIET_MS: u64 = 900_000;
-/// A person's call is worth it for at least this many of those it suits.
+/// A dungeon call draws at least this many of those it suits.
 const COMPANY: usize = 2;
-/// Reasons that pass while a portal still stands: a person's call is weighed again until it closes.
-const PASSING: [&str; 4] = [
+/// Reasons that pass while a portal still stands: the call is weighed again until it closes.
+/// Live, Dec 28 2026: none of 1,420 decisions on a dungeon call was a yes, and most of the able were merely hurt.
+const PASSING: [&str; 5] = [
+    "health_or_weapon",
     "lifecycle_or_map",
     "cooldown_or_recovering",
     "nearby_combat_or_danger",
@@ -461,9 +463,6 @@ impl Brain {
                 None => no(0, &[&format!("{name} lol no"), "nah 2 easy"]),
             },
             "no_reward_space" => no(2, &["bag full", "inv full sry", "full inv"]),
-            "health_or_weapon" if v.character.hp * 4 < v.character.stats[0] * 3 => {
-                no(3, &["low hp", "low hp sry"])
-            }
             "ordinary_commitment" if self.group.is_some() || self.companion.is_some() => {
                 no(3, &["with some1 rn", "busy w some1"])
             }
@@ -603,7 +602,7 @@ impl Brain {
             until: until(60_000)?,
         });
         let near = peer.position.distance(v.position) <= 7.;
-        let gathers = person && matches!(activity, Activity::Dungeon(_));
+        let gathers = matches!(activity, Activity::Dungeon(_));
         let mut rejection = if self.calls.opportunity.is_some() {
             Some("another_call_pending")
         } else if near && !gathers {
@@ -616,7 +615,7 @@ impl Brain {
                 rejection => rejection,
             }
         };
-        let passing = person && rejection.is_some_and(|reason| PASSING.contains(&reason));
+        let passing = gathers && rejection.is_some_and(|reason| PASSING.contains(&reason));
         let bond = self.mind.social.bond(caller);
         let keen = self.rng.gen_bool(0.5 + 0.15 * bond as f64);
         if (rejection.is_none() || passing) && !keen && !gathers {
@@ -652,7 +651,7 @@ impl Brain {
             until: until(30_000)?,
             reserve,
         });
-        if person && reserve.is_none() {
+        if reserve.is_none() {
             self.tell_others(caller, activity, refusals::Answer::Coming);
         }
         let status = if reserve.is_some() {
@@ -704,8 +703,8 @@ impl Brain {
         let Some(o) = self.calls.opportunity.take_if(|o| o.reserve.is_none()) else {
             return Ok(None);
         };
-        let gathers = matches!(o.activity, Activity::Dungeon(_))
-            && self.mind.market.people.contains(&o.actor);
+        let gathers = matches!(o.activity, Activity::Dungeon(_));
+        let person = self.mind.market.people.contains(&o.actor);
         // Public identity, not the claimed activity, authorizes the ordinary target lookup.
         let target = v
             .player_markers
@@ -732,7 +731,7 @@ impl Brain {
             }
             self.calls
                 .record(v, o.actor, o.activity, "declined", reason, motive);
-            if gathers && let Some(excuse) = self.call_excuse(v, c, o.activity, reason)? {
+            if person && let Some(excuse) = self.call_excuse(v, c, o.activity, reason)? {
                 self.tell_others(o.account, o.activity, excuse);
             }
             return Ok(None);
@@ -747,7 +746,7 @@ impl Brain {
         );
         if let Activity::Dungeon(portal) = o.activity {
             self.calls.answering = Some((o.world, portal, o.until));
-            if gathers {
+            if person {
                 self.calls.set_off = phrases::dungeon_name(portal).map(|name| (o.account, name));
             }
         }
