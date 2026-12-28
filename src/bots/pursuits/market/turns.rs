@@ -108,12 +108,16 @@ impl Market {
     /// Nobody names a price and walks off before the other can answer.
     pub(super) fn awaits_answer(&self, v: &PlayerView) -> bool {
         const PATIENCE_MS: u64 = 20_000;
-        let bid = self.bid.0.as_ref().filter(|_| self.seat.is_none());
-        v.map.template.as_deref() == Some("nexus")
-            && bid.is_some_and(|(account, _, until)| {
-                v.elapsed_ms + STANDBY_MS < *until + PATIENCE_MS
-                    && v.player_markers.iter().any(|m| m.account == *account)
-            })
+        let bid = self.bid.0.as_ref();
+        // It has something close and leaves the first word to whoever has the very thing.
+        let holding = self.called.0.as_ref().is_some_and(|call| call.settles);
+        self.seat.is_none()
+            && v.map.template.as_deref() == Some("nexus")
+            && (holding
+                || bid.is_some_and(|(account, _, until)| {
+                    v.elapsed_ms + STANDBY_MS < *until + PATIENCE_MS
+                        && v.player_markers.iter().any(|m| m.account == *account)
+                }))
     }
     /// Whether `pays` is worth having for `asked`: potions always are for gear.
     pub(super) fn welcome(
