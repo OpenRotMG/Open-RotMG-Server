@@ -355,6 +355,11 @@ pub(in crate::bots) fn dungeon(name: &str) -> Option<(u16, &'static str)> {
     Some((*portal, *names.last()?))
 }
 
+pub(in crate::bots) fn dungeon_name(portal: u16) -> Option<&'static str> {
+    let (_, names) = DUNGEONS.iter().find(|(known, _)| *known == portal)?;
+    names.last().copied()
+}
+
 /// One spelling for each word, then every other spelling of it.
 const WORDS: &[(&str, &[&str])] = &[
     ("hp", &["health", "hpot", "hpots", "hppot", "hppots"]),

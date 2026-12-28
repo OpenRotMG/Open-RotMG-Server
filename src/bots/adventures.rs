@@ -114,6 +114,7 @@ pub(super) struct Deal {
     /// What the bot gives and what the person pays, once that is agreed.
     pub terms: Option<[String; 2]>,
     pub until: u64,
+    pub made: std::time::Instant,
 }
 #[derive(Default)]
 pub(crate) struct Society {

@@ -4,17 +4,19 @@ use crate::content::{ConsumableEffect, item_values::DEFENSE};
 use pursuits::market::{Market, goods_text, named, short_name, slot_word};
 use social::phrases;
 
+const SPEED: i32 = 0xa21;
+const ATTACK: i32 = 0xa1f;
 const LINES: usize = 4;
 const FACTS: usize = 2;
-const STATS: [&str; 8] = [
-    "life",
-    "mana",
-    "attack",
-    "defense",
-    "speed",
-    "dexterity",
-    "vitality",
-    "wisdom",
+const STATS: [(&str, &str); 8] = [
+    ("life", "u get more hp"),
+    ("mana", "u get more mp"),
+    ("attack", "u hit harder"),
+    ("defense", "u take less dmg"),
+    ("speed", "u walk faster"),
+    ("dexterity", "u shoot faster"),
+    ("vitality", "hp comes back faster"),
+    ("wisdom", "mp comes back faster"),
 ];
 /// Boost drinks have no price, so the price list has no short names for them.
 const DRINKS: [(&str, &str); 8] = [
@@ -31,21 +33,35 @@ const DRINKS: [(&str, &str); 8] = [
 const WORDS: &str = "acclaim ancient ass at attack bone cosmic covert crown defense divine doom drake elder ep foul \
     general guidance jug l life mana master milk moon oreo plane prot pyramid rage renewing roc \
     shadow sky speed sphinx storms valentine";
-const ASKS: &[&str] = &[
-    "what is",
-    "what s",
-    "whats",
-    "wat is",
-    "wats",
-    "what are",
-    "what r",
-    "what does",
-    "how much is",
-    "how much are",
-    "how good is",
-    "how good are",
-    "who uses",
-    "who can use",
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    What,
+    Price,
+    Source,
+    Users,
+    Use,
+}
+const ASKS: &[(&str, Ask)] = &[
+    ("what is", Ask::What),
+    ("what s", Ask::What),
+    ("whats", Ask::What),
+    ("wat is", Ask::What),
+    ("wats", Ask::What),
+    ("what are", Ask::What),
+    ("what r", Ask::What),
+    ("what does", Ask::What),
+    ("how good is", Ask::What),
+    ("how good are", Ask::What),
+    ("how much is", Ask::Price),
+    ("how much are", Ask::Price),
+    ("where do i get", Ask::Source),
+    ("where do u get", Ask::Source),
+    ("where can i get", Ask::Source),
+    ("where to get", Ask::Source),
+    ("who uses", Ask::Users),
+    ("who can use", Ask::Users),
+    ("can i use", Ask::Use),
+    ("can i wear", Ask::Use),
 ];
 /// Words that make a question about something other than an item.
 const ELSEWHERE: &str = "up that this it ur your u you ya my me i we he she they his her their these those going wrong \
@@ -73,11 +89,11 @@ fn topic(name: &str, c: &Content) -> Option<Topic> {
 }
 
 /// What a question like "what is dhide" is about.
-fn asked(text: &str) -> Option<String> {
+fn asked(text: &str) -> Option<(Ask, String)> {
     let text = format!(" {} ", plain(text));
-    let rest = ASKS
+    let (mut ask, rest) = ASKS
         .iter()
-        .find_map(|ask| Some(text.split_once(&format!(" {ask} "))?.1))?;
+        .find_map(|(words, ask)| Some((*ask, text.split_once(&format!(" {words} "))?.1)))?;
     let mut words: Vec<_> = rest.split_whitespace().collect();
     if matches!(words.first(), Some(&("a" | "an" | "the"))) {
         words.remove(0);
@@ -88,12 +104,18 @@ fn asked(text: &str) -> Option<String> {
             "do" | "for" | "worth" | "mean" | "again" | "lol" | "pls" | "plz"
         )
     }) {
+        if ask == Ask::What && words[end] == "worth" {
+            ask = Ask::Price;
+        }
         words.truncate(end);
+    }
+    if words.len() > 1 {
+        words.pop_if(|w| matches!(*w, "pot" | "pots" | "potion" | "potions"));
     }
     let about_items = !words
         .iter()
         .any(|word| ELSEWHERE.split(' ').any(|w| w == *word));
-    ((1..=5).contains(&words.len()) && about_items).then(|| words.join(" "))
+    ((1..=5).contains(&words.len()) && about_items).then(|| (ask, words.join(" ")))
 }
 
 /// Everything a line names, as it was written, longest names first.
@@ -106,8 +128,8 @@ fn topics(text: &str, c: &Content) -> Vec<(String, Topic)> {
         let longest = 5.min(words.len() - at);
         let hit = (1..=longest).rev().find_map(|n| {
             let name = words[at..at + n].join(" ");
-            let meant =
-                !WORDS.split(' ').any(|word| word == name) || question.as_ref() == Some(&name);
+            let meant = !WORDS.split(' ').any(|word| word == name)
+                || question.as_ref().is_some_and(|(_, q)| *q == name);
             let topic = topic(&name, c).filter(|_| meant)?;
             Some((n, name, topic))
         });
@@ -143,16 +165,12 @@ fn amount(min: u64, max: u64) -> String {
     }
 }
 
-fn worth(kind: i32, c: &Content) -> Result<String> {
-    if c.objects[&(kind as u16)].soulbound {
-        return Ok("soulbound, can't be traded".into());
-    }
-    if kind == DEFENSE {
-        return Ok("prices are counted in these".into());
-    }
+/// "about 1 spd", or "3 to 4 for 1 def" for what is worth less than one.
+fn price(kind: i32, c: &Content) -> Result<Option<String>> {
     let value = c.item_values.get(kind);
-    let Some((range, relation)) = value.and_then(|v| v.range.zip(v.relation.as_ref())) else {
-        return Ok("you don't know what it is worth".into());
+    let value = value.and_then(|v| v.range.zip(v.relation.as_ref()));
+    let Some((range, relation)) = value.filter(|_| !c.objects[&(kind as u16)].soulbound) else {
+        return Ok(None);
     };
     let potion = c.objects[&(relation.denomination as u16)]
         .stat_increase
@@ -162,60 +180,166 @@ fn worth(kind: i32, c: &Content) -> Result<String> {
     } else {
         (DEFENSE, range)
     };
-    if price.max < 12 {
+    let unit = short_name(unit, c)?;
+    Ok(Some(if price.max < 12 {
         let count = amount(144 / price.max, 144 / price.min);
-        return Ok(format!(
-            "{count} of them are worth 1 {}",
-            short_name(unit, c)?
-        ));
-    }
-    Ok(format!(
-        "worth about {} {}",
-        amount(price.min, price.max),
-        short_name(unit, c)?
-    ))
+        format!("{count} for 1 {unit}")
+    } else {
+        format!("about {} {unit}", amount(price.min, price.max))
+    }))
 }
 
-fn item(kind: i32, v: &PlayerView, c: &Content, market: &Market) -> Result<String> {
-    let o = c.get(u16::try_from(kind)?)?;
-    let boost = o.consumable_effects.iter().find_map(|e| match e {
+fn worth(kind: i32, c: &Content) -> Result<String> {
+    Ok(if c.objects[&(kind as u16)].soulbound {
+        "soulbound, can't be traded".into()
+    } else if let Some(price) = price(kind, c)? {
+        format!("price: {price}")
+    } else if kind == DEFENSE {
+        "other prices are counted in it".into()
+    } else {
+        "you don't know its price".into()
+    })
+}
+
+/// The classes that can put this on, all of them for a ring.
+fn users(o: &crate::content::Object, c: &Content) -> Vec<String> {
+    let classes = c.classes.keys().map(|class| &c.objects[class]);
+    classes
+        .filter(|class| class.slots[..4].contains(&o.slot_type))
+        .map(|class| class.name.to_lowercase())
+        .collect()
+}
+
+fn boost(o: &crate::content::Object) -> Option<(usize, i32, u64)> {
+    o.consumable_effects.iter().find_map(|e| match e {
         ConsumableEffect::Boost {
             index,
             amount,
             duration,
             ..
-        } => Some((index, amount, duration)),
+        } => Some((*index, *amount, duration / 1000)),
         _ => None,
+    })
+}
+
+/// Where a stat potion comes from.
+fn sources(kind: i32) -> Vec<&'static str> {
+    let gods = matches!(kind, DEFENSE | SPEED | ATTACK).then_some("gods");
+    gods.into_iter().chain(calls::sources(kind)).collect()
+}
+
+/// Ways to answer a plain question about one thing. The model got 1 in 4 of these wrong with the facts before it.
+pub(super) fn answers(text: &str, class: u16, c: &Content, market: &Market) -> Result<Vec<String>> {
+    let Some((ask, topic)) = asked(text).and_then(|(ask, name)| Some((ask, topic(&name, c)?)))
+    else {
+        return Ok(vec![]);
+    };
+    let kind = match (ask, topic) {
+        (_, Topic::Item(kind)) => kind,
+        (Ask::What, Topic::Dungeon(portal, name)) => {
+            let Some(potion) = calls::reward(portal) else {
+                return Ok(vec![]);
+            };
+            let potion = short_name(potion, c)?;
+            return Ok(vec![
+                format!("{name}, good for {potion}"),
+                format!("dungeon with {potion} pots"),
+            ]);
+        }
+        _ => return Ok(vec![]),
+    };
+    let o = c.get(u16::try_from(kind)?)?;
+    let gear = slot_word(o.slot_type).map(|word| {
+        let tier = o.tier.map_or("untiered".into(), |t| format!("t{t}"));
+        (format!("{tier} {word}"), users(o, c))
     });
-    let what = if let Some((id, amount)) = o.stat_increase {
-        let index = crate::content::STATS.iter().position(|(s, _)| *s == id);
-        let index = index.context("potion raises an unknown stat")?;
-        let cap = c.classes[&v.character.class].caps[index];
-        let own = v.character.base_stats[index];
-        format!(
-            "potion, +{amount} {} for good (you: {own} of {cap})",
-            STATS[index]
-        )
-    } else if let Some((index, amount, duration)) = boost {
-        format!(
-            "drink, +{amount} {} for {} seconds",
-            STATS[*index],
-            duration / 1000
-        )
+    let short = short_name(kind, c)?;
+    let lines = match (ask, gear) {
+        (Ask::Price, _) if market.offer().is_some_and(|[give, _]| give.kind == kind) => {
+            let [_, want] = market.offer().context("offer just seen")?;
+            vec![format!("{} for mine", goods_text(want, c)?)]
+        }
+        (Ask::Price, _) if o.soulbound => {
+            vec!["cant trade it, soulbound".into(), "its soulbound".into()]
+        }
+        (Ask::Price, _) => match price(kind, c)? {
+            Some(price) => vec![
+                format!("usually {price}"),
+                format!("{price} i think"),
+                price,
+            ],
+            None => vec![],
+        },
+        (Ask::What, Some((gear, users))) => vec![
+            format!("{}, {gear}", o.name),
+            format!("{gear}, its {}", o.name),
+            format!("{} {gear}", users[..users.len().min(2)].join(" n ")),
+        ],
+        (Ask::Users, Some((_, users))) => vec![users.join(" "), users.join(" n ")],
+        (Ask::Use, Some((_, users))) => {
+            if users.contains(&c.objects[&class].name.to_lowercase()) {
+                vec!["ye u can".into(), "ya".into()]
+            } else {
+                let users = users[..users.len().min(2)].join(" n ");
+                vec![format!("nah its for {users}"), format!("no, {users} only")]
+            }
+        }
+        (Ask::What, None) => {
+            if let Some((index, amount, seconds)) = boost(o) {
+                let (stat, effect) = STATS[index];
+                vec![
+                    format!("+{amount} {stat} for {seconds} sec"),
+                    format!("{effect} for {seconds} sec"),
+                ]
+            } else if let Some(effect) = effect(o) {
+                vec![format!("{short} pot, {effect}"), format!("a pot, {effect}")]
+            } else {
+                vec![]
+            }
+        }
+        (Ask::Source, None) if o.stat_increase.is_some() => {
+            let from = sources(kind).join(" or ");
+            vec![from.clone(), format!("try {from}")]
+        }
+        _ => vec![],
+    };
+    Ok(lines.into_iter().map(|line| line.to_lowercase()).collect())
+}
+
+/// What a stat potion does for whoever drinks it.
+fn effect(o: &crate::content::Object) -> Option<&'static str> {
+    let (id, _) = o.stat_increase?;
+    let index = crate::content::STATS.iter().position(|(s, _)| *s == id)?;
+    Some(STATS[index].1)
+}
+
+fn item(
+    kind: i32,
+    (name, class): (&str, u16),
+    v: &PlayerView,
+    c: &Content,
+    market: &Market,
+) -> Result<String> {
+    let o = c.get(u16::try_from(kind)?)?;
+    let what = if let Some(effect) = effect(o) {
+        let from = sources(kind).join(" and ");
+        format!("potion, {effect} for good, comes from {from}")
+    } else if let Some((index, amount, seconds)) = boost(o) {
+        let (stat, effect) = STATS[index];
+        format!("drink, +{amount} {stat} for {seconds} seconds, {effect}")
     } else if let Some(word) = slot_word(o.slot_type) {
-        let users: Vec<_> = c
-            .classes
-            .keys()
-            .filter(|class| c.objects[*class].slots[..4].contains(&o.slot_type))
-            .map(|class| c.objects[class].name.as_str())
-            .collect();
-        let users = if users.len() == c.classes.len() {
-            "every class".into()
-        } else {
-            users.join(", ")
-        };
         let tier = o.tier.map_or("untiered".into(), |t| format!("tier {t}"));
-        format!("{tier} {word} for {users}")
+        let class = c.objects[&class].name.to_lowercase();
+        let users = users(o, c);
+        let can = if users.contains(&class) {
+            "can"
+        } else {
+            "can't"
+        };
+        format!(
+            "{tier} {word} for {}; {name} is a {class} and {can} use it",
+            users.join(", ")
+        )
     } else {
         "single-use item".into()
     };
@@ -243,6 +367,7 @@ fn dungeon(portal: u16, name: &str, c: &Content) -> Result<String> {
 /// At most two facts about what the newest `lines` name, and a warning when the last one asks about nothing known.
 pub(super) fn facts<'a>(
     lines: impl Iterator<Item = &'a str>,
+    speaker: (&str, u16),
     v: &PlayerView,
     c: &Content,
     market: &Market,
@@ -251,7 +376,7 @@ pub(super) fn facts<'a>(
     for (age, line) in lines.take(LINES).enumerate() {
         let mut named = topics(line, c);
         if age == 0
-            && let Some(name) = asked(line)
+            && let Some((Ask::What | Ask::Price, name)) = asked(line)
             && named.is_empty()
             && !conversation::VOICE.to_lowercase().contains(&name)
             && !c.objects.values().any(|o| plain(&o.name).contains(&name))
@@ -268,7 +393,7 @@ pub(super) fn facts<'a>(
             if told.len() < FACTS && !told.contains(&topic) {
                 told.push(topic);
                 let fact = match topic {
-                    Topic::Item(kind) => item(kind, v, c, market)?,
+                    Topic::Item(kind) => item(kind, speaker, v, c, market)?,
                     Topic::Dungeon(portal, name) => dungeon(portal, name, c)?,
                 };
                 text += &format!("Lookup: {name} = {fact}.\n");
@@ -285,7 +410,8 @@ mod tests {
     fn told(lines: &[&str]) -> String {
         let (c, mut v) = quest_tests::fixture();
         v.character.items[4] = 2771;
-        facts(lines.iter().copied(), &v, &c, &Market::default()).unwrap()
+        let milo = ("Milo", crate::content::WIZARD);
+        facts(lines.iter().copied(), milo, &v, &c, &Market::default()).unwrap()
     }
 
     #[test]
@@ -297,11 +423,11 @@ mod tests {
             "{dhide}"
         );
         assert!(
-            dhide.contains("Archer") && !dhide.contains("Wizard"),
+            dhide.contains("archer, ") && dhide.contains("Milo is a wizard and can't use it"),
             "{dhide}"
         );
         assert!(
-            dhide.ends_with("; worth about 1 spd; you have 1.\n"),
+            dhide.ends_with("; price: about 1 spd; you have 1.\n"),
             "{dhide}"
         );
         for (line, start, end) in [
@@ -312,18 +438,23 @@ mod tests {
             ),
             (
                 "what does tdex do?",
-                "tdex = Tincture of Dexterity, drink, +15 dexterity for 30 seconds",
+                "tdex = Tincture of Dexterity, drink, +15 dexterity for 30 seconds, u shoot faster",
                 "none.\n",
             ),
             (
                 "Moss what is doom worth",
                 "doom = Doom Bow",
-                "worth about 7 def; you have none.\n",
+                "price: about 7 def; you have none.\n",
             ),
             (
                 "what is dex",
-                "dex = Potion of Dexterity, potion, +1 dexterity for good",
-                "3 of them are worth 1 def; you have none.\n",
+                "dex = Potion of Dexterity, potion, u shoot faster for good, comes from sprite world",
+                "price: 3 for 1 def; you have none.\n",
+            ),
+            (
+                "where do i get vit",
+                "vit = Potion of Vitality, potion, hp comes back faster for good, comes from abyss; ",
+                "price: about 2 def; you have none.\n",
             ),
             (
                 "whats udl",
@@ -334,6 +465,42 @@ mod tests {
             let fact = told(&[line]);
             assert!(fact.starts_with(&format!("Lookup: {start}")), "{fact}");
             assert!(fact.ends_with(end), "{fact}");
+        }
+    }
+
+    #[test]
+    fn a_plain_question_about_one_thing_is_answered_from_the_games_data() {
+        let c = quest_tests::fixture().0;
+        let says = |text: &str| {
+            let market = Market::default();
+            answers(text, crate::content::WIZARD, &c, &market).unwrap()
+        };
+        for (question, answer) in [
+            ("what is dhide", "drake hide armor, t9 leather armor"),
+            ("can i wear dhide?", "nah its for rogue n archer"),
+            ("can i use a doom bow", "nah its for archer n huntress"),
+            ("can i wear a robe of the master", "ye u can"),
+            ("how much is dhide", "about 1 spd"),
+            ("what is a spd pot worth", "3 to 4 for 1 def"),
+            ("how much is tdex", "its soulbound"),
+            ("whats a dbow", "doom bow, untiered bow"),
+            ("what does tdex do", "+15 dexterity for 30 sec"),
+            ("what is dex", "dex pot, u shoot faster"),
+            ("whats udl", "undead lair, good for wis"),
+            ("where do i get vit", "abyss"),
+            ("where do i get spd pots", "gods or snake pit"),
+        ] {
+            let said = says(question);
+            assert!(said.contains(&answer.to_owned()), "{question}: {said:?}");
+            assert!(said.iter().all(|line| line.len() <= 45), "{said:?}");
+        }
+        for other in [
+            "what is that",
+            "whats up",
+            "u got dhide?",
+            "where do i get a gf",
+        ] {
+            assert_eq!(says(other), Vec::<String>::new(), "{other}");
         }
     }
 
@@ -364,7 +531,7 @@ mod tests {
             facts.contains("spd = Potion of Speed") && facts.contains("dhide = Drake"),
             "{facts}"
         );
-        assert!(facts.len() < 400, "{facts}");
+        assert!(facts.len() < 500, "{facts}");
         let once = told(&["dhide for 1 spd", "what is dhide"]);
         assert!(once.starts_with("Lookup: dhide = "), "{once}");
         assert_eq!(once.matches("Drake Hide").count(), 1, "{once}");

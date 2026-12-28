@@ -159,6 +159,7 @@ impl Market {
                 text: call.text,
                 terms,
                 until: now + lasts,
+                made: Instant::now(),
             };
             society.deal(call.account, deal);
             *self = next;
