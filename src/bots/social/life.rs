@@ -18,6 +18,10 @@ pub(crate) enum Interaction {
     Recognized,
     /// Read since Dec 28 2026; written only once no older server could be rolled back to.
     Talked,
+    // Read one release before anything writes them, or a rollback could not load the mind.
+    Adventured,
+    BeatBoss,
+    SawDie,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Episode {

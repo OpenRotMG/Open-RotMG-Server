@@ -222,6 +222,9 @@ impl Brain {
                 Interaction::ReceivedEquipment => "u gave me gear once",
                 Interaction::GaveEquipment => "i gave u gear once",
                 Interaction::Talked => "we talked before",
+                Interaction::Adventured => "we went on a run together",
+                Interaction::BeatBoss => "we killed a boss together",
+                Interaction::SawDie => "i saw u die",
                 Interaction::Recognized | Interaction::Refused => continue,
             };
             if e.account == account && !facts.contains(&fact) {
