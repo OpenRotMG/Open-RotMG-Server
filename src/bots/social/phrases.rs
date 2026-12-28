@@ -30,6 +30,7 @@ pub(in crate::bots) enum Meaning {
     Release,
     WhoAreYou,
     AreYouBot,
+    Coming,
 }
 use Meaning::*;
 
@@ -244,6 +245,23 @@ const PEOPLE: &[(Meaning, &[&str])] = &[
             "ok bye",
             "cya",
             "gtg",
+        ],
+    ),
+    (
+        Coming,
+        &[
+            "omw",
+            "im omw",
+            "ok omw",
+            "otw",
+            "on my way",
+            "coming",
+            "im coming",
+            "ok coming",
+            "wait im coming",
+            "wait omw",
+            "sec im coming",
+            "tping",
         ],
     ),
     (

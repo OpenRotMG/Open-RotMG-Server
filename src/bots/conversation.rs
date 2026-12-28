@@ -378,9 +378,9 @@ impl Brain {
             return Ok(None);
         }
         let (me, now) = (v.session.account, v.elapsed_ms);
-        let person = |p: &&crate::world::view::VisibleObject| {
-            self.holiday.humans.contains(&p.id) && p.account.is_some()
-        };
+        let humans = self.holiday.humans.clone();
+        let person =
+            |p: &&crate::world::view::VisibleObject| humans.contains(&p.id) && p.account.is_some();
         if line.actor == v.session.player {
             let partner = v
                 .objects
@@ -398,6 +398,13 @@ impl Brain {
                 self.converse(account, &name, true, &line.text, now);
                 society.talk(account, me, now + LULL);
             }
+            return Ok(None);
+        }
+        if self.hold_door(line.actor, &line.text, v, society) {
+            let guest = v.player_markers.iter().find(|m| m.id == line.actor);
+            let guest = guest.context("door held for nobody")?;
+            self.converse(guest.account, &guest.name, false, &line.text, now);
+            society.talk(guest.account, me, now + LULL);
             return Ok(None);
         }
         let Some(peer) = v.objects.iter().filter(person).find(|p| {

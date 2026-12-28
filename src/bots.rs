@@ -366,6 +366,8 @@ struct Brain {
     entries: entries::Entries,
     agreement: Option<dialogue::Agreement>,
     conversation: Option<conversation::Conversation>,
+    /// A short line to say at the next chance, and until when it still makes sense.
+    remark: Option<(String, u64)>,
     /// Since when each person has stayed close by.
     company: BTreeMap<i32, u64>,
     invitation_until: u64,
@@ -483,6 +485,7 @@ impl Brain {
             entries: entries::Entries::default(),
             agreement: None,
             conversation: None,
+            remark: None,
             company: BTreeMap::new(),
             invitation_until: 0,
             next_decision: view.tick + seed % profile.reaction,

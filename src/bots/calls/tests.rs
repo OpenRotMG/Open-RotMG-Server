@@ -331,3 +331,43 @@ fn calls_cannot_replace_ordinary_portal_intent_or_the_current_errand() {
         "a call cannot replace the current errand"
     );
 }
+
+#[test]
+fn a_caller_holds_the_door_for_whoever_is_coming_and_goes_in_without_them_otherwise() {
+    let (c, mut v) = crate::bots::quest_tests::fixture();
+    let portal = &mut v.objects[0];
+    (portal.kind, portal.usable, portal.hp) = (0x718, true, 0);
+    portal.position = v.position;
+    v.quest = None;
+    let marker = |x| PlayerMarker {
+        id: 50,
+        account: 50,
+        name: "Rue".into(),
+        position: Pos { x, y: 10.5 },
+    };
+    let (start, society) = (v.time_ms, adventures::Society::default());
+    // What Rue says, where Rue is ten seconds later, and whether the caller has gone in by then.
+    for (lines, x, entered) in [
+        (vec![], 100., true),
+        (vec!["lol nice"], 100., true),
+        (vec!["wait im coming"], 100., false),
+        (vec!["omw"], 12., true),
+        (vec!["omw", "nvm"], 100., true),
+    ] {
+        (v.time_ms, v.player_markers) = (start, vec![marker(100.)]);
+        let mut b = Brain::new(ARCHETYPES[1], &v);
+        b.portal = Some((2, v.time_ms + 4000));
+        for line in &lines {
+            b.hold_door(50, line, &v, &society);
+        }
+        v.time_ms += 10_000;
+        v.player_markers = vec![marker(x)];
+        b.meet_guest(&v);
+        let journey = crate::bots::quest_tests::adventure(&mut b, &v, &c).journey;
+        assert_eq!(
+            matches!(journey, Some(Journey::Portal(2))),
+            entered,
+            "{lines:?} at {x}"
+        );
+    }
+}

@@ -316,6 +316,10 @@ async fn public_call(
                 .filter(|text| !events::loot_report(text))
                 .and_then(|text| brain.word_call(view, text))
                 .or_else(|| {
+                    let (line, until) = brain.remark.take()?;
+                    (view.time_ms < until).then_some(line)
+                })
+                .or_else(|| {
                     (brain.activity != Activity::Survive)
                         .then(|| brain.holiday.line.take())
                         .flatten()
@@ -1150,6 +1154,7 @@ pub(super) async fn launch(
                     };
                     brain.mind.market.people.clone_from(&brain.holiday.humans);
                     brain.keep_company(&view);
+                    brain.meet_guest(&view);
                     brain.holiday.observe(&view, &app.content, persona::seed(brain.profile.identity));
                     while let Some((packet, received_view)) = deferred_market.take().or_else(||output.try_recv().ok().map(|p|(p,view.clone()))) {
                         app.cctv.heard(name.as_str(), id, &packet)?;
