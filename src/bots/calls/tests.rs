@@ -137,7 +137,14 @@ fn potion_runs_follow_missing_stats_and_keep_life_for_trade() {
 }
 
 #[test]
-fn interested_ready_receivers_make_a_partial_choice_without_claiming_entry() {
+fn interested_ready_receivers_make_a_partial_choice_and_come_more_often_for_someone_they_know() {
+    let answered = [false, true].map(answers_of_32);
+    assert!(
+        answered[0] > 0 && answered[0] < answered[1] && answered[1] < 32,
+        "not a compulsory crowd: {answered:?}"
+    );
+}
+fn answers_of_32(known: bool) -> i32 {
     let (c, mut v, _) = fixture();
     let mut dispatched = 0;
     for account in 1..=32 {
@@ -150,6 +157,14 @@ fn interested_ready_receivers_make_a_partial_choice_without_claiming_entry() {
             .observe(&v, &c, b.profile.identity)
             .unwrap();
         observe_ground(&mut b, &mut v, &c);
+        if known {
+            for moment in [
+                social::Interaction::Adventured,
+                social::Interaction::BeatBoss,
+            ] {
+                (b.mind.social).remember(&v, 200, "GuestObserved".into(), moment, 0, true);
+            }
+        }
         let main = serde_json::to_value(&b.mind.intentions).unwrap();
         assert_eq!(b.call_rejection(&v, &c, SNAKE, 200).unwrap(), None);
         b.receive_call(&v, &c, 3, "GuestObserved", "", "snake here")
@@ -168,10 +183,29 @@ fn interested_ready_receivers_make_a_partial_choice_without_claiming_entry() {
         assert_eq!(v.map.name, "Realm");
         assert!(b.call_target(&v, &c).unwrap().is_none());
     }
-    assert!(
-        dispatched > 0 && dispatched < 32,
-        "not a compulsory crowd: {dispatched}"
-    );
+    dispatched
+}
+
+#[test]
+fn a_rusher_holds_the_door_longer_for_someone_it_knows() {
+    let (_, mut v, _) = fixture();
+    let mut profile = ARCHETYPES[1];
+    profile.role = persona::Role::Rusher;
+    for (known, waits) in [(false, false), (true, true)] {
+        v.player_markers[0].position.x = 100.;
+        (v.objects[0].id, v.objects[0].kind, v.objects[0].usable) = (9, 0x718, true);
+        let mut b = Brain::new(profile, &v);
+        if known {
+            let moment = social::Interaction::Talked;
+            (b.mind.social).remember(&v, 200, "GuestObserved".into(), moment, 0, true);
+        }
+        b.portal = Some((9, v.time_ms + 4000));
+        let society = adventures::Society::default();
+        assert!(b.hold_door(3, "wait im coming", &v, &society));
+        v.time_ms += HOLD_MS / 2;
+        b.meet_guest(&v);
+        assert_eq!(b.holding_door(), waits, "known: {known}");
+    }
 }
 
 #[test]

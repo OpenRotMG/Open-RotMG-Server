@@ -92,6 +92,7 @@ impl Crowd {
         goal: &Goal,
         ambitious: bool,
         leading: bool,
+        bond: impl Fn(i32) -> usize,
         eligible: impl Fn(Pos) -> bool,
     ) -> Option<(&'a PlayerMarker, usize)> {
         if v.map.template.as_deref() != Some("realm") {
@@ -154,9 +155,10 @@ impl Crowd {
                         || ambitious && *crowd >= 3)
             })
             .max_by(|(a, x, m), (b, y, n)| {
-                // Bigger crowds first, then the player's own area, then the nearer one.
+                // Bigger crowds first, then the player's own area, then someone it knows, then the nearer one.
                 let score = |p: &PlayerMarker, crowd: usize| {
                     crowd as f32 * 10.
+                        + bond(p.account) as f32 * 2.
                         + if self.bands.known(p.position) == here {
                             8.
                         } else {

@@ -86,6 +86,7 @@ impl Scene {
             current_goal: None,
             willingness: 6.,
             available: true,
+            bonds: BTreeMap::new(),
         };
         let candidate = equipment::select(&v, &self.app.content, &self.brain.mind.market, &policy)
             .unwrap()

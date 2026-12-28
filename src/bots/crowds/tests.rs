@@ -79,6 +79,37 @@ fn midlands_player_teleports_to_a_crowd_in_its_own_area_instead_of_exploring() {
 }
 
 #[test]
+fn a_known_face_decides_between_equal_crowds() {
+    let crowds = [
+        marker(3, 70.5, 10.5),
+        marker(4, 70.5, 11.5),
+        marker(5, 10.5, 70.5),
+        marker(6, 11.5, 70.5),
+    ];
+    let (c, mut v) = crate::bots::quest_tests::fixture();
+    v.quest = None;
+    v.objects.clear();
+    v.character.level = 11;
+    v.player_markers = crowds.into();
+    let spots: Vec<_> = std::iter::once(v.position)
+        .chain(v.player_markers.iter().map(|p| p.position))
+        .collect();
+    for (friend, crowd) in [(None, [3, 4]), (Some(4), [4, 4]), (Some(6), [6, 6])] {
+        let mut b = Brain::new(ARCHETYPES[0], &v);
+        observe(&mut b, &mut v, &c, 6, &spots);
+        if let Some(id) = friend {
+            let moment = social::Interaction::Adventured;
+            (b.mind.social).remember(&v, 100 + id, format!("P{id}"), moment, 0, true);
+        }
+        let journey = b.decide(&v, &c).unwrap().journey;
+        assert!(
+            matches!(journey, Some(Journey::Regroup(id)) if crowd.contains(&id)),
+            "{friend:?}: {journey:?}"
+        );
+    }
+}
+
+#[test]
 fn nearby_solo_gathering_finishes_the_approach_without_reacquiring() {
     let (c, mut v) = crate::bots::quest_tests::fixture();
     v.quest = None;

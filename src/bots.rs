@@ -3126,7 +3126,7 @@ impl Brain {
         // Players go where the people are; exploring alone is what is left when nobody suitable is on the minimap.
         if !committed
             // Approaching the quest's fight is the quest logic's job, landing well outside it.
-            && let Some((marker, crowd)) = self.crowd.gathering(v, &self.goal, self.ambitious(), leading, |position| {
+            && let Some((marker, crowd)) = self.crowd.gathering(v, &self.goal, self.ambitious(), leading, |account| self.mind.social.bond(account), |position| {
                 let quest = enemies.iter().find(|e| v.quest == Some(e.id));
                 // Live: level 20s joined lowland crowds on unseen ground and farmed Hobbit Mages in groups of eight.
                 let veteran_ground = v.character.level < 20

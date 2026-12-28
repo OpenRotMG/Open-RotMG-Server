@@ -30,6 +30,7 @@ fn fixture() -> (Content, PlayerView, Market, Policy) {
             current_goal: None,
             willingness: 6.,
             available: true,
+            bonds: BTreeMap::new(),
         },
     )
 }
@@ -94,6 +95,24 @@ fn willingness_availability_personal_future_and_current_goal_controls_keep_goods
     v.character.class = WARRIOR;
     v.character.items[..4].copy_from_slice(&[0xa00, -1, -1, -1]);
     assert!(select(&v, &c, &market, &policy).unwrap().is_none());
+}
+
+#[test]
+fn spare_gear_goes_to_whoever_the_player_went_through_most_with() {
+    let (c, mut v, market, mut policy) = fixture();
+    let mut other = fixture().1.objects.remove(0);
+    (other.id, other.account, other.name) = (4, Some(5), "Rue".into());
+    v.objects.push(other);
+    let mut receives = |willingness, bonds: &[(i32, usize)]| {
+        policy.willingness = willingness;
+        policy.bonds = bonds.iter().copied().collect();
+        (select(&v, &c, &market, &policy).unwrap()).map(|c| c.recipient_account)
+    };
+    assert_eq!(receives(6., &[]), Some(2));
+    assert_eq!(receives(6., &[(5, 1)]), Some(5));
+    assert_eq!(receives(6., &[(2, 2), (5, 1)]), Some(2));
+    assert_eq!(receives(4., &[(5, 1)]), None);
+    assert_eq!(receives(4., &[(5, 2)]), Some(5));
 }
 
 #[test]

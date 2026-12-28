@@ -2,6 +2,7 @@ use crate::bots::pursuits::market::Market;
 use crate::content::{Ability, Content, Object, STATS};
 use crate::world::view::{OutputState, PlayerView};
 use anyhow::{Result, ensure};
+use std::collections::BTreeMap;
 
 #[derive(Clone)]
 pub(in crate::bots) struct Policy {
@@ -10,6 +11,8 @@ pub(in crate::bots) struct Policy {
     pub willingness: f32,
     // The consumer retains its actual hazard, commitment and detour checks.
     pub available: bool,
+    /// How much the player went through with whoever is around.
+    pub bonds: BTreeMap<i32, usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +81,7 @@ pub(in crate::bots) fn select(
         c.get(u16::try_from(kind)?)?;
     }
     if !policy.available
-        || policy.willingness < 6.
+        || policy.willingness < 6. && policy.bonds.is_empty()
         || v.map.template.as_deref() != Some("realm")
         || !v.lifecycle.alive
         || v.lifecycle.busy
@@ -92,6 +95,7 @@ pub(in crate::bots) fn select(
     {
         return Ok(None);
     }
+    let mut best: Option<(usize, Candidate)> = None;
     for (slot, kind) in v.character.items.iter().copied().enumerate().skip(4) {
         if kind < 0 || Some(kind) == policy.current_goal {
             continue;
@@ -107,8 +111,11 @@ pub(in crate::bots) fn select(
             let Some(account) = peer.account.filter(|a| *a > 0 && *a != v.session.account) else {
                 continue;
             };
+            let bond = policy.bonds.get(&account).copied().unwrap_or(0);
             let distance = v.position.distance(peer.position);
-            if peer.id <= 0
+            if policy.willingness + (bond as f32) < 6.
+                || best.as_ref().is_some_and(|(known, _)| *known >= bond)
+                || peer.id <= 0
                 || peer.id == v.session.player
                 || peer.hp <= 0
                 || peer.max_hp <= 0
@@ -152,7 +159,7 @@ pub(in crate::bots) fn select(
             if !improves(item, old) {
                 continue;
             }
-            return Ok(Some(Candidate {
+            let candidate = Candidate {
                 world: v.session.world,
                 own_account: v.session.account,
                 own_character: v.session.character,
@@ -171,10 +178,11 @@ pub(in crate::bots) fn select(
                         previous,
                     }
                 },
-            }));
+            };
+            best = Some((bond, candidate));
         }
     }
-    Ok(None)
+    Ok(best.map(|(_, candidate)| candidate))
 }
 
 fn eligible(item: &Object) -> bool {
