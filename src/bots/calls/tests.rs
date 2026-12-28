@@ -535,6 +535,16 @@ fn a_person_is_not_turned_down_over_a_fight_that_ends_in_time() {
     v.time_ms += 5000;
     v.elapsed_ms += 5000;
     assert_eq!(b.call_target(&v, &c).unwrap(), Some(3));
+
+    // Shot on the way out: it heals first instead of finding the caller's ground unsafe.
+    let (c, mut v, mut b) = sprite_scene(1);
+    b.crowd.bands.limit = 3;
+    decided(&mut b, &v, &c, "sprite").unwrap();
+    b.calls.opportunity.as_mut().unwrap().reserve = None;
+    v.character.hp /= 2;
+    assert_eq!(b.call_target(&v, &c).unwrap(), None);
+    v.character.hp *= 2;
+    assert_eq!(b.call_target(&v, &c).unwrap(), Some(3));
 }
 
 /// Everyone in `crowd` hears "sprite" and has `seconds` to act; returns who set off and what was said.

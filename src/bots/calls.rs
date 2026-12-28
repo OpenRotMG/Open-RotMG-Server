@@ -711,13 +711,19 @@ impl Brain {
             .iter()
             .find(|p| p.id == o.actor && p.account == o.account && p.name == o.name);
         let beside = target.is_some_and(|p| p.position.distance(v.position) <= 7.);
-        let rejection = if o.world != v.session.world
-            || target.is_none_or(|p| {
-                beside && !gathers || !beside && !self.reachable(v, c, o.activity, p.position)
-            }) {
+        let lost = o.world != v.session.world || target.is_none() || beside && !gathers;
+        let rejection = if lost {
             Some("identity_safety_or_distance_changed")
         } else {
-            self.call_rejection(v, c, o.activity, o.account)?
+            // Being hurt passes, so it is asked before the ground: only the fit are fit for ground they never saw.
+            match self.call_rejection(v, c, o.activity, o.account)? {
+                None if !beside
+                    && !target.is_some_and(|p| self.reachable(v, c, o.activity, p.position)) =>
+                {
+                    Some("identity_safety_or_distance_changed")
+                }
+                rejection => rejection,
+            }
         };
         let motive = if matches!(o.activity, Activity::Dungeon(_)) || rejection.is_none() {
             self.call_motive(v, c, o.activity)?
