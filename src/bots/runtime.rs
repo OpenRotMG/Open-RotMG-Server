@@ -528,10 +528,16 @@ async fn answer(
     if let Some((request, reply, request_id)) = waiting.take_if(|(request, _, _)| !request.whisper)
     {
         let validation = brain.validate_dialogue(&request, &reply, view);
-        if validation.is_ok()
-            && !brain
-                .compose(app, view, composer::Source::Dialogue, &reply.reply)
-                .await?
+        // A bot that ran from danger is often out of earshot until the two find each other again.
+        let apart = brain.composing(composer::Source::Dialogue).is_none()
+            && request.plan.is_none()
+            && request.created.elapsed() <= dialogue::PATIENCE
+            && (validation.as_ref()).is_err_and(|e| e.to_string() == dialogue::LEFT);
+        if apart
+            || validation.is_ok()
+                && !brain
+                    .compose(app, view, composer::Source::Dialogue, &reply.reply)
+                    .await?
         {
             *waiting = Some((request, reply, request_id));
         } else {

@@ -2181,10 +2181,9 @@ impl Brain {
         })
     }
 
-    /// Errands, exchanges, danger and the end of the session take a player away in mid-talk.
+    /// Errands, exchanges and the end of the session take a player away in mid-talk.
     fn leaving(&self, v: &PlayerView) -> bool {
         v.lifecycle.busy
-            || self.activity == Activity::Survive
             || self.finishing_since.is_some()
             || self.mind.social.gift_active()
             || self.mind.market.engaged()

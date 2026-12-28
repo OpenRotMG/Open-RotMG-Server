@@ -654,6 +654,10 @@ async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
     assert!(waiting.is_some() && brain.draft.is_none(), "danger first");
     brain.activity = Activity::Adventure;
     assert!(!hold_reply(&app, &brain, &mut waiting));
+    view.position.x += 20.;
+    answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
+    view = step(&app, id).await;
+    assert!(waiting.is_some() && brain.draft.is_none(), "out of earshot");
     for _ in 0..40 {
         answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
         view = step(&app, id).await;

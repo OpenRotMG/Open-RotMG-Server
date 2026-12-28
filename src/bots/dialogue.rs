@@ -44,6 +44,7 @@ fn publication_at(created: Instant, profile: Profile, incoming: &str) -> Instant
 pub const MODEL: &str = "nvidia/nemotron-3.5-lightning-free";
 const ENDPOINT: &str = "https://ai-gateway.vercel.sh/v1/chat/completions";
 const DEADLINE: Duration = Duration::from_secs(8);
+pub(super) const LEFT: &str = "speaker_left_perception";
 /// How long a person's line stays worth an answer.
 pub(super) const PATIENCE: Duration = Duration::from_secs(15);
 fn reply_schema(payload: &Value) -> Value {
@@ -978,7 +979,7 @@ impl Brain {
                 && p.hp > 0
                 && !p.equipped.is_empty()
                 && p.position.distance(v.position) <= 12.),
-            Obsolete("speaker_left_perception")
+            Obsolete(LEFT)
         );
         if request.plan.is_some() {
             if matches!(reply.intent, Intent::Invite | Intent::Join) {
