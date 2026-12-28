@@ -1,6 +1,8 @@
 use super::*;
 use crate::world::view::PlayerMarker;
 
+const SNAKE: Activity = Activity::Dungeon(0x718);
+
 fn fixture() -> (Content, PlayerView, Brain) {
     let (c, mut v) = crate::bots::quest_tests::fixture();
     let mut peer = v.objects.remove(0);
@@ -58,21 +60,61 @@ fn pending(b: &mut Brain, v: &PlayerView) {
 
 #[test]
 fn public_snake_words_share_the_existing_bot_emission_meaning() {
-    for text in ["snake", " Snake Pit ", "snake here", "TP SNAKE"] {
-        assert_eq!(Activity::parse(text), Some(SNAKE));
+    let call = |text: &str| match phrases::understand(text) {
+        Some(Meaning::Call(activity)) => Some(activity),
+        _ => None,
+    };
+    for text in [
+        "snake",
+        " Snake Pit ",
+        "snake here",
+        "TP SNAKE",
+        "snkae tp!!",
+    ] {
+        assert_eq!(call(text), Some(SNAKE), "{text}");
     }
-    for text in ["tp", "tp gods", "tp demon", "tp sphynix", "tp sphinx"] {
-        assert!(Activity::parse(text).is_some());
+    for text in ["train here", "TRAIN", "gods train", "tp train", "tp gods"] {
+        assert_eq!(call(text), Some(Activity::Gods), "{text}");
+    }
+    for text in ["tp", "tp demon", "tp sphynix", "tp sphinx"] {
+        assert!(call(text).is_some(), "{text}");
     }
     for text in [
         "snake?",
         "lets do snake",
         "tp tomb now",
         "snake here now",
+        "train?",
+        "no train here",
         "buy speed",
     ] {
-        assert_eq!(Activity::parse(text), None);
+        assert_eq!(call(text), None, "{text}");
     }
+}
+
+#[test]
+fn portal_calls_keep_their_portal_in_every_bots_words() {
+    let (_, v, mut b) = fixture();
+    for portal in RUNS.iter().map(|r| r.0).chain([0x717, 0x890]) {
+        for profile in persona::PERSONAS.iter() {
+            b.profile = *profile;
+            let words = b.word_call(&v, announcement(portal).unwrap()).unwrap();
+            assert_eq!(announced_portal(&words), Some(portal), "{words}");
+        }
+    }
+    assert_eq!(b.word_call(&v, "omw").as_deref(), Some("omw"));
+}
+
+#[test]
+fn one_train_call_quiets_the_realm_for_a_while() {
+    let (c, mut v, mut b) = fixture();
+    assert!(b.word_call(&v, "train here").is_some());
+    b.receive_call(&v, &c, 3, "GuestObserved", "", "gods train")
+        .unwrap();
+    assert_eq!(b.word_call(&v, "train here"), None);
+    assert!(b.word_call(&v, "snake here").is_some());
+    v.elapsed_ms += TRAIN_QUIET_MS;
+    assert!(b.word_call(&v, "train here").is_some());
 }
 
 #[test]
@@ -82,13 +124,12 @@ fn potion_runs_follow_missing_stats_and_keep_life_for_trade() {
     v.character.level = 20;
     v.character.items[0] = 0xb0a;
     let caps = c.classes[&v.character.class].caps;
-    for &(kind, potion, call) in RUNS {
+    for &(kind, potion) in RUNS {
         portal.kind = kind;
-        assert_eq!(Activity::parse(call), Some(Activity::Dungeon(kind)));
         v.character.base_stats = caps;
         assert_eq!(b.potion_run(&v, &c, &portal).unwrap(), potion == 0xae9);
         v.character.base_stats[progression::potion_index(&c, potion).unwrap().unwrap()] -= 1;
-        assert!(b.potion_run(&v, &c, &portal).unwrap(), "{call}");
+        assert!(b.potion_run(&v, &c, &portal).unwrap(), "{kind:#x}");
         v.character.level = 1;
         assert!(!b.potion_run(&v, &c, &portal).unwrap());
         v.character.level = 20;

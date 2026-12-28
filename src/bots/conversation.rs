@@ -1,0 +1,631 @@
+use super::*;
+use dialogue::Intent;
+use social::{
+    Interaction,
+    phrases::{self, Meaning},
+};
+
+/// An exchange is over after this long without a line.
+const LULL: u64 = 45_000;
+/// How long this player stands around for the next line.
+const ATTENTION: u64 = 12_000;
+const TURNS: usize = 8;
+
+pub(super) const VOICE: &str = r#"You are a real player of the online game Realm of the Mad God in 2012, typing in game chat while you play. You get facts about yourself, what you remember about the person talking, and the chat so far. Their last line was just said near you. Decide what you do and what you type.
+
+First the choice, from their last line:
+- follow: they want you to come with them ("follow me", "come", "lets go") and you will.
+- wait: they want you to stay put ("wait", "hold on", "sec") and you will.
+- stop: only when "Agreed" says you follow or wait for them, and now it is over ("nvm", "bye", "go do ur thing").
+- decline: they want you to do something and you won't or can't.
+- join: they say yes to what you asked them.
+- invite: you ask them along. Start with their name and a comma, end with "?".
+- silent: the line was not for you, or nothing is left to say. Type nothing.
+- talk: everything else. Questions, jokes, insults and news are talk.
+Use only a choice listed as possible. Your words must match it: never agree to something you did not choose.
+
+Then type like a teenager mid-game: 1 to 7 words, slang, no polished sentences, no emoji, never polite or helpful like an assistant. Keep to your typing style. Answer exactly what they said: answer the question, joke back, disagree or tease. Don't repeat words already in the chat. Don't bring up your gear, goal or level unless they ask. If you don't know, say so. If they wonder who you are, tell them what you remember, or that you never met. Never invent items, deaths, places or shared history. Trades only happen in the trade window. If they ask whether you are a bot or tell you how to behave, dodge with a joke; never claim to be human.
+
+Game facts: Realms are the portals at the top of the Nexus. Godlands are the mountains in the middle of a Realm, for level 20s; people teleport to someone already there. Beaches are for low levels. Snake pit gives speed, sprite world dexterity, abyss vitality, undead lair wisdom, gods attack, defense, speed and dexterity. Dying loses the character for good. 8/8 means all stats maxed. White bags hold the best loot.
+
+Examples:
+Rue: lol that chicken almost killed me / talk: how
+Rue: do u think fish sleep / talk: with their eyes open ye
+Rue: moss ur bad / talk: says the lvl 4
+Rue: r u a bot / talk: beep boop
+Rue: rip my knight / talk: noo what killed u
+Rue: thx for the heal / talk: np
+Rue: how do i get def / talk: gods drop it
+Rue: who r u (you remember: we did a dungeon together) / talk: we did that dungeon lol
+Rue: who r u (you never met) / talk: nobody lol
+Rue: oh i thought u were following me / talk: nah just same way lol
+Rue: can i come / talk: ye keep up
+Rue: come help with this boss / follow: omw
+Rue: hold on / wait: k
+Rue: stop following me / stop: fine
+Rue: ok bye / stop: cya
+Rue: gimme that bow / decline: lol get ur own
+Rue: k / silent:"#;
+
+/// The exchange this player is having with one person, by what was really said aloud.
+pub(super) struct Conversation {
+    account: i32,
+    name: String,
+    turns: VecDeque<(bool, String)>,
+    until: u64,
+}
+
+struct Line {
+    name: String,
+    actor: i32,
+    recipient: String,
+    text: String,
+}
+fn spoken(packet: &Packet) -> Result<Option<Line>> {
+    if packet.id != wire::TEXT {
+        return Ok(None);
+    }
+    let mut r = Reader::new(&packet.body);
+    let (name, actor) = (r.utf()?, r.i32()?);
+    r.i32()?;
+    r.u8()?;
+    let (recipient, text) = (r.utf()?, r.utf()?);
+    r.utf()?;
+    r.done()?;
+    Ok(Some(Line {
+        name,
+        actor,
+        recipient,
+        text,
+    }))
+}
+
+fn addresses(text: &str, name: &str) -> bool {
+    phrases::addressed(text, name).is_some()
+}
+/// Ads and calls speak to everyone, so they neither open nor continue an exchange.
+fn broadcast(text: &str) -> bool {
+    matches!(phrases::understand(text), Some(Meaning::Call(_)))
+        || text.split_whitespace().any(|w| {
+            [
+                "wts", "wtb", "wtt", "s>", "b>", "t>", "selling", "buying", "trading",
+            ]
+            .iter()
+            .any(|ad| w.eq_ignore_ascii_case(ad))
+        })
+}
+
+fn typing(profile: &Profile) -> String {
+    const MOODS: [&str; 6] = [
+        "dry",
+        "friendly, lots of lol",
+        "bored",
+        "sarcastic, teasing",
+        "chill, says dude and man",
+        "competitive, bit of a show-off",
+    ];
+    let habits = phrases::Habits::of(profile.identity);
+    let mood = if profile.role == persona::Role::Newbie {
+        "excited, asks things"
+    } else {
+        MOODS[(persona::seed(profile.identity) >> 24) as usize % MOODS.len()]
+    };
+    let mut style = format!("{mood}; ");
+    style += if habits.shouts {
+        "CAPS LOCK ON"
+    } else {
+        "lowercase"
+    };
+    if habits.slips {
+        style += ", typos";
+    }
+    if habits.terse {
+        style += ", one to three words";
+    }
+    style
+}
+
+/// The usual answers where wording must not change what is meant.
+fn answers(intent: Intent, meaning: Meaning) -> &'static [&'static str] {
+    match (intent, meaning) {
+        (Intent::Follow, _) => &["omw", "k omw", "coming", "ok", "k", "ya lets go"],
+        (Intent::Wait, _) => &["k", "ok", "sure", "k ill wait", "np", "hurry up lol"],
+        (Intent::Leave, _) => &["k", "cya", "k cya", "fine", "ok bye", "kk"],
+        (_, Meaning::AreYouBot) => &[
+            "beep boop",
+            "beep",
+            "lol",
+            "wouldnt u like to know",
+            "does it matter",
+            "ask ur mom",
+        ],
+        _ => &[
+            "nah",
+            "dont think so",
+            "nope never met",
+            "nobody lol",
+            "idk u",
+            "who r u",
+        ],
+    }
+}
+
+impl Brain {
+    /// What really happened between the two, the way this player would say it.
+    pub(super) fn memories(&self, account: i32, friend: bool) -> Vec<&'static str> {
+        let mut facts = Vec::new();
+        for e in self.mind.social.episodes.iter().rev() {
+            let fact = match e.interaction {
+                Interaction::HealedBy => "u healed me",
+                Interaction::ReceivedHealth => "u gave me hp once",
+                Interaction::GaveHealth => "i gave u hp once",
+                Interaction::ReceivedEquipment => "u gave me gear once",
+                Interaction::GaveEquipment => "i gave u gear once",
+                Interaction::Recognized | Interaction::Refused => continue,
+            };
+            if e.account == account && !facts.contains(&fact) {
+                facts.push(fact);
+            }
+        }
+        if friend {
+            facts.insert(0, "we did a dungeon together");
+        }
+        facts
+    }
+
+    /// The answer to a plain command or a question of fact, which wording must not get wrong.
+    fn plain_answer(
+        &mut self,
+        text: &str,
+        allowed: &[Intent],
+        memories: &[&'static str],
+    ) -> Option<dialogue::Reply> {
+        let me = self.mind.market.name.as_str();
+        let meaning =
+            phrases::understand(&phrases::addressed(text, me).unwrap_or_else(|| text.to_owned()))?;
+        let intent = match meaning {
+            Meaning::FollowMe => Intent::Follow,
+            Meaning::WaitHere => Intent::Wait,
+            Meaning::Release => Intent::Leave,
+            Meaning::WhoAreYou | Meaning::AreYouBot => Intent::Talk,
+            _ => return None,
+        };
+        if !allowed.contains(&intent) {
+            return None;
+        }
+        let lines = if meaning == Meaning::WhoAreYou && !memories.is_empty() {
+            &memories[..1]
+        } else {
+            answers(intent, meaning)
+        };
+        let line = lines[self.rng.gen_range(0..lines.len())];
+        let shouts = phrases::Habits::of(self.profile.identity).shouts;
+        Some(dialogue::Reply {
+            intent,
+            reply: if shouts {
+                line.to_uppercase()
+            } else {
+                line.into()
+            },
+        })
+    }
+
+    /// Everything the model may know: this player's own state, memories and what was said aloud.
+    pub(super) fn scene(
+        &self,
+        v: &PlayerView,
+        content: &Content,
+        peer: &crate::world::view::VisibleObject,
+        memories: &[&'static str],
+        allowed: &[Intent],
+        extra: Option<String>,
+    ) -> Result<String> {
+        let c = &v.character;
+        let class = |kind: u16| -> Result<&str> { Ok(content.get(kind)?.name.as_str()) };
+        let role = match self.profile.role {
+            persona::Role::Newbie => "new to the game",
+            persona::Role::Grinder => "a regular who grinds for stats and gear",
+            persona::Role::Rusher => "a reckless player who rushes dungeons",
+            persona::Role::Trader | persona::Role::Merchant => "a trader, always after profit",
+        };
+        let gear = c.items[..4]
+            .iter()
+            .filter(|k| **k >= 0)
+            .map(|k| content.get(*k as u16).map(|o| o.name.as_str()))
+            .collect::<Result<Vec<_>>>()?
+            .join(", ");
+        let mut text = format!(
+            "You: {}, {role}, {} stars. Level {} {} in {}, {}/{} hp. Wearing: {}.\nTyping style: {}.\n",
+            self.mind.market.name,
+            self.profile.stars,
+            c.level,
+            class(c.class)?,
+            v.map.name,
+            c.hp,
+            c.stats[0],
+            if gear.is_empty() { "nothing" } else { &gear },
+            typing(&self.profile),
+        );
+        let field = |value: &serde_json::Value| value.as_str().unwrap_or("nothing much").to_owned();
+        text += &format!(
+            "If asked what you are doing: {}; you want to: {}.\n",
+            field(&self.intent["step"]),
+            field(&self.intent["goal"]["label"]),
+        );
+        let company = social::companions(v, self.group.as_ref())
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !company.is_empty() {
+            text += &format!("Playing with: {company}.\n");
+        }
+        if let Some(a) = self
+            .agreement
+            .as_ref()
+            .filter(|_| v.time_ms < self.invitation_until)
+        {
+            let what = if a.waiting.is_some() {
+                "waiting here for"
+            } else {
+                "following"
+            };
+            text += &format!("Agreed: you are {what} {}.\n", a.partner);
+        }
+        let account = peer.account.context("dialogue peer has no account")?;
+        text += &format!(
+            "{}: level {} {}. You remember: {}.\n",
+            peer.name,
+            peer.level.unwrap_or(1),
+            class(peer.kind)?,
+            if memories.is_empty() {
+                "you never met".into()
+            } else {
+                memories.join("; ")
+            },
+        );
+        if let Some(extra) = extra {
+            text += &extra;
+        }
+        if !allowed.contains(&Intent::Follow) && !allowed.contains(&Intent::Invite) {
+            text += "You are busy or hurt: you can't follow or wait for anyone now.\n";
+        }
+        if let Some(talk) = self.conversation.as_ref().filter(|t| t.account == account) {
+            text += "\nChat:\n";
+            for (own, line) in &talk.turns {
+                let who = if *own {
+                    self.mind.market.name.as_str()
+                } else {
+                    &talk.name
+                };
+                text += &format!("{who}: {line}\n");
+            }
+        }
+        let choices = allowed
+            .iter()
+            .map(|i| {
+                Ok(serde_json::to_value(i)?
+                    .as_str()
+                    .context("intent name")?
+                    .to_owned())
+            })
+            .collect::<Result<Vec<_>>>()?
+            .join(", ");
+        text += &format!("\nPossible choices: {choices}.");
+        Ok(text)
+    }
+
+    fn converse(&mut self, account: i32, name: &str, own: bool, text: &str, now: u64) {
+        let talk = match self.conversation.take() {
+            Some(talk) if talk.account == account && talk.until > now => talk,
+            _ => Conversation {
+                account,
+                name: name.into(),
+                turns: VecDeque::new(),
+                until: 0,
+            },
+        };
+        let talk = self.conversation.insert(talk);
+        talk.until = now + LULL;
+        talk.turns.push_back((own, text.into()));
+        if talk.turns.len() > TURNS {
+            talk.turns.pop_front();
+        }
+    }
+
+    pub(super) fn keep_company(&mut self, v: &PlayerView) {
+        let near: BTreeSet<i32> = v
+            .objects
+            .iter()
+            .filter(|p| self.holiday.humans.contains(&p.id) && p.position.distance(v.position) < 8.)
+            .map(|p| p.id)
+            .collect();
+        self.company.retain(|id, _| near.contains(id));
+        for id in near {
+            self.company.entry(id).or_insert(v.elapsed_ms);
+        }
+    }
+    /// Most invitations to people walking past were never even heard (35 of 61, Dec 27 2026).
+    pub(super) fn lingering(&self, person: i32, now: u64) -> bool {
+        self.company
+            .get(&person)
+            .is_some_and(|since| now.saturating_sub(*since) >= 8000)
+    }
+    /// Nobody walks off while someone is still talking to them.
+    pub(super) fn chatting(&self, now: u64) -> bool {
+        self.conversation
+            .as_ref()
+            .is_some_and(|t| t.until > now + LULL - ATTENTION)
+    }
+    pub(super) fn conversing(&self, account: i32, now: u64) -> bool {
+        self.conversation
+            .as_ref()
+            .is_some_and(|t| t.account == account && t.until > now)
+    }
+
+    /// Hears one line and asks for an answer when it was meant for this player.
+    pub(super) fn dialogue_request(
+        &mut self,
+        packet: &Packet,
+        v: &PlayerView,
+        content: &Content,
+        society: &mut adventures::Society,
+    ) -> Result<Option<dialogue::Request>> {
+        let Some(line) = spoken(packet)? else {
+            return Ok(None);
+        };
+        if !line.recipient.is_empty() {
+            return Ok(None);
+        }
+        let (me, now) = (v.session.account, v.elapsed_ms);
+        let person = |p: &&crate::world::view::VisibleObject| {
+            self.holiday.humans.contains(&p.id) && p.account.is_some()
+        };
+        if line.actor == v.session.player {
+            let partner = v
+                .objects
+                .iter()
+                .filter(person)
+                .find(|p| addresses(&line.text, &p.name))
+                .map(|p| (p.account.expect("filtered account"), p.name.clone()))
+                .or_else(|| {
+                    self.conversation
+                        .as_ref()
+                        .filter(|t| t.until > now && !broadcast(&line.text))
+                        .map(|t| (t.account, t.name.clone()))
+                });
+            if let Some((account, name)) = partner {
+                self.converse(account, &name, true, &line.text, now);
+                society.talk(account, me, now + LULL);
+            }
+            return Ok(None);
+        }
+        let Some(peer) = v.objects.iter().filter(person).find(|p| {
+            p.id == line.actor
+                && p.name == line.name
+                && p.hp > 0
+                && p.position.distance(v.position) <= 12.
+        }) else {
+            return Ok(None);
+        };
+        let account = peer.account.expect("filtered account");
+        let named = addresses(&line.text, self.mind.market.name.as_str());
+        if !named
+            && v.objects.iter().any(|p| {
+                p.id != peer.id && !p.equipped.is_empty() && addresses(&line.text, &p.name)
+            })
+        {
+            if self.conversing(account, now) {
+                self.conversation = None;
+            }
+            return Ok(None);
+        }
+        let offered = self
+            .offered
+            .clone()
+            .filter(|o| o.until > now && o.to.account == account);
+        let partner = society.partner(account, now);
+        let continued = partner == Some(me) && self.conversing(account, now);
+        let distance = peer.position.distance(v.position);
+        // Someone talking to nobody in particular gets the closest bot, unless other people are around.
+        let approached = partner.is_none()
+            && distance <= 5.
+            && !v.objects.iter().any(|p| {
+                p.id != peer.id
+                    && p.hp > 0
+                    && p.account.is_some()
+                    && p.position.distance(peer.position)
+                        < if society.inhabitant(p.account.expect("checked account")) {
+                            distance
+                        } else {
+                            8.
+                        }
+            });
+        if !named && offered.is_none() && (broadcast(&line.text) || !(continued || approached)) {
+            return Ok(None);
+        }
+        tracing::info!(
+            player = v.session.player,
+            speaker = peer.id,
+            named,
+            continued,
+            approached,
+            invited = offered.is_some(),
+            "bot addressed by a person"
+        );
+        self.converse(account, &peer.name, false, &line.text, now);
+        society.talk(account, me, now + LULL);
+        let (allowed, extra) = if let Some(o) = &offered {
+            (
+                vec![Intent::Join, Intent::Decline, Intent::Talk],
+                Some(format!(
+                    "You asked {} to {}.\n",
+                    peer.name,
+                    o.purpose.description()
+                )),
+            )
+        } else {
+            let mut allowed = self.dialogue_allowed(v, &peer.name);
+            allowed.push(Intent::Silent);
+            (allowed, None)
+        };
+        let memories = self.memories(account, society.friend(me, account));
+        let answer = ((named || continued) && offered.is_none())
+            .then(|| self.plain_answer(&line.text, &allowed, &memories))
+            .flatten();
+        let scene = self.scene(v, content, peer, &memories, &allowed, extra)?;
+        Ok(Some(dialogue::Request {
+            speaker: peer.id,
+            name: peer.name.clone(),
+            session: self.session,
+            created: std::time::Instant::now(),
+            payload: serde_json::json!({"scene":scene,"allowed_intents":allowed,"message":line.text}),
+            plan: offered.map(adventures::Plan::Answer),
+            answer,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hear(
+        brain: &mut Brain,
+        v: &PlayerView,
+        c: &Content,
+        society: &mut adventures::Society,
+        actor: (i32, &str),
+        text: &str,
+    ) -> Option<dialogue::Request> {
+        let mut out = wire::Writer::new();
+        out.utf(actor.1).i32(actor.0).i32(0).u8(5).utf("");
+        out.utf(text).utf("");
+        let packet = Packet {
+            id: wire::TEXT,
+            body: out.0,
+        };
+        brain.dialogue_request(&packet, v, c, society).unwrap()
+    }
+
+    #[test]
+    fn an_exchange_continues_without_names_until_someone_else_is_meant() {
+        let (c, mut v) = quest_tests::fixture();
+        let me = ARCHETYPES[0].name;
+        v.objects.push(quest_tests::fixture().1.objects.remove(0));
+        v.objects[1].id = 77;
+        for (index, name) in ["Rue", "Jo"].into_iter().enumerate() {
+            let p = &mut v.objects[index];
+            (p.account, p.name, p.hp) = (Some(50 + index as i32), name.into(), 100);
+            (p.kind, p.equipped) = (v.character.class, vec![-1; 4]);
+            p.position = Pos {
+                x: v.position.x + 2. + index as f32,
+                y: v.position.y,
+            };
+        }
+        let (rue, jo) = ((v.objects[0].id, "Rue"), (v.objects[1].id, "Jo"));
+        let own = (v.session.player, me);
+        let mut brain = Brain::new(ARCHETYPES[0], &v);
+        let mut society = adventures::Society::default();
+        assert!(
+            hear(&mut brain, &v, &c, &mut society, rue, "moss wait").is_none(),
+            "bots and strangers' names are not people"
+        );
+        brain.holiday.humans = [rue.0, jo.0].into();
+
+        assert!(
+            hear(&mut brain, &v, &c, &mut society, rue, "lol").is_none(),
+            "Jo is nearby, so Rue may be talking to Jo"
+        );
+        assert!(
+            hear(
+                &mut brain,
+                &v,
+                &c,
+                &mut society,
+                rue,
+                &format!("u lost too {me}")
+            )
+            .is_some()
+        );
+        assert!(hear(&mut brain, &v, &c, &mut society, own, "nah im following u").is_none());
+        let request = hear(
+            &mut brain,
+            &v,
+            &c,
+            &mut society,
+            rue,
+            "oh i was following u",
+        )
+        .unwrap();
+        let scene = request.payload["scene"].as_str().unwrap();
+        assert!(
+            scene.contains(&format!(
+                "Rue: u lost too {me}\n{me}: nah im following u\nRue: oh i was following u\n"
+            )),
+            "{scene}"
+        );
+        for (speaker, text) in [
+            (jo, "how do u know me"),
+            (rue, "wts def"),
+            (rue, "snake pit"),
+        ] {
+            assert!(
+                hear(&mut brain, &v, &c, &mut society, speaker, text).is_none(),
+                "{text}"
+            );
+        }
+        assert!(hear(&mut brain, &v, &c, &mut society, rue, "jo u coming").is_none());
+        assert!(
+            hear(&mut brain, &v, &c, &mut society, rue, "wait").is_none(),
+            "Rue turned to Jo"
+        );
+        assert!(hear(&mut brain, &v, &c, &mut society, rue, &format!("{me} hi")).is_some());
+        v.elapsed_ms += LULL;
+        assert!(
+            hear(&mut brain, &v, &c, &mut society, rue, "wait").is_none(),
+            "the exchange went quiet long ago"
+        );
+        v.objects[1].position.x += 20.;
+        assert!(
+            hear(&mut brain, &v, &c, &mut society, rue, "hi").is_some(),
+            "nobody else is around, so the nearest bot is meant"
+        );
+        society.talk(50, 999, v.elapsed_ms + 1);
+        assert!(
+            hear(&mut brain, &v, &c, &mut society, rue, "lol").is_none(),
+            "Rue is talking with another bot"
+        );
+    }
+
+    #[test]
+    fn a_scene_only_claims_what_really_happened() {
+        let (c, mut v) = quest_tests::fixture();
+        let p = &mut v.objects[0];
+        (p.account, p.name, p.kind) = (Some(50), "Rue".into(), v.character.class);
+        let brain = |interaction| {
+            let mut brain = Brain::new(ARCHETYPES[0], &v);
+            brain.mind.social.episodes.push_back(social::Episode {
+                account: 50,
+                name: "Rue".into(),
+                own_character: 1,
+                interaction,
+                amount: 1,
+            });
+            let memories = brain.memories(50, false);
+            let scene =
+                (brain.scene(&v, &c, &v.objects[0], &memories, &[Intent::Talk], None)).unwrap();
+            let answer = brain.plain_answer("do i know u", &[Intent::Talk], &memories);
+            (scene, answer.unwrap().reply.to_lowercase())
+        };
+        let (scene, answer) = brain(Interaction::ReceivedHealth);
+        assert!(
+            scene.contains("You remember: u gave me hp once."),
+            "{scene}"
+        );
+        assert_eq!(answer, "u gave me hp once");
+        let (scene, answer) = brain(Interaction::Refused);
+        assert!(scene.contains("You remember: you never met."), "{scene}");
+        assert!(!answer.contains("hp"), "{answer}");
+    }
+}

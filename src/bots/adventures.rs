@@ -10,7 +10,7 @@ pub(super) enum Purpose {
     Speed,
 }
 impl Purpose {
-    fn description(self) -> &'static str {
+    pub(super) fn description(self) -> &'static str {
         match self {
             Self::Equipment => "look for better gear together",
             Self::Experience => "level up together",
@@ -79,8 +79,6 @@ pub(super) struct Offer {
     pub to: Member,
     pub purpose: Purpose,
     pub until: u64,
-    /// `None` for an invitation settled without wording; its answer stays silent too.
-    pub text: Option<String>,
     pub(super) answer_started: bool,
 }
 #[derive(Clone, Debug)]
@@ -117,6 +115,8 @@ pub(crate) struct Society {
     next_call: u64,
     pub(super) speech: dialogue::PublicSpeech,
     pub(super) yielding: BTreeSet<i32>,
+    /// The bot each person is talking with, so only one of them answers.
+    talking: BTreeMap<i32, (i32, u64)>,
 }
 impl Society {
     pub(super) fn register(&mut self, account: i32, lists: crate::store::AccountLists) {
@@ -132,12 +132,27 @@ impl Society {
     pub(super) fn invites_person(&self, plan: &Plan) -> bool {
         matches!(plan, Plan::Invite { peer, .. } if !self.inhabitant(peer.account))
     }
+    pub(super) fn talk(&mut self, person: i32, bot: i32, until: u64) {
+        self.talking.insert(person, (bot, until));
+    }
+    pub(super) fn partner(&self, person: i32, now: u64) -> Option<i32> {
+        self.talking
+            .get(&person)
+            .filter(|(_, until)| *until > now)
+            .map(|(bot, _)| *bot)
+    }
+    pub(super) fn friend(&self, account: i32, peer: i32) -> bool {
+        self.friends
+            .get(&account)
+            .is_some_and(|f| f.contains(&peer))
+    }
     pub(super) fn unregister(&mut self, account: i32) {
         self.leave(account);
         self.actors.remove(&account);
         self.friends.remove(&account);
         self.ignored.remove(&account);
         self.cooldown.remove(&account);
+        self.talking.retain(|_, (bot, _)| *bot != account);
         self.yielding.remove(&account);
     }
     pub(super) fn leave(&mut self, account: i32) {
@@ -211,7 +226,7 @@ impl Society {
             let plan = Plan::Answer(o.clone());
             if o.purpose == Purpose::Speed && brain.prefers_godlands(v) {
                 let owner = o.to.clone();
-                self.apply(owner, plan, false, None, now);
+                self.apply(owner, plan, false, now);
                 return None;
             }
             return Some(plan);
@@ -263,7 +278,8 @@ impl Society {
                     a != v.session.account
                         && !self.occupied(a)
                         && self.cooldown.get(&a).is_none_or(|until| *until <= now)
-                        && (language || self.actors.contains(&a))
+                        && (self.actors.contains(&a)
+                            || language && (brain.conversing(a, now) || brain.lingering(p.id, now)))
                 }) && !self
                     .ignored
                     .get(&v.session.account)
@@ -277,10 +293,7 @@ impl Society {
             })
             .max_by_key(|p| {
                 let a = p.account.expect("filtered identity");
-                let familiar = self
-                    .friends
-                    .get(&v.session.account)
-                    .is_some_and(|f| f.contains(&a));
+                let familiar = self.friend(v.session.account, a) || brain.mind.social.known(a);
                 let variation = ((now / 90000)
                     ^ (a as u64).wrapping_mul(2654435761)
                     ^ v.session.account as u64)
@@ -340,21 +353,13 @@ impl Society {
         }
         Ok(())
     }
-    pub(super) fn apply(
-        &mut self,
-        owner: Member,
-        plan: Plan,
-        joined: bool,
-        text: Option<String>,
-        now: u64,
-    ) {
+    pub(super) fn apply(&mut self, owner: Member, plan: Plan, joined: bool, now: u64) {
         match plan {
             Plan::Invite { peer, purpose } => {
                 tracing::info!(
                     account = owner.account,
                     peer = peer.account,
                     ?purpose,
-                    ?text,
                     "autonomous adventure offered"
                 );
                 self.offers.push(Offer {
@@ -362,7 +367,6 @@ impl Society {
                     to: peer,
                     purpose,
                     until: now + 60000,
-                    text,
                     answer_started: false,
                 });
             }
@@ -418,7 +422,7 @@ impl Society {
                 ready,
                 "adventure plan settled without wording"
             );
-            self.apply(owner, plan, ready, None, v.elapsed_ms);
+            self.apply(owner, plan, ready, v.elapsed_ms);
         }
     }
     pub(super) fn remember(&mut self, account: i32, peer: i32) -> bool {
@@ -519,7 +523,6 @@ fn godlands_farmer_does_not_start_or_accept_a_speed_outing() {
             purpose: Purpose::Speed,
         },
         false,
-        None,
         v.elapsed_ms,
     );
     assert!(society.next(&brain, &v, &c, false).is_none());
@@ -540,21 +543,24 @@ impl Brain {
         &self,
         plan: Plan,
         v: &PlayerView,
+        content: &Content,
+        friend: bool,
     ) -> Result<dialogue::Request> {
         let Plan::Invite { peer, purpose } = &plan else {
             anyhow::bail!("bots answer each other's invitations without words");
         };
-        let event = format!(
-            "Invite {} to {}. This is your own plan, not a player command. Begin with the intended recipient's name followed by comma and space, once. Do not claim they already agreed.",
-            peer.name,
-            purpose.description()
-        );
         let actor = v
             .objects
             .iter()
             .find(|o| o.account == Some(peer.account))
             .context("invitation peer no longer visible")?;
-        let payload = serde_json::json!({"bot":{"name":self.mind.market.name.as_str(),"world":v.map.name,"level":v.character.level,"hp":v.character.hp,"max_hp":v.character.stats[0],"mp":v.character.mp,"priorities":{"recovery":self.profile.recovery,"resources":self.profile.resources,"companions":self.profile.companions}},"speaker":{"name":peer.name,"level":actor.level},"allowed_intents":[dialogue::Intent::Invite],"automatic":true,"message":event});
+        let allowed = [dialogue::Intent::Invite];
+        let memories = self.memories(peer.account, friend);
+        let scene = self.scene(v, content, actor, &memories, &allowed, Some(format!(
+            "You want to {} and {} is right here. You have not asked yet, so nothing is agreed.\n",
+            purpose.description(), peer.name
+        )))?;
+        let payload = serde_json::json!({"scene":scene,"speaker":{"name":peer.name},"allowed_intents":allowed,"automatic":true,"message":""});
         Ok(dialogue::Request {
             speaker: actor.id,
             name: peer.name.clone(),
@@ -562,6 +568,7 @@ impl Brain {
             created: std::time::Instant::now(),
             payload,
             plan: Some(plan),
+            answer: None,
         })
     }
 }

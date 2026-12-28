@@ -19,6 +19,7 @@ pub(crate) mod cctv;
 mod cellar;
 mod combat;
 mod composer;
+mod conversation;
 mod crowds;
 pub(crate) mod dialogue;
 mod director;
@@ -364,6 +365,9 @@ struct Brain {
     calls: calls::Calls,
     entries: entries::Entries,
     agreement: Option<dialogue::Agreement>,
+    conversation: Option<conversation::Conversation>,
+    /// Since when each person has stayed close by.
+    company: BTreeMap<i32, u64>,
     invitation_until: u64,
     next_decision: u64,
     recover_until: u64,
@@ -478,6 +482,8 @@ impl Brain {
             calls: calls::Calls::default(),
             entries: entries::Entries::default(),
             agreement: None,
+            conversation: None,
+            company: BTreeMap::new(),
             invitation_until: 0,
             next_decision: view.tick + seed % profile.reaction,
             recover_until: 0,
@@ -508,15 +514,9 @@ impl Brain {
             performance: Arc::default(),
         }
     }
-    fn receive(
-        &mut self,
-        packet: Packet,
-        view: &PlayerView,
-        legacy_invitations: bool,
-        content: &Content,
-    ) -> Result<bool> {
+    fn receive(&mut self, packet: Packet, view: &PlayerView, content: &Content) -> Result<()> {
         if packet.id != wire::TEXT {
-            return Ok(false);
+            return Ok(());
         }
         let mut r = Reader::new(&packet.body);
         let name = r.utf()?;
@@ -532,21 +532,7 @@ impl Brain {
             self.holiday
                 .heard(view, actor, &text, persona::seed(self.profile.identity));
         }
-        if legacy_invitations
-            && actor > 0
-            && actor != self.session.1
-            && recipient.is_empty()
-            && view
-                .objects
-                .iter()
-                .any(|o| o.id == actor && o.hp > 0 && !o.equipped.is_empty())
-            && text.eq_ignore_ascii_case(&format!("{} follow me", self.mind.market.name.as_str()))
-        {
-            self.companion = Some(actor);
-            self.invitation_until = view.time_ms + 60000;
-            return Ok(true);
-        }
-        Ok(false)
+        Ok(())
     }
 
     fn navigation_grid(&mut self, v: &PlayerView, content: &Content, avoid: &[Pos]) -> Arc<Grid> {
@@ -1949,7 +1935,8 @@ impl Brain {
             || self
                 .offered
                 .as_ref()
-                .is_some_and(|o| o.until > v.elapsed_ms))
+                .is_some_and(|o| o.until > v.elapsed_ms)
+            || self.agreement.is_none() && self.chatting(v.elapsed_ms))
             && peaceful(&s.enemies, v.position)
         {
             self.destination = None;

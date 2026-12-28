@@ -1,7 +1,12 @@
 use super::*;
+use phrases::Meaning::{self, *};
 use serde::{Deserialize, Serialize};
 
 const HEALTH: i32 = 0xa22;
+const ASK_AGAIN_MS: u64 = 300_000;
+const THANK_AGAIN_MS: u64 = 120_000;
+/// How long each player nearer to a request gets to answer it first.
+const TURN_MS: u64 = 3000;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum Interaction {
     HealedBy,
@@ -30,6 +35,8 @@ struct Gift {
     item_name: String,
     equipment: Option<equipment::Candidate>,
     until: u64,
+    /// How far the other may stand until the trade opens.
+    reach: f32,
     session: [i32; 3],
     requested: bool,
     consent: bool,
@@ -49,6 +56,26 @@ impl Gift {
             && acceptance.kind == self.kind
     }
 }
+/// Something to say; its words are chosen when it is typed.
+#[derive(Clone, Debug, PartialEq)]
+struct Line {
+    meaning: Meaning,
+    to: String,
+    named: bool,
+    item: Option<String>,
+    until: u64,
+}
+/// A request or offer of a health potion that this player may answer.
+#[derive(Clone, Debug, PartialEq)]
+struct Request {
+    asks: bool,
+    account: i32,
+    player: i32,
+    name: String,
+    named: bool,
+    willingness: f32,
+    due: u64,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Life {
     pub episodes: VecDeque<Episode>,
@@ -58,6 +85,17 @@ pub(crate) struct Life {
     drop: Option<equipment::Candidate>,
     #[serde(skip)]
     pub(in crate::bots) outgoing: Option<String>,
+    #[serde(skip)]
+    line: Option<Line>,
+    #[serde(skip)]
+    pub(in crate::bots) voice: phrases::Voice,
+    #[serde(skip)]
+    heard: Option<Request>,
+    /// The player asked for a health potion, and until when any "sure" of theirs answers it.
+    #[serde(skip)]
+    asked: Option<(i32, u64)>,
+    #[serde(skip)]
+    next_thanks: u64,
     #[serde(skip)]
     heal_notice: i32,
     #[serde(skip)]
@@ -81,9 +119,33 @@ fn health(v: &PlayerView) -> usize {
         .filter(|k| **k == HEALTH)
         .count()
 }
+/// People walk over to a trade; bots stand still for one.
+fn reach(people: &BTreeSet<i32>, player: i32) -> f32 {
+    if people.contains(&player) { 8. } else { 2. }
+}
+fn one_in(v: &PlayerView, player: i32, n: u64) -> bool {
+    let roll = format!("{}:{player}:{}", v.session.account, v.elapsed_ms);
+    (persona::seed(&roll) >> 24).is_multiple_of(n)
+}
 impl Life {
+    fn speaking(&self) -> bool {
+        self.line.is_some() || self.outgoing.is_some()
+    }
+    fn hush(&mut self) {
+        self.line = None;
+        self.outgoing = None;
+    }
+    fn speak(&mut self, v: &PlayerView, meaning: Meaning, to: &str, named: bool) {
+        self.line = Some(Line {
+            meaning,
+            to: to.into(),
+            named,
+            item: None,
+            until: v.elapsed_ms + 8000,
+        });
+    }
     pub(super) fn equipment_due(&self, v: &PlayerView) -> bool {
-        !self.gift_active() && self.outgoing.is_none() && v.elapsed_ms >= self.next_request
+        !self.gift_active() && !self.speaking() && v.elapsed_ms >= self.next_request
     }
     pub(super) fn offer_equipment(
         &mut self,
@@ -108,21 +170,8 @@ impl Life {
             return Ok(());
         }
         let item_name = c.get(u16::try_from(candidate.kind)?)?.name.clone();
-        let reason = match candidate.reason {
-            equipment::Reason::MissingEquipment { equipped_slot } => {
-                format!(
-                    "missing {}",
-                    ["weapon", "ability", "armor", "ring"][equipped_slot]
-                )
-            }
-            equipment::Reason::PublicUpgrade { previous, .. } => {
-                c.get(u16::try_from(previous)?)?.name.clone()
-            }
-        };
-        self.outgoing = Some(format!(
-            "{}, spare {} for your {}; want it?",
-            candidate.recipient_name, item_name, reason
-        ));
+        self.speak(v, OfferItem, &candidate.recipient_name, true);
+        self.line.as_mut().expect("spoken above").item = Some(item_name.clone());
         self.gift = Some(Gift {
             account: candidate.recipient_account,
             player: candidate.recipient_player,
@@ -132,6 +181,7 @@ impl Life {
             item_name,
             equipment: Some(candidate),
             until: v.elapsed_ms + 15000,
+            reach: 2.,
             session: [v.session.world, v.session.player, v.session.character],
             requested: false,
             consent: false,
@@ -141,7 +191,7 @@ impl Life {
         Ok(())
     }
     pub(in crate::bots) fn cancel_composition(&mut self) {
-        self.outgoing = None;
+        self.hush();
         if let Some(gift) = &mut self.gift {
             gift.cancelled = true;
         }
@@ -150,16 +200,11 @@ impl Life {
         self.gift.is_some() || self.drop.is_some()
     }
     pub(in crate::bots) fn bind(&mut self) {
-        self.gift = None;
-        self.drop = None;
-        self.outgoing = None;
-        self.heal_notice = 0;
-        self.heal_tick = 0;
-        self.heal_origin = None;
-        self.waiting = None;
-        self.next_request = 0;
-        self.recognized.clear();
-        self.private_trial = None;
+        *self = Self {
+            episodes: std::mem::take(&mut self.episodes),
+            voice: std::mem::take(&mut self.voice),
+            ..Self::default()
+        };
     }
     pub(crate) fn validate(&self, own: i32) -> Result<()> {
         ensure!(
@@ -189,6 +234,7 @@ impl Life {
             interaction,
             amount,
         };
+        self.recognized.insert(account);
         if self.episodes.back() == Some(&episode) {
             return;
         }
@@ -230,12 +276,69 @@ impl Life {
             && v.character.hp * 4 >= v.character.stats[0] * 3
             && (willingness >= 6. || p.account.is_some_and(|a| self.known(a)))
     }
+    fn stands(&self, g: &Gift, v: &PlayerView, willingness: f32, trading: bool) -> bool {
+        let reach = if trading { 2. } else { g.reach };
+        v.elapsed_ms < g.until
+            && v.objects.iter().any(|p| {
+                p.id == g.player
+                    && p.account == Some(g.account)
+                    && p.name == g.name
+                    && p.hp > 0
+                    && v.position.distance(p.position) < reach
+                    && if g.giving {
+                        g.equipment.is_some() || self.generous(v, p, willingness)
+                    } else {
+                        Self::wants_health(v)
+                    }
+            })
+    }
+    fn answer(&mut self, v: &PlayerView, request: Request, people: &BTreeSet<i32>) {
+        let person = people.contains(&request.player);
+        let gift = Gift {
+            account: request.account,
+            player: request.player,
+            name: request.name.clone(),
+            giving: request.asks,
+            kind: HEALTH,
+            item_name: "health".into(),
+            equipment: None,
+            until: v.elapsed_ms + 30_000,
+            reach: reach(people, request.player),
+            session: [v.session.world, v.session.player, v.session.character],
+            requested: false,
+            consent: true,
+            acceptance: None,
+            cancelled: false,
+        };
+        if self.stands(&gift, v, request.willingness, false) {
+            tracing::info!(
+                account = v.session.account,
+                peer = request.account,
+                giving = request.asks,
+                named = request.named,
+                "health gift agreed; not delivery"
+            );
+            self.gift = Some(gift);
+            // The trade window tells another bot that its potion is welcome.
+            if request.asks || person {
+                let meaning = if request.asks { Give } else { Accept };
+                self.speak(v, meaning, &request.name, one_in(v, request.player, 4));
+            }
+        } else if request.named {
+            if person && one_in(v, request.player, 2) {
+                let meaning = if request.asks { Refuse } else { Decline };
+                self.speak(v, meaning, &request.name, false);
+            }
+            self.remember(v, request.account, request.name, Interaction::Refused, 0);
+        }
+    }
     pub(in crate::bots) fn receive(
         &mut self,
         packet: &Packet,
         v: &PlayerView,
         own_name: &str,
         willingness: f32,
+        people: &BTreeSet<i32>,
         incoming_trade: bool,
     ) -> Result<bool> {
         if incoming_trade && packet.id == wire::TEXT {
@@ -295,7 +398,20 @@ impl Life {
                 {
                     let amount = self.heal_notice;
                     self.remember(v, account, p.name.clone(), Interaction::HealedBy, amount);
-                    self.outgoing = Some(format!("{}, thanks for the heal", p.name));
+                    let rarely = if people.contains(&p.id) { 3 } else { 15 };
+                    if !self.speaking()
+                        && self.gift.is_none()
+                        && v.elapsed_ms >= self.next_thanks
+                        && one_in(v, p.id, rarely)
+                    {
+                        self.next_thanks = v.elapsed_ms + THANK_AGAIN_MS;
+                        let meaning = if one_in(v, account, 3) {
+                            ThanksHeal
+                        } else {
+                            Thanks
+                        };
+                        self.speak(v, meaning, &p.name, false);
+                    }
                 }
                 self.heal_notice = 0;
             }
@@ -306,7 +422,7 @@ impl Life {
             r.utf()?;
             r.done()?;
             let g = self.gift.take().unwrap();
-            self.outgoing = None;
+            self.hush();
             tracing::info!(
                 account = v.session.account,
                 peer = g.account,
@@ -339,124 +455,121 @@ impl Life {
         let Some(account) = p.account else {
             return Ok(false);
         };
-        let addressed = text.strip_prefix(&format!("{own_name}, "));
-        // Route shorthand to real tome policy, not dialogue: https://github.com/OpenRotMG/Open-RotMG-Server/issues/752
-        if v.character.class == PRIEST
-            && ["heal", "heal pls", "heal please"].iter().any(|request| {
-                addressed
-                    .unwrap_or(&text)
-                    .trim()
-                    .eq_ignore_ascii_case(request)
-            })
+        let called = phrases::addressed(&text, own_name);
+        let named = called.is_some() || recipient == own_name;
+        let mut words = called.unwrap_or(text);
+        if let Some(asker) = self.heard.as_ref().filter(|r| r.player != actor)
+            && matches!(
+                phrases::understand(
+                    &phrases::addressed(&words, &asker.name).unwrap_or_else(|| words.clone())
+                ),
+                Some(Give | Accept | OfferHealth)
+            )
         {
             tracing::info!(
                 account = v.session.account,
-                peer = account,
-                "autonomous healing request received"
+                actor,
+                "health request left to another player's answer"
             );
-            return Ok(true);
+            self.heard = None;
         }
-        let Some(body) = addressed else {
+        let speaking = self.speaking();
+        let gift = self.gift.as_mut().filter(|g| {
+            g.account == account
+                && g.player == actor
+                && g.name == name
+                && !g.cancelled
+                && v.elapsed_ms < g.until
+                && g.session == [v.session.world, v.session.player, v.session.character]
+        });
+        if let Some(g) = gift.as_ref().filter(|g| g.equipment.is_some()) {
+            // "yes ring of defense" agrees to that ring, "yes hp" does not.
+            words = words
+                .to_lowercase()
+                .replacen(&g.item_name.to_lowercase(), "", 1);
+        }
+        let Some(meaning) = phrases::understand(&words) else {
             return Ok(false);
         };
-        match body {
-            "spare health?" => {
-                if self.gift.is_some() {
-                    return Ok(true);
-                }
-                if self.generous(v, p, willingness) {
-                    self.gift = Some(Gift {
-                        account,
-                        player: actor,
-                        name: name.clone(),
-                        giving: true,
-                        kind: HEALTH,
-                        item_name: "health".into(),
-                        equipment: None,
-                        consent: false,
-                        acceptance: None,
-                        cancelled: false,
-                        until: v.elapsed_ms + 15000,
-                        session: [v.session.world, v.session.player, v.session.character],
-                        requested: false,
-                    });
-                    self.outgoing = Some(format!("{name}, take health"));
-                } else {
-                    self.outgoing = Some(format!("{name}, keeping my supplies"));
-                    self.remember(v, account, name, Interaction::Refused, 0);
-                }
-            }
-            "take health" => {
-                if self.gift.is_some() {
-                    return Ok(true);
-                }
-                if Self::wants_health(v) {
-                    self.gift = Some(Gift {
-                        account,
-                        player: actor,
-                        name: name.clone(),
-                        giving: false,
-                        kind: HEALTH,
-                        item_name: "health".into(),
-                        equipment: None,
-                        consent: true,
-                        acceptance: None,
-                        cancelled: false,
-                        until: v.elapsed_ms + 15000,
-                        session: [v.session.world, v.session.player, v.session.character],
-                        requested: false,
-                    });
-                    self.outgoing = Some(format!("{name}, yes health"));
-                } else {
-                    self.outgoing = Some(format!("{name}, no thanks"));
-                    self.remember(v, account, name, Interaction::Refused, 0);
-                }
-            }
-            "yes health" => {
-                if let Some(g) = self.gift.as_mut().filter(|g| {
-                    g.giving
-                        && g.kind == HEALTH
-                        && g.account == account
-                        && g.player == actor
-                        && g.name == name
-                        && v.elapsed_ms < g.until
-                        && !g.cancelled
-                }) {
-                    g.consent = true;
-                }
-            }
-            "no thanks" | "keeping my supplies" => {
-                if let Some(g) = self
-                    .gift
-                    .as_mut()
-                    .filter(|g| g.account == account && g.player == actor)
-                {
+        if let Some(g) = gift {
+            match meaning {
+                Refuse | Decline => {
                     g.cancelled = true;
-                    self.outgoing = None;
+                    self.hush();
+                    self.next_request = v.elapsed_ms + 60000;
+                    return Ok(true);
                 }
-                self.next_request = v.elapsed_ms + 60000;
-            }
-            _ => {
-                if self.outgoing.is_some() {
-                    return Ok(false);
-                }
-                if let Some(g) = self.gift.as_mut().filter(|g| {
-                    g.giving
-                        && g.kind != HEALTH
-                        && g.account == account
-                        && g.player == actor
-                        && g.name == name
-                        && !g.cancelled
-                        && v.elapsed_ms < g.until
-                        && g.session == [v.session.world, v.session.player, v.session.character]
-                }) && body == format!("yes {}", g.item_name)
-                {
+                Accept if g.giving && (g.equipment.is_none() || !speaking) => {
                     g.consent = true;
-                } else {
-                    return Ok(false);
+                    return Ok(true);
                 }
+                _ => {}
             }
         }
+        let asked = self
+            .asked
+            .is_some_and(|(player, until)| player == actor && v.elapsed_ms < until);
+        let asks = match meaning {
+            // Route shorthand to real tome policy, not dialogue: https://github.com/OpenRotMG/Open-RotMG-Server/issues/752
+            AskHeal if v.character.class == PRIEST => {
+                tracing::info!(
+                    account = v.session.account,
+                    peer = account,
+                    "autonomous healing request received"
+                );
+                return Ok(true);
+            }
+            Refuse | Decline if asked => {
+                self.asked = None;
+                return Ok(true);
+            }
+            AskHealth => true,
+            OfferHealth => false,
+            Give | Accept if asked => false,
+            _ => return Ok(false),
+        };
+        let mut request = Request {
+            asks,
+            account,
+            player: actor,
+            name,
+            named: named || asked && !asks,
+            willingness,
+            due: v.elapsed_ms,
+        };
+        if self.gift.is_some() {
+            return Ok(request.named);
+        }
+        if request.named {
+            self.asked = None;
+            self.answer(v, request, people);
+            return Ok(true);
+        }
+        let near = v.position.distance(p.position);
+        let able = if asks {
+            self.generous(v, p, willingness)
+        } else {
+            Self::wants_health(v)
+        };
+        if !able || near >= reach(people, actor) {
+            return Ok(false);
+        }
+        let nearer = v
+            .objects
+            .iter()
+            .filter(|o| {
+                o.id != actor
+                    && o.id != v.session.player
+                    && o.hp > 0
+                    && !o.equipped.is_empty()
+                    && (o.position.distance(p.position), o.id) < (near, v.session.player)
+            })
+            .count();
+        if nearer > 3 {
+            return Ok(false);
+        }
+        request.due += nearer as u64 * TURN_MS;
+        self.heard = Some(request);
         Ok(true)
     }
     pub(in crate::bots) fn trying_loadout(&mut self, v: &PlayerView) -> bool {
@@ -480,37 +593,53 @@ impl Life {
         v: &PlayerView,
         people: &BTreeSet<i32>,
     ) -> Option<Decision> {
+        if self.gift.is_none()
+            && let Some(request) = self.heard.take_if(|r| v.elapsed_ms >= r.due)
+            && v.elapsed_ms < request.due + TURN_MS
+        {
+            self.answer(v, request, people);
+        }
         if self.gift.is_some() {
             return Some(idle());
         }
         // Owner, Nov 2026: bots asked each other for heals and potions in the Nexus, where players did not.
         if v.elapsed_ms >= self.next_request
+            && !self.speaking()
             && v.map.template.as_deref() != Some("nexus")
             && let Some(p) = v.objects.iter().find(|p| {
                 p.hp > 0
                     && p.account.is_some_and(|a| self.known(a))
+                    && v.position.distance(p.position) < reach(people, p.id)
+            })
+            && let Some(meaning) = if v.character.hp * 2 < v.character.stats[0] && p.kind == PRIEST
+            {
+                Some(AskHeal)
+            } else {
+                (health(v) == 0 && Self::wants_health(v)).then_some(AskHealth)
+            }
+        {
+            self.speak(v, meaning, &p.name, !one_in(v, p.id, 3));
+            self.asked = (meaning == AskHealth).then_some((p.id, v.elapsed_ms + 20_000));
+            self.next_request = v.elapsed_ms + ASK_AGAIN_MS;
+        }
+        // Once per real encounter: bots greeting each other pushed the trade ads out of the chat window.
+        if !self.speaking()
+            && let Some(p) = v.objects.iter().find(|p| {
+                p.hp > 0
+                    && people.contains(&p.id)
                     && v.position.distance(p.position) < 10.
+                    && p.account
+                        .is_some_and(|a| self.known(a) && !self.recognized.contains(&a))
             })
         {
-            if v.character.hp * 2 < v.character.stats[0] && p.kind == PRIEST {
-                self.outgoing = Some(format!("{}, heal please", p.name));
-            } else if Self::wants_health(v) {
-                self.outgoing = Some(format!("{}, spare health?", p.name));
-            }
-            self.next_request = v.elapsed_ms + 60000;
-        }
-        // In the Nexus bots greeting each other pushed the trade ads out of the chat window.
-        if let Some(p) = v.objects.iter().find(|p| {
-            p.account
-                .is_some_and(|a| self.known(a) && !self.recognized.contains(&a))
-                && p.hp > 0
-                && (v.map.template.as_deref() != Some("nexus") || people.contains(&p.id))
-        }) {
             let account = p.account.unwrap();
             self.recognized.insert(account);
-            self.outgoing
-                .get_or_insert_with(|| format!("{}, good to see you again", p.name));
-            self.remember(v, account, p.name.clone(), Interaction::Recognized, 0);
+            let last = self.episodes.iter().rfind(|e| e.account == account);
+            if last.is_some_and(|e| e.interaction != Interaction::Recognized) && one_in(v, p.id, 3)
+            {
+                self.speak(v, Greet, &p.name, true);
+                self.remember(v, account, p.name.clone(), Interaction::Recognized, 0);
+            }
         }
         if v.map.template.as_deref() == Some("nexus")
             && let Some(p) = v
@@ -525,7 +654,9 @@ impl Life {
                     self.waiting = Some((p.id, v.elapsed_ms));
                 }
                 if v.elapsed_ms == since {
-                    self.outgoing = Some("Realm is full, waiting here".into());
+                    if one_in(v, p.id, 3) {
+                        self.speak(v, FullRealm, "", false);
+                    }
                     tracing::info!(
                         account = v.session.account,
                         portal = p.id,
@@ -608,7 +739,7 @@ async fn recover_gift_receipt(
                     "gift offer changed while verifying its receipt"
                 );
                 brain.mind.social.gift = None;
-                brain.mind.social.outgoing = None;
+                brain.mind.social.hush();
                 brain.mind.social.remember(
                     &settled,
                     g.account,
@@ -621,9 +752,11 @@ async fn recover_gift_receipt(
                     },
                     1,
                 );
-                if !g.giving {
-                    brain.mind.social.outgoing =
-                        Some(format!("{}, thanks for the {}", g.name, g.item_name));
+                if !g.giving
+                    && (brain.holiday.humans.contains(&g.player) || one_in(&settled, g.player, 3))
+                {
+                    let named = one_in(&settled, g.account, 3);
+                    brain.mind.social.speak(&settled, Thanks, &g.name, named);
                 }
                 tracing::info!(account=settled.session.account,peer=g.account,transaction=%acceptance.transaction,"gift exact transaction receipt applied once");
                 return Ok(false);
@@ -675,6 +808,7 @@ pub(in crate::bots) async fn receive_life(
         v,
         &brain.mind.market.name,
         brain.profile.companions,
+        &brain.holiday.humans,
         brain.mind.market.incoming.is_some(),
     )
 }
@@ -700,7 +834,7 @@ pub(in crate::bots) async fn cancel_gift(
         return Ok(true);
     }
     brain.mind.social.gift = None;
-    brain.mind.social.outgoing = None;
+    brain.mind.social.hush();
     brain.mind.market.trade = None;
     Ok(false)
 }
@@ -732,6 +866,26 @@ pub(in crate::bots) async fn life(
     if brain.mind.social.gift.as_ref().is_some_and(|g| g.cancelled) {
         return cancel_gift(app, brain, v).await;
     }
+    let social = &mut brain.mind.social;
+    if social.outgoing.is_none()
+        && social
+            .line
+            .take_if(|line| v.elapsed_ms >= line.until)
+            .is_some()
+    {
+        tracing::info!(account = v.session.account, "social line too old to say");
+    }
+    if v.elapsed_ms >= brain.mind.market.next_message_ms && social.outgoing.is_none() {
+        social.outgoing = social.line.as_ref().map(|line| {
+            social.voice.say(
+                line.meaning,
+                brain.profile.identity,
+                line.named.then_some(line.to.as_str()),
+                line.item.as_deref(),
+                &mut brain.rng,
+            )
+        });
+    }
     if v.elapsed_ms >= brain.mind.market.next_message_ms
         && let Some(text) = brain.mind.social.outgoing.clone()
     {
@@ -745,11 +899,10 @@ pub(in crate::bots) async fn life(
         let generosity = brain.profile.companions;
         let check = brain.equipment_check(v, gift.as_ref().and_then(|g| g.equipment.as_ref()));
         let content = app.content.clone();
-        let recipient = if text == "Realm is full, waiting here" {
-            None
-        } else {
-            text.split_once(',').map(|(name, _)| name.to_owned())
-        };
+        let full_realm = phrases::understand(&text) == Some(FullRealm);
+        let recipient = (social.line.as_ref())
+            .filter(|line| line.meaning != FullRealm)
+            .map(|line| line.to.clone());
         let received = app.world.clock.now();
         let published = app
             .world
@@ -767,7 +920,7 @@ pub(in crate::bots) async fn life(
                         .any(|p| &p.name == name && p.hp > 0)),
                     "gift speech recipient left"
                 );
-                if text.starts_with("Realm is full, ") {
+                if full_realm {
                     ensure!(
                         current.objects.iter().any(|p| p.kind == 0x712 && !p.usable),
                         "full entrance speech intention expired"
@@ -780,22 +933,8 @@ pub(in crate::bots) async fn life(
                             "equipment speech candidate expired"
                         );
                     }
-                    let peer = current.objects.iter().find(|p| {
-                        p.id == g.player
-                            && p.account == Some(g.account)
-                            && p.name == g.name
-                            && p.hp > 0
-                    });
                     ensure!(
-                        !g.cancelled
-                            && current.elapsed_ms < g.until
-                            && peer.is_some_and(|p| current.position.distance(p.position) < 2.
-                                && if g.giving {
-                                    g.equipment.is_some()
-                                        || social.generous(&current, p, generosity)
-                                } else {
-                                    Life::wants_health(&current)
-                                }),
+                        !g.cancelled && social.stands(&g, &current, generosity, false),
                         "gift speech intention expired"
                     );
                 }
@@ -803,7 +942,7 @@ pub(in crate::bots) async fn life(
             })
             .await;
         brain.close_composition(app, published.is_ok()).await?;
-        brain.mind.social.outgoing = None;
+        brain.mind.social.hush();
         match published {
             Ok(()) => {
                 tracing::info!(
@@ -821,20 +960,8 @@ pub(in crate::bots) async fn life(
     let Some(mut g) = brain.mind.social.gift.clone() else {
         return Ok(false);
     };
-    let peer = v
-        .objects
-        .iter()
-        .find(|p| p.id == g.player && p.account == Some(g.account) && p.name == g.name && p.hp > 0);
-    let allowed = v.elapsed_ms < g.until
-        && peer.is_some_and(|p| {
-            v.position.distance(p.position) < 2.
-                && if g.giving {
-                    g.equipment.is_some()
-                        || brain.mind.social.generous(v, p, brain.profile.companions)
-                } else {
-                    Life::wants_health(v)
-                }
-        });
+    let trading = brain.mind.market.trade.is_some();
+    let allowed = (brain.mind.social).stands(&g, v, brain.profile.companions, trading);
     if !allowed
         || g.equipment
             .as_ref()
@@ -893,7 +1020,14 @@ pub(in crate::bots) async fn life(
                 }
             }
         }
-    } else if !g.requested && g.consent && brain.mind.social.outgoing.is_none() {
+    } else if !g.requested
+        && g.consent
+        && !brain.mind.social.speaking()
+        && brain
+            .mind
+            .social
+            .stands(&g, v, brain.profile.companions, true)
+    {
         g.requested = true;
         Some(TradeAction::Request {
             name: g.name.clone(),
@@ -982,47 +1116,157 @@ mod tests {
     use crate::bots::runtime::tests::actor;
     use crate::world::TradeAction;
 
-    #[test]
-    fn hurt_bots_ask_a_known_priest_for_heals_outside_the_nexus_only() {
+    /// A donor with three potions and a guest with none, both at the same spot.
+    fn neighbours() -> PlayerView {
         let (_, mut v) = crate::bots::quest_tests::fixture();
-        let priest = &mut v.objects[0];
-        (priest.kind, priest.account, priest.name, priest.hp) =
-            (PRIEST, Some(2), "Healer".into(), 100);
-        priest.position = v.position;
-        v.character.hp = 1;
-        let mut life = Life::default();
-        life.remember(&v, 2, "Healer".into(), Interaction::HealedBy, 50);
-        for (map, template, asked) in [("Nexus", "nexus", false), ("Realm", "realm", true)] {
-            v.map.name = map.into();
+        v.character.items[4..7].fill(HEALTH);
+        let peer = &mut v.objects[0];
+        (peer.account, peer.name, peer.hp) = (Some(2), "Friend".into(), 100);
+        (peer.position, peer.equipped) = (v.position, vec![-1; 4]);
+        v
+    }
+    fn hears(life: &mut Life, v: &PlayerView, people: &BTreeSet<i32>, text: &str) -> bool {
+        let speaker = &v.objects[0];
+        let mut w = wire::Writer::new();
+        w.utf(&speaker.name).i32(speaker.id).i32(0).u8(5);
+        w.utf("").utf(text).utf("");
+        let packet = Packet {
+            id: wire::TEXT,
+            body: w.0,
+        };
+        life.receive(&packet, v, "Donor", 7., people, false)
+            .unwrap()
+    }
+    fn meaning(life: &Life) -> Option<Meaning> {
+        life.line.as_ref().map(|l| l.meaning)
+    }
+
+    #[test]
+    fn bots_ask_a_friend_for_help_outside_the_nexus_and_only_when_out() {
+        for (template, potions, hp, asks) in [
+            ("nexus", 0, 1, None),
+            ("realm", 0, 1, Some(AskHeal)),
+            ("realm", 0, 500, Some(AskHealth)),
+            ("realm", 1, 500, None),
+        ] {
+            let mut v = neighbours();
+            v.objects[0].kind = PRIEST;
             v.map.template = Some(template.into());
-            (life.outgoing, life.next_request) = (None, 0);
+            v.character.hp = hp;
+            v.character.items[4..].fill(-1);
+            v.character.items[4..4 + potions].fill(HEALTH);
+            let mut life = Life::default();
+            life.remember(&v, 2, "Friend".into(), Interaction::HealedBy, 50);
             life.decide(&v, &BTreeSet::new());
-            assert_eq!(
-                life.outgoing.as_deref() == Some("Healer, heal please"),
-                asked,
-                "{map}"
-            );
+            assert_eq!(meaning(&life), asks, "{template} {potions} {hp}");
+            life.hush();
+            v.elapsed_ms += 60_000;
+            life.decide(&v, &BTreeSet::new());
+            assert_eq!(meaning(&life), None, "asks again within a minute");
         }
     }
 
     #[test]
-    fn in_the_nexus_bots_greet_people_and_not_each_other() {
-        let (_, mut v) = crate::bots::quest_tests::fixture();
-        let friend = &mut v.objects[0];
-        (friend.account, friend.name, friend.hp) = (Some(2), "Friend".into(), 100);
-        let person = BTreeSet::from([friend.id]);
-        for (template, people, greets) in [
-            ("nexus", BTreeSet::new(), false),
-            ("nexus", person, true),
-            ("realm", BTreeSet::new(), true),
-        ] {
-            v.map.template = Some(template.into());
+    fn people_are_greeted_at_most_once_per_encounter_and_bots_never() {
+        let mut v = neighbours();
+        let person = BTreeSet::from([v.objects[0].id]);
+        let mut greeted = 0;
+        for minute in 0..60 {
+            v.elapsed_ms = minute * 60_000;
             let mut life = Life::default();
             life.remember(&v, 2, "Friend".into(), Interaction::HealedBy, 50);
+            life.bind();
             life.next_request = u64::MAX;
-            life.decide(&v, &people);
-            let greeting = Some("Friend, good to see you again");
-            assert_eq!(life.outgoing.as_deref() == greeting, greets, "{template}");
+            life.decide(&v, &BTreeSet::new());
+            assert_eq!(meaning(&life), None, "bots do not greet bots");
+            life.decide(&v, &person);
+            let spoke = meaning(&life) == Some(Greet);
+            greeted += usize::from(spoke);
+            life.bind();
+            life.decide(&v, &person);
+            assert!(!spoke || meaning(&life).is_none(), "greeted twice");
+        }
+        assert!((8..=35).contains(&greeted), "{greeted} of 60");
+    }
+
+    #[test]
+    fn a_nearby_person_asking_in_any_words_is_offered_a_potion() {
+        let v = neighbours();
+        let person = BTreeSet::from([v.objects[0].id]);
+        for text in [
+            "hp pot?",
+            "Donor got a spare hp",
+            "any1 got hp",
+            "HP PLZ",
+            "spare hp donor?",
+            "Donor, spare health?",
+        ] {
+            let mut life = Life::default();
+            assert!(hears(&mut life, &v, &person, text), "{text}");
+            life.decide(&v, &person);
+            let gift = life.gift.as_ref().unwrap_or_else(|| panic!("{text}"));
+            assert!(gift.giving && gift.consent, "{text}");
+            assert_eq!(meaning(&life), Some(Give), "{text}");
+        }
+        for text in ["other got hp?", "s> hp for def", "nice hp", "u need hp?"] {
+            let mut life = Life::default();
+            hears(&mut life, &v, &person, text);
+            life.decide(&v, &person);
+            assert!(life.gift.is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_request_to_nobody_is_left_to_the_nearest_and_dropped_once_answered() {
+        let mut v = neighbours();
+        v.position.x += 1.;
+        let person = BTreeSet::from([v.objects[0].id]);
+        let mut nearer = neighbours().objects.remove(0);
+        (nearer.id, nearer.account, nearer.name) = (77, Some(77), "Nearer".into());
+        nearer.position.x += 0.5;
+        v.objects.push(nearer);
+        let mut life = Life::default();
+        assert!(hears(&mut life, &v, &person, "any1 got hp?"));
+        life.decide(&v, &person);
+        assert!(life.gift.is_none(), "the nearer player goes first");
+        let mut answered = life.clone();
+        v.elapsed_ms += TURN_MS;
+        life.decide(&v, &person);
+        assert!(life.gift.is_some(), "nobody answered");
+        v.objects.swap(0, 1);
+        hears(&mut answered, &v, &person, "here friend");
+        answered.decide(&v, &person);
+        assert!(answered.gift.is_none(), "Nearer already answered");
+    }
+
+    #[test]
+    fn sure_answers_only_the_bot_that_asked_and_refusals_are_mostly_silent() {
+        let mut v = neighbours();
+        v.character.items[4..].fill(-1);
+        let person = BTreeSet::from([v.objects[0].id]);
+        let mut life = Life::default();
+        assert!(!hears(&mut life, &v, &person, "sure"));
+        life.remember(&v, 2, "Friend".into(), Interaction::GaveHealth, 1);
+        life.decide(&v, &person);
+        assert_eq!(meaning(&life), Some(AskHealth));
+        life.hush();
+        assert!(hears(&mut life, &v, &person, "sure"));
+        assert!(life.gift.as_ref().is_some_and(|g| !g.giving && g.consent));
+
+        for people in [BTreeSet::new(), person] {
+            let mut refusals = 0;
+            for second in 0..60 {
+                v.elapsed_ms = second * 1000;
+                let mut life = Life::default();
+                assert!(hears(&mut life, &v, &people, "donor hp?"));
+                assert!(life.gift.is_none());
+                refusals += usize::from(meaning(&life) == Some(Refuse));
+            }
+            if people.is_empty() {
+                assert_eq!(refusals, 0, "bots do not tell bots no");
+            } else {
+                assert!((10..=50).contains(&refusals), "{refusals} of 60");
+            }
         }
     }
 
@@ -1107,6 +1351,7 @@ mod tests {
             item_name: "health".into(),
             equipment: None,
             until: view.time_ms + 30000,
+            reach: 2.,
             session,
             requested: true,
             consent: true,

@@ -314,7 +314,7 @@ async fn public_call(
             decision
                 .chat
                 .filter(|text| !events::loot_report(text))
-                .map(str::to_owned)
+                .and_then(|text| brain.word_call(view, text))
                 .or_else(|| {
                     (brain.activity != Activity::Survive)
                         .then(|| brain.holiday.line.take())
@@ -995,6 +995,7 @@ pub(super) async fn launch(
         let mut deferred_market: Option<(Packet, Arc<PlayerView>)> = None;
         let mut admission: Option<Vec<u8>> = None;
         let mut last_dialogue: Option<std::time::Instant> = None;
+        let mut heard: Option<dialogue::Request> = None;
         let mut phase = adventures::Phase::Seeking;
         let until = done.as_ref().map(|_| {
             app.world.clock.now()
@@ -1032,6 +1033,7 @@ pub(super) async fn launch(
                     if let Some(transfer) = server::automatic_transfer(&app, id).await? {
                         dialogue::cancel(&mut pending);
                         ready_reply = None;
+                        heard = None;
                         dialogue::end_agreement(&app, &mut brain, "world changed").await;
                         ensure!(transfer.player == id && transfer.output.packets.same_channel(&sender), "collective transfer does not belong to autonomous output");
                         while output.try_recv().is_ok() {}
@@ -1103,6 +1105,7 @@ pub(super) async fn launch(
                         app.society.lock().expect("adventure registry poisoned").leave(account);
                         dialogue::cancel(&mut pending);
                         ready_reply = None;
+                        heard = None;
                         dialogue::end_agreement(&app, &mut brain, "character died").await;
                         brain.mind.end("character died; old goal and steps invalidated");
                         brain.mind.market.finish("character_died_remaining_balance_unenforced");
@@ -1146,6 +1149,7 @@ pub(super) async fn launch(
                         view.objects.iter().filter(|o| o.account.is_some_and(|a| !society.inhabitant(a))).map(|o| o.id).collect()
                     };
                     brain.mind.market.people.clone_from(&brain.holiday.humans);
+                    brain.keep_company(&view);
                     brain.holiday.observe(&view, &app.content, persona::seed(brain.profile.identity));
                     while let Some((packet, received_view)) = deferred_market.take().or_else(||output.try_recv().ok().map(|p|(p,view.clone()))) {
                         app.cctv.heard(name.as_str(), id, &packet)?;
@@ -1163,9 +1167,11 @@ pub(super) async fn launch(
                             social::MarketUptake::PendingCommit => { deferred_market=Some((packet,received_view)); break; },
                             social::MarketUptake::Unrelated => {},
                         }
-                        if let Some(service) = &app.dialogue
-                            && let Some(request) = brain.dialogue_request(&packet, &view, &app.content)?
-                        {
+                        let addressed = if packet.id == wire::TEXT {
+                            let mut society = app.society.lock().expect("adventure registry poisoned");
+                            brain.dialogue_request(&packet, &view, &app.content, &mut society)?
+                        } else { None };
+                        if let Some(mut request) = addressed {
                             // A rate-limited correction must still invalidate the older promise.
                             dialogue::supersede(&mut pending, &request);
                             if let Some((old, _, _)) = &ready_reply
@@ -1173,35 +1179,47 @@ pub(super) async fn launch(
                                 ready_reply = None;
                                 if brain.composing(composer::Source::Dialogue).is_some() { brain.close_composition(&app, false).await?; }
                             }
-                            if pending.is_some() || ready_reply.is_some() || last_dialogue.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
-                                dialogue::skipped(&request, None, "interaction_busy");
-                            } else {
-                                last_dialogue = Some(std::time::Instant::now());
-                                pending = Some(dialogue::Pending::start(service.clone(), request, profile));
+                            // The body goes first: whoever says "follow me" is already walking off.
+                            if let Some(mut reply) = request.answer.take() {
+                                heard = None;
+                                match dialogue::act(&app, &mut brain, &request, &reply, &view) {
+                                    Ok(()) => { reply.intent = dialogue::Intent::Talk; ready_reply = Some((request, reply, "plain".into())); }
+                                    Err(error) => tracing::info!(player=id,%error,"plain command came too late"),
+                                }
+                                continue;
+                            }
+                            if app.dialogue.is_none() { continue; }
+                            if let Some(old) = heard.replace(request).filter(|old| Some(old.speaker) != heard.as_ref().map(|r| r.speaker)) {
+                                dialogue::skipped(&old, None, "someone_else_spoke");
                             }
                             continue;
                         }
-                        if brain.receive(packet, &view, app.dialogue.is_none(), &app.content)? {
-                            if brain.draft.is_none() {
-                                let _ = brain.compose(&app, &view, composer::Source::Call, "omw").await?;
-                                brain.call_goal = brain.companion.map(Goal::Follow);
-                            }
-                            tracing::info!(player=id, companion=brain.companion, "visible invitation accepted");
-                        }
+                        brain.receive(packet, &view, &app.content)?;
                     }
                     if deferred_market.is_some() {
                         stop_inputs(&app, id).await?;
                         continue;
                     }
                     read_at = std::time::Instant::now();
-                    if pending.is_none() && ready_reply.is_none() && brain.mind.market.outgoing.is_none() && brain.mind.market.bargain.as_ref().is_none_or(|b|b.resolution.is_some()) {
+                    // People split one thought over several lines; answer once they stop typing.
+                    if pending.is_none() && ready_reply.is_none()
+                        && last_dialogue.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
+                        && let Some(request) = heard.take_if(|r| r.created.elapsed() >= Duration::from_millis(700))
+                        && let Some(service) = &app.dialogue
+                    {
+                        last_dialogue = Some(std::time::Instant::now());
+                        pending = Some(dialogue::Pending::start(service.clone(), request, profile));
+                    }
+                    if heard.is_none() && pending.is_none() && ready_reply.is_none() && brain.mind.market.outgoing.is_none() && brain.mind.market.bargain.as_ref().is_none_or(|b|b.resolution.is_some()) {
                         let speaking=app.dialogue.clone().filter(|service|service.automatic_available());
                         let mut society=app.society.lock().expect("adventure registry poisoned");
                         if let Some(plan)=society.next(&brain,&view,&app.content,speaking.is_some()) {
                             // Bots arrange outings among themselves without words, so requests are left for people.
                             if let Some(service)=speaking.filter(|_|society.invites_person(&plan)) {
+                                let adventures::Plan::Invite{peer,..}=&plan else { unreachable!("only invitations are worded") };
+                                let friend=society.friend(account,peer.account);
                                 drop(society);
-                                let request=brain.adventure_request(plan,&view)?;
+                                let request=brain.adventure_request(plan,&view,&app.content,friend)?;
                                 pending=Some(dialogue::Pending::start(service,request,profile));
                             } else {
                                 let owner=adventures::Member{account,name:brain.mind.market.name.as_str().into()};
@@ -1237,7 +1255,7 @@ pub(super) async fn launch(
                         || ready_reply.as_ref().is_some_and(|(r,_,_)|matches!(r.plan,Some(adventures::Plan::Invite{..})));
                     let sold_out = profile.seated && brain.mind.market.sold_out(&view);
                     let ending = (sold_out || director::session_due(&app, until, account))
-                        && pending.is_none() && ready_reply.is_none() && brain.draft.is_none() && director::may_finish(&app, &mut brain, &view);
+                        && pending.is_none() && ready_reply.is_none() && brain.draft.is_none() && heard.is_none() && director::may_finish(&app, &mut brain, &view);
                     if ending && view.map.template.as_deref() == Some("nexus") {
                         retired = true;
                         if profile.seated { tracing::info!(account, name = name.as_str(), sold_out, "trader leaving its Nexus seat"); }
@@ -1251,6 +1269,11 @@ pub(super) async fn launch(
                         continue;
                     };
                     if brain.activity == Activity::Survive { ready_reply = None; decision.chat = None; }
+                    if let Some((request, reply, request_id)) = ready_reply.take_if(|(_, reply, _)| reply.wordless())
+                        && let Err(error) = dialogue::act(&app, &mut brain, &request, &reply, &view)
+                    {
+                        tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published");
+                    }
                     if let Some((request, reply, request_id)) = ready_reply.take() {
                         let validation = brain.validate_dialogue(&request, &reply, &view);
                         if validation.is_ok() && !brain.compose(&app, &view, composer::Source::Dialogue, &reply.reply).await? {

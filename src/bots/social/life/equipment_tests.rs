@@ -15,21 +15,19 @@ struct Scene {
     peer_output: mpsc::Receiver<Packet>,
     brain: Brain,
     peer: i32,
+    peer_brain: Brain,
 }
 impl Scene {
     async fn new(backpack: [i32; 8]) -> Self {
+        Self::between([RING, RING, -1, -1, -1, -1, -1, -1], backpack).await
+    }
+    async fn between(stock: [i32; 8], backpack: [i32; 8]) -> Self {
         let (dir, app) = crate::server::test_app();
         app.world.clock.set_paused(true);
-        let (owner, id, output, mut brain) = actor_in(
-            &app,
-            "equipment-donor",
-            "Donor",
-            [RING, RING, -1, -1, -1, -1, -1, -1],
-            -3,
-        )
-        .await;
+        let (owner, id, output, mut brain) =
+            actor_in(&app, "equipment-donor", "Donor", stock, -3).await;
         let world = brain.session.0;
-        let (peer_owner, peer, peer_output, _) =
+        let (peer_owner, peer, peer_output, peer_brain) =
             actor_in(&app, "equipment-peer", "Recipient", backpack, world).await;
         app.world
             .directory(move |d| {
@@ -71,6 +69,7 @@ impl Scene {
             peer_output,
             brain,
             peer,
+            peer_brain,
         }
     }
     async fn view(&self) -> PlayerView {
@@ -131,12 +130,31 @@ impl Scene {
             }
         }
     }
+    /// One turn of the ordinary runtime order for each of the two bots.
+    async fn both_live(&mut self) {
+        for (brain, output) in [
+            (&mut self.brain, &mut self.output),
+            (&mut self.peer_brain, &mut self.peer_output),
+        ] {
+            let v = self.app.world.player_view(brain.session.1).await.unwrap();
+            while let Ok(packet) = output.try_recv() {
+                if !receive_life(&self.app, brain, &packet, &v).await.unwrap() {
+                    crate::bots::social::receive_market(&self.app, brain, &packet, &v)
+                        .await
+                        .unwrap();
+                }
+            }
+            brain.advance_composition(&self.app, &v).await.unwrap();
+            brain.mind.social.decide(&v, &BTreeSet::new());
+            life(&self.app, brain, &v).await.unwrap();
+        }
+    }
     async fn publish(&mut self) {
         for _ in 0..128 {
             let v = self.view().await;
             self.brain.advance_composition(&self.app, &v).await.unwrap();
             life(&self.app, &mut self.brain, &v).await.unwrap();
-            if self.brain.mind.social.outgoing.is_none() {
+            if !self.brain.mind.social.speaking() {
                 return;
             }
             self.app
@@ -184,7 +202,7 @@ impl Scene {
                 r.i32().unwrap();
                 r.u8().unwrap();
                 r.utf().unwrap();
-                heard |= r.utf().unwrap().contains(&item_name);
+                heard |= (r.utf().unwrap().to_lowercase()).contains(&item_name.to_lowercase());
             }
         }
         assert!(heard, "normal typed offer must actually publish");
@@ -242,15 +260,8 @@ async fn equipment_consumer_types_actual_offer_and_requires_receipt_even_after_e
     let mut s = Scene::new([-1; 8]).await;
     let candidate = s.offer(false).await;
     let item_name = s.app.content.get(RING as u16).unwrap().name.clone();
-    assert!(
-        s.brain
-            .mind
-            .social
-            .outgoing
-            .as_ref()
-            .unwrap()
-            .contains(&item_name)
-    );
+    let line = s.brain.mind.social.line.as_ref().unwrap();
+    assert_eq!(line.item.as_ref(), Some(&item_name));
     assert!(s.brain.mind.social.episodes.is_empty());
     assert!(
         s.native_acceptance().await,
@@ -598,6 +609,48 @@ async fn equipment_drop_rejects_native_window_opened_after_check_capture_without
 }
 
 #[tokio::test]
+async fn a_bot_out_of_potions_asks_a_friend_and_really_gets_one() {
+    let mut s = Scene::between([HEALTH, HEALTH, HEALTH, -1, -1, -1, -1, -1], [-1; 8]).await;
+    s.brain.profile.companions = 7.;
+    let donor = s.view().await;
+    let asker = s.app.world.player_view(s.peer).await.unwrap();
+    s.peer_brain.mind.social.remember(
+        &asker,
+        donor.session.account,
+        "Donor".into(),
+        Interaction::HealedBy,
+        50,
+    );
+    s.app.world.clock.set_paused(false);
+    for _ in 0..600 {
+        s.both_live().await;
+        if s.brain.mind.social.known(asker.session.account)
+            && s.peer_brain.mind.social.gift.is_none()
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    s.app.world.clock.set_paused(true);
+    assert_eq!(health(&s.view().await), 2);
+    let asker = s.app.world.player_view(s.peer).await.unwrap();
+    assert_eq!(health(&asker), 1);
+    let last = |brain: &Brain| {
+        brain
+            .mind
+            .social
+            .episodes
+            .back()
+            .unwrap()
+            .interaction
+            .clone()
+    };
+    assert_eq!(last(&s.brain), Interaction::GaveHealth);
+    assert_eq!(last(&s.peer_brain), Interaction::ReceivedHealth);
+    s.close().await;
+}
+
+#[tokio::test]
 async fn health_native_window_without_chat_consent_uses_life_and_verified_receipt() {
     let mut s = Scene::new([HEALTH, -1, -1, -1, -1, -1, -1, -1]).await;
     let before = s.view().await;
@@ -614,6 +667,7 @@ async fn health_native_window_without_chat_consent_uses_life_and_verified_receip
         item_name: "health".into(),
         equipment: None,
         until: before.elapsed_ms + 30000,
+        reach: 2.,
         session: [before.session.world, id, before.session.character],
         requested: true,
         consent: false,
