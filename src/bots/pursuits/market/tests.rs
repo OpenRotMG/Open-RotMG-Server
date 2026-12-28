@@ -498,7 +498,22 @@ fn nexus_market_spaces_unchanged_ads_without_delaying_changed_terms() {
     v.character.items[4] = changed[0].kind;
     market.quote = Some(changed.clone());
     assert_eq!(ad_at(&mut market, &mut v, 35_999), None);
-    assert_eq!(ad_at(&mut market, &mut v, 36_000), Some(changed));
+    assert_eq!(ad_at(&mut market, &mut v, 36_000), Some(changed.clone()));
+
+    let mut brain = Brain::new(ARCHETYPES[0], &v);
+    let mut facts = |market: Market| {
+        brain.mind.market = market;
+        let peer = crate::bots::conversation::Peer::seen(&v.objects[0]).unwrap();
+        let scene = brain.scene(&v, &c, &peer, &[], &[], None).unwrap();
+        scene["messages"][0]["content"].as_str().unwrap().to_owned()
+    };
+    let give = goods_text(&changed[0], &c).unwrap().to_lowercase();
+    let told = facts(market.clone());
+    let offer = format!("Your trade offer now: you give {give}, you want 1 spd.");
+    assert!(told.contains(&offer), "{told}");
+    market.session = None;
+    let told = facts(market);
+    assert!(told.contains("You have nothing to trade now."), "{told}");
 }
 
 #[test]
