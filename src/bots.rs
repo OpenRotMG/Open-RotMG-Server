@@ -30,6 +30,7 @@ mod entries;
 mod events;
 mod intentions;
 mod locker;
+mod lore;
 mod oryx;
 
 mod bands;
@@ -2828,7 +2829,8 @@ impl Brain {
                     0.
                 };
             // combat::attack never aims at an invulnerable enemy, so choosing it held bots in place for hours.
-            if !protected {
+            // Live: only the quest arrow shows an enemy out of sight, and a failed walk up to it set the quest aside for minutes.
+            if !protected && (Self::in_dungeon(v) || d < crate::world::PLAYER_VIEW_RADIUS) {
                 choices.push((score, Goal::Fight(enemy.id), enemy.position));
             }
             // Live: Greater snakes stand just past a sword's reach and deal most of a grate room's damage; they die before the push goes on.
@@ -3554,7 +3556,15 @@ impl Brain {
                 }
                 _ if routed.is_some() => routed,
                 _ => match if matches!(goal, Goal::Hunt(_) | Goal::Venture | Goal::Survey(..)) {
-                    grid.towards_kept(v.position, destination, &mut self.edge)
+                    // Live: a teleport cut bots off from ground they had seen, and the hero there had "no route" for five minutes.
+                    if v.map.template.as_deref() == Some("realm")
+                        && v.position.distance(destination) >= crate::world::PLAYER_VIEW_RADIUS
+                        && !grid.reachable(v.position).contains(&tile(destination))
+                    {
+                        grid.edge_towards(v.position, destination, &mut self.edge)
+                    } else {
+                        grid.towards_kept(v.position, destination, &mut self.edge)
+                    }
                 } else {
                     grid.next(v.position, destination).or_else(|| match goal {
                         Goal::Loot(id) => self.loot_crossing_step(v, grid, id, destination),

@@ -3,7 +3,8 @@ use phrases::Meaning::{self, *};
 use serde::{Deserialize, Serialize};
 
 const HEALTH: i32 = 0xa22;
-const ASK_AGAIN_MS: u64 = 300_000;
+/// Live, Dec 28 2026: begging for potions was 44% of what bots said in Realms.
+const ASK_AGAIN_MS: u64 = 20 * 60_000;
 const THANK_AGAIN_MS: u64 = 120_000;
 /// How long each player nearer to a request gets to answer it first.
 const TURN_MS: u64 = 3000;
@@ -110,6 +111,12 @@ pub(crate) struct Life {
     heal_origin: Option<(f32, f32)>,
     #[serde(skip)]
     next_request: u64,
+    /// From when this player asks anyone for health again.
+    #[serde(skip)]
+    next_plea: u64,
+    /// Everyone it asked for health, and when they were last around.
+    #[serde(skip)]
+    begged: BTreeMap<i32, u64>,
     #[serde(skip)]
     waiting: Option<(i32, u64)>,
     #[serde(skip)]
@@ -209,6 +216,8 @@ impl Life {
         *self = Self {
             episodes: std::mem::take(&mut self.episodes),
             voice: std::mem::take(&mut self.voice),
+            next_plea: self.next_plea,
+            begged: std::mem::take(&mut self.begged),
             ..Self::default()
         };
     }
@@ -599,6 +608,12 @@ impl Life {
         v: &PlayerView,
         people: &BTreeSet<i32>,
     ) -> Option<Decision> {
+        self.begged.retain(|account, seen| {
+            if v.objects.iter().any(|p| p.account == Some(*account)) {
+                *seen = v.elapsed_ms;
+            }
+            v.elapsed_ms < *seen + ASK_AGAIN_MS
+        });
         if self.gift.is_none()
             && let Some(request) = self.heard.take_if(|r| v.elapsed_ms >= r.due)
             && v.elapsed_ms < request.due + TURN_MS
@@ -609,12 +624,13 @@ impl Life {
             return Some(idle());
         }
         // Owner, Nov 2026: bots asked each other for heals and potions in the Nexus, where players did not.
-        if v.elapsed_ms >= self.next_request
+        if v.elapsed_ms >= self.next_request.max(self.next_plea)
             && !self.speaking()
             && v.map.template.as_deref() != Some("nexus")
             && let Some(p) = v.objects.iter().find(|p| {
                 p.hp > 0
-                    && p.account.is_some_and(|a| self.known(a))
+                    && p.account
+                        .is_some_and(|a| self.known(a) && !self.begged.contains_key(&a))
                     && v.position.distance(p.position) < reach(people, p.id)
             })
             && let Some(meaning) = if v.character.hp * 2 < v.character.stats[0] && p.kind == PRIEST
@@ -626,7 +642,9 @@ impl Life {
         {
             self.speak(v, meaning, &p.name, !one_in(v, p.id, 3));
             self.asked = (meaning == AskHealth).then_some((p.id, v.elapsed_ms + 20_000));
-            self.next_request = v.elapsed_ms + ASK_AGAIN_MS;
+            self.next_plea = v.elapsed_ms + ASK_AGAIN_MS;
+            let account = p.account.expect("asked an acquaintance");
+            self.begged.insert(account, v.elapsed_ms);
         }
         // Once per real encounter: bots greeting each other pushed the trade ads out of the chat window.
         if !self.speaking()
@@ -1170,6 +1188,28 @@ mod tests {
             life.decide(&v, &BTreeSet::new());
             assert_eq!(meaning(&life), None, "asks again within a minute");
         }
+    }
+
+    #[test]
+    fn a_player_is_asked_for_health_once_per_encounter_and_not_for_twenty_minutes_after() {
+        let mut v = neighbours();
+        v.map.template = Some("realm".into());
+        v.character.items[4..].fill(-1);
+        let mut life = Life::default();
+        life.remember(&v, 2, "Friend".into(), Interaction::HealedBy, 50);
+        let (start, mut asked) = (v.elapsed_ms, vec![]);
+        for minute in 0..120 {
+            v.elapsed_ms = start + minute * 60_000;
+            // Together for 50 minutes, apart for 10, together for 10, apart for 25.
+            let together = matches!(minute, 0..50 | 60..70 | 95..);
+            v.objects[0].account = together.then_some(2);
+            life.bind();
+            life.decide(&v, &BTreeSet::new());
+            if meaning(&life) == Some(AskHealth) {
+                asked.push(minute);
+            }
+        }
+        assert_eq!(asked, [0, 95]);
     }
 
     #[test]

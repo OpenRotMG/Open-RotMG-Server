@@ -180,6 +180,12 @@ pub(super) async fn receive_market(
         brain.mind.market = next;
     }
     if traded {
+        if let Some(g) = &before.market.incoming {
+            app.society
+                .lock()
+                .expect("adventure registry poisoned")
+                .close_deal(g.account, view.elapsed_ms + 60_000);
+        }
         brain.plan.record(
             plan::now(),
             plan::Kind::Trade,
@@ -213,6 +219,12 @@ pub(super) async fn market(
         .market
         .recover_trade_reply(&app.store, v, &app.content)
         .await?;
+    brain.mind.market.take_turn(
+        &mut app.society.lock().expect("adventure registry poisoned"),
+        v,
+        &app.content,
+        brain.mind.future_class,
+    )?;
     let incoming_active = if brain.mind.market.incoming.is_some() {
         incoming::incoming(app, brain, v).await?
     } else {
@@ -239,6 +251,7 @@ pub(super) async fn market(
             .message_current(&message, v, &app.content, brain.mind.future_class)?
         {
             brain.mind.market.outgoing = None;
+            brain.mind.market.unsaid();
             if brain.composing(composer::Source::Market).is_some() {
                 brain.close_composition(app, false).await?;
             }

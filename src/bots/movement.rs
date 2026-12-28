@@ -84,6 +84,14 @@ impl Grid {
         if self.walkable.contains(&tile(target)) {
             return self.next(from, target);
         }
+        self.edge_towards(from, target, kept)
+    }
+    pub(super) fn edge_towards(
+        &self,
+        from: Pos,
+        target: Pos,
+        kept: &mut Option<(TilePoint, TilePoint)>,
+    ) -> Option<Pos> {
         let reachable = self.reachable(from);
         let measuring = crate::performance::Measure::start();
         let usable = |p: &TilePoint| {

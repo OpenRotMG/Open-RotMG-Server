@@ -478,6 +478,24 @@ fn explore_prefers_local_ground_over_the_far_side_of_a_hairpin() {
 }
 
 #[test]
+fn a_hero_seen_before_a_teleport_is_approached_across_unknown_ground() {
+    let (c, mut v) = fixture();
+    let geometry = crate::navigation::Geometry::new(
+        (128, 128),
+        vec![1; 128 * 128],
+        &BTreeMap::from([(1, 1.)]),
+    );
+    let seen = (0..=30).chain(70..=110);
+    let seen = seen.flat_map(|y| (0..=30).map(move |x| (x, y)));
+    v.tiles = Arc::new(crate::navigation::Tiles::new(geometry, seen));
+    let mut brain = Brain::new(ARCHETYPES[0], &v);
+    let d = adventure(&mut brain, &v, &c);
+    assert_eq!(d.goal, Goal::Hunt(2));
+    assert!(d.movement.is_some_and(|m| m.y > v.position.y));
+    assert!(brain.unreachable.is_empty());
+}
+
+#[test]
 fn travelling_realm_hunter_shoots_passing_enemy_without_changing_course() {
     let (c, mut v) = fixture();
     v.objects[0].position = center((28, 10));

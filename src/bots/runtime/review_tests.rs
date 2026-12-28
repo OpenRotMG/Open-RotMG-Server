@@ -157,7 +157,7 @@ async fn review_enter_revision_race_cancels_call_and_dialogue_before_text_or_soc
         .unwrap();
     let reply = dialogue::Reply {
         intent: dialogue::Intent::Invite,
-        reply: "Peer, pc?".into(),
+        reply: "Peer, wanna pc?".into(),
     };
     let ready = typed(&app, &mut brain, Source::Dialogue, &reply.reply).await;
     let slow = dialogue::Request {
@@ -183,7 +183,7 @@ async fn review_enter_revision_race_cancels_call_and_dialogue_before_text_or_soc
                 .is_some(),
             society
                 .speech
-                .repeated(view.session.world, view.elapsed_ms, "pc?"),
+                .repeated(view.session.world, view.elapsed_ms, "wanna pc?"),
         )
     };
     brain.close_composition(&app, false).await.unwrap();
@@ -245,7 +245,7 @@ async fn review_informational_event_calls_survive_planning_changes_and_reach_ent
                 .i32(0)
                 .u8(5)
                 .utf("")
-                .utf("hexed; need help")
+                .utf(events::HEXED)
                 .utf("");
             brain
                 .mind
@@ -273,9 +273,9 @@ async fn review_informational_event_calls_survive_planning_changes_and_reach_ent
             .unwrap()
             .unwrap();
         let text = if advice {
-            "blue water clears the green pool"
+            events::BLUE_WATER
         } else {
-            "hexed; need help"
+            events::HEXED
         };
         assert_eq!(initial.chat, Some(text));
         assert_eq!(initial.goal, Goal::Wait);

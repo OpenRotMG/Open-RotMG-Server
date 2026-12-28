@@ -396,7 +396,7 @@ async fn public_call(
                         "public call companion left view"
                     );
                 }
-                if text.starts_with("hexed;") {
+                if text == events::HEXED {
                     ensure!(
                         current.map.template.as_deref() == Some("mad-lab")
                             && current.character.conditions
@@ -405,7 +405,7 @@ async fn public_call(
                         "public call status ended"
                     );
                 }
-                if text == "blue water clears the green pool" {
+                if text == events::BLUE_WATER {
                     ensure!(
                         current.map.template.as_deref() == Some("mad-lab"),
                         "public call context changed"
@@ -495,6 +495,34 @@ fn hold_reply(app: &App, brain: &Brain, waiting: &mut Option<ReadyReply>) -> boo
         drop_reply(app, brain, waiting, "danger");
     }
     danger
+}
+
+/// True while bots nearby still weigh the offer this answers. Once one took it up, any other comment could mock it.
+async fn hold_comment(
+    app: &App,
+    brain: &mut Brain,
+    view: &PlayerView,
+    waiting: &mut Option<ReadyReply>,
+) -> Result<bool> {
+    let Some((request, ..)) = waiting.as_ref().filter(|(request, reply, id)| {
+        id != "plain" && request.plan.is_none() && !reply.wordless()
+    }) else {
+        return Ok(false);
+    };
+    let (open, taken) = {
+        let society = app.society.lock().expect("adventure registry poisoned");
+        (
+            brain.offer_open(&request.name, &society, view.elapsed_ms),
+            brain.offer_taken(request, &society, view.elapsed_ms),
+        )
+    };
+    if taken {
+        drop_reply(app, brain, waiting, "offer_taken");
+        if brain.composing(composer::Source::Dialogue).is_some() {
+            brain.close_composition(app, false).await?;
+        }
+    }
+    Ok(open)
 }
 
 /// Types and sends the answer that is waiting, at a safe moment.
@@ -1318,7 +1346,11 @@ pub(super) async fn launch(
                             && let Some(online @ (_, account, ..)) = app.world.directory({ let sender = sender.clone(); move |d| Ok(d.online(&sender)) }).await?
                             && !app.society.lock().expect("adventure registry poisoned").inhabitant(account)
                         {
-                            let friend = app.society.lock().expect("adventure registry poisoned").friend(view.session.account, account);
+                            let friend = {
+                                let mut society = app.society.lock().expect("adventure registry poisoned");
+                                society.heard_from(account);
+                                society.friend(view.session.account, account)
+                            };
                             let peer = conversation::Peer::online(&view, sender, online);
                             Some(brain.whisper_request(&text, &peer, &view, &app.content, friend)?)
                         } else { addressed };
@@ -1357,11 +1389,20 @@ pub(super) async fn launch(
                     // People split one thought over several lines; answer once they stop typing.
                     if pending.is_none() && ready_reply.is_none()
                         && last_dialogue.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
-                        && let Some(request) = heard.take_if(|r| r.created.elapsed() >= Duration::from_millis(700))
+                        && let Some(mut request) = heard.take_if(|r| r.created.elapsed() >= Duration::from_millis(700)
+                            && !brain.offer_open(&r.name, &app.society.lock().expect("adventure registry poisoned"), view.elapsed_ms))
                         && let Some(service) = &app.dialogue
                     {
-                        last_dialogue = Some(std::time::Instant::now());
-                        pending = Some(dialogue::Pending::start(service.clone(), request, profile));
+                        let mut society = app.society.lock().expect("adventure registry poisoned");
+                        if brain.offer_taken(&request, &society, view.elapsed_ms) {
+                            dialogue::skipped(&request, None, "offer_taken");
+                            brain.give_up(&request, &mut society);
+                        } else {
+                            brain.learn_deal(&mut request, &society, view.elapsed_ms)?;
+                            drop(society);
+                            last_dialogue = Some(std::time::Instant::now());
+                            pending = Some(dialogue::Pending::start(service.clone(), request, profile));
+                        }
                     }
                     if heard.is_none() && pending.is_none() && ready_reply.is_none() && brain.mind.market.outgoing.is_none() && brain.mind.market.bargain.as_ref().is_none_or(|b|b.resolution.is_some()) {
                         let speaking=app.dialogue.clone().filter(|service|service.automatic_available());
@@ -1423,7 +1464,9 @@ pub(super) async fn launch(
                         continue;
                     };
                     if hold_reply(&app, &brain, &mut ready_reply) { decision.chat = None; }
-                    answer(&app, &mut brain, &view, &mut ready_reply).await?;
+                    if !hold_comment(&app, &mut brain, &view, &mut ready_reply).await? {
+                        answer(&app, &mut brain, &view, &mut ready_reply).await?;
+                    }
                     if ending && director::may_finish(&app, &mut brain, &view) && decision.journey.is_none() {
                         decision.journey = Some(Journey::Nexus);
                         decision.chat = None;

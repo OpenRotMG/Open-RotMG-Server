@@ -8,8 +8,8 @@ pub(in crate::bots) struct Incoming {
     pub name: String,
     pub quote: Option<[Goods; 2]>,
     until: u64,
-    requested: bool,
-    outbound: bool,
+    pub(super) requested: bool,
+    pub(super) outbound: bool,
 }
 impl Incoming {
     pub(super) fn outbound(
@@ -36,7 +36,6 @@ impl Market {
         if self.incoming.is_some()
             || self.trade.is_some()
             || self.reserved_bargain()
-            || v.elapsed_ms < self.next_request_ms
             || v.map.template.as_deref() != Some("nexus")
             || !super::super::settled(v)
         {
@@ -44,6 +43,8 @@ impl Market {
         }
         if let Some(p) = v.objects.iter().find(|p| {
             p.name == name
+                // A person who closed one window and asks again is not made to wait.
+                && (v.elapsed_ms >= self.next_request_ms || self.people.contains(&p.id))
                 && p.account
                     .is_some_and(|a| !v.recent_market_peers.contains(&a))
                 && p.hp > 0
@@ -121,13 +122,20 @@ impl Market {
                 reason = "goods_not_spare",
                 "market incoming exchange refused"
             );
+            self.excuse_window();
             return Ok(Some(TradeAction::Cancel));
         }
         if Self::needs_room(v, &q) && v.objects.iter().any(|p| p.kind == 0x720 && p.usable) {
             let peer = (g.player, g.account, g.name.clone());
-            self.quote = Some(q.clone());
-            self.preparing = true;
-            self.respond(v, peer, ReplyKind::Bank(q), c)?;
+            if self.people.contains(&peer.0) {
+                // An errand comes back to the person it was for; ordinary banking does not.
+                self.begin_errand(v, peer.1, q.clone());
+                self.respond(v, peer, ReplyKind::Fetch(q), c)?;
+            } else {
+                self.quote = Some(q.clone());
+                self.preparing = true;
+                self.respond(v, peer, ReplyKind::Bank(q), c)?;
+            }
             tracing::info!(account = v.session.account, "market capacity preparation");
             return Ok(Some(TradeAction::Cancel));
         }
@@ -198,7 +206,7 @@ impl Market {
                 "market incoming exchange refused"
             );
             // Footage, 2011-2013: most sellers closed a bad window without a word; some said "nty".
-            if style(&self.name) % 5 < 2 {
+            if self.people.contains(&g.player) || style(&self.name) % 5 < 2 {
                 self.queue(
                     format!("nty need {}", goods_text(&q[1], c)?),
                     Channel::Local,

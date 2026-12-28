@@ -30,6 +30,7 @@ pub(in crate::bots) enum Meaning {
     Release,
     WhoAreYou,
     AreYouBot,
+    AnyoneReal,
     AskOffer,
     Coming,
 }
@@ -296,6 +297,27 @@ const PEOPLE: &[(Meaning, &[&str])] = &[
         ],
     ),
     (
+        AnyoneReal,
+        &[
+            "is any1 here a real person",
+            "is any1 here real",
+            "is any1 real here",
+            "is any1 real",
+            "any1 real here",
+            "any1 here real",
+            "any real people here",
+            "any real players here",
+            "are there any real people here",
+            "are there any real players here",
+            "is any1 here human",
+            "any humans here",
+            "is every1 here a bot",
+            "is every1 a bot",
+            "r u all bots",
+            "are u all bots",
+        ],
+    ),
+    (
         AskOffer,
         &[
             "what r u selling",
@@ -326,6 +348,17 @@ const DUNGEONS: &[(u16, &[&str])] = &[
     (0x890, &["lab", "mad lab"]),
 ];
 const DUNGEON_CALLS: [&str; 5] = ["{} here", "{}", "{} tp", "tp {}", "{} open"];
+
+/// The portal and full name of a dungeon, by any name for it.
+pub(in crate::bots) fn dungeon(name: &str) -> Option<(u16, &'static str)> {
+    let (portal, names) = DUNGEONS.iter().find(|(_, names)| names.contains(&name))?;
+    Some((*portal, *names.last()?))
+}
+
+pub(in crate::bots) fn dungeon_name(portal: u16) -> Option<&'static str> {
+    let (_, names) = DUNGEONS.iter().find(|(known, _)| *known == portal)?;
+    names.last().copied()
+}
 
 /// One spelling for each word, then every other spelling of it.
 const WORDS: &[(&str, &[&str])] = &[

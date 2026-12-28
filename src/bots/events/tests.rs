@@ -79,10 +79,7 @@ fn aftermath_clear_requires_new_exit_and_no_living_boss() {
 fn aftermath_reports_only_committed_own_pickups_not_prepared_or_failed_swaps() {
     let (c, mut v, mut e, p) = fixture();
     v.character.items[5] = 0xa35;
-    assert_eq!(
-        decide(&mut e, &v, &c, p).unwrap().chat,
-        Some("no drop here for me")
-    );
+    assert_eq!(decide(&mut e, &v, &c, p).unwrap().chat, Some("no loot :("));
     let swap = Action::Swap {
         from: Slot {
             object: 9,

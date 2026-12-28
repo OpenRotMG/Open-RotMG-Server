@@ -61,9 +61,26 @@ fn reply_schema(payload: &Value) -> Value {
 
 fn invitation(text: &str, name: &str) -> bool {
     let prefix = format!("{name}, ");
-    text.strip_prefix(&prefix).is_some_and(|question| {
-        !question.starts_with(&prefix) && question.trim_end().ends_with('?') && question != "?"
-    })
+    text.strip_prefix(&prefix)
+        .is_some_and(|question| question.contains('?') && proposes(question))
+}
+/// Whether the words ask someone along. Live, Dec 28 2026: "yeah sure u can come explore the beach with us?".
+fn proposes(question: &str) -> bool {
+    const ASKS: &str = "want|wanna|tryna|care to|come|join|lets|duo|team up|party|down|up for|ready|\
+        u want|u wanna|u tryna|u down|u up for|u ready|u in|u coming|do u want|do u wanna|\
+        can u come|can we|could we|should we|shall we|how about|what about|who wants|any1 want|any1 wanna";
+    let words = crate::content::item_values::plain_name(question);
+    let words = words
+        .split(' ')
+        .skip_while(|word| matches!(*word, "hey" | "yo" | "hi" | "so" | "ay"))
+        .map(|word| match word {
+            "you" | "ya" => "u",
+            "anyone" => "any1",
+            word => word,
+        });
+    let words = words.collect::<Vec<_>>().join(" ") + " ";
+    ASKS.split('|')
+        .any(|ask| words.starts_with(&format!("{ask} ")))
 }
 /// The model often left out the name or the question mark, so both are put in here.
 fn ask_along(words: &str, name: &str) -> String {
@@ -77,7 +94,10 @@ fn ask_along(words: &str, name: &str) -> String {
         words.remove(0);
     }
     let words = words.join(" ");
-    format!("{name}, {}?", words.trim_end_matches(['?', '.', '!', ',']))
+    if words.contains('?') {
+        return format!("{name}, {words}");
+    }
+    format!("{name}, {}?", words.trim_end_matches(['.', '!', ',']))
 }
 
 /// Whether the words are a line the scene already had, which small models like to send back.
@@ -116,6 +136,9 @@ pub(super) enum Intent {
     MarketCounter,
     MarketBank,
     MarketFetch,
+    MarketDeal,
+    MarketAsk,
+    MarketSorry,
     MarketThanks,
     MarketTranslate,
 }
@@ -277,6 +300,7 @@ pub(crate) struct Service {
     budget: Mutex<Budget>,
     voices: Mutex<market::Voices>,
     translations: Mutex<BTreeMap<String, Option<String>>>,
+    haggles: Mutex<BTreeMap<i32, market::Haggle>>,
 }
 impl Service {
     pub fn configured(
@@ -330,6 +354,7 @@ impl Service {
             slots: Arc::new(Semaphore::new(2)),
             voices: Mutex::default(),
             translations: Mutex::new(BTreeMap::new()),
+            haggles: Mutex::default(),
             budget: Mutex::new(Budget::new(Instant::now())),
         })
     }
@@ -524,7 +549,7 @@ impl Service {
         } else if said.trim().starts_with('/') {
             Some("reply_is_a_command")
         } else if reply.intent == Intent::Invite && !invitation(said, name) {
-            Some("invitation_asks_nothing")
+            Some("invitation_proposes_nothing")
         } else {
             None
         };
@@ -1035,6 +1060,9 @@ impl Brain {
             | Intent::MarketCounter
             | Intent::MarketBank
             | Intent::MarketFetch
+            | Intent::MarketDeal
+            | Intent::MarketAsk
+            | Intent::MarketSorry
             | Intent::MarketThanks
             | Intent::MarketTranslate => {}
         }
@@ -1118,10 +1146,24 @@ mod reply_tests {
             ("wanna lvl up", "Rue, wanna lvl up?"),
             ("rue wanna lvl up?", "Rue, wanna lvl up?"),
             ("wanna lvl up, rue?", "Rue, wanna lvl up?"),
-            ("ruei come", "Rue, ruei come?"),
+            (
+                "want to duo? lvl 18s are decent",
+                "Rue, want to duo? lvl 18s are decent",
+            ),
+            ("yo you down for snakes", "Rue, yo you down for snakes?"),
+            ("come with me ye", "Rue, come with me ye?"),
         ] {
             assert_eq!(ask_along(words, "Rue"), asked);
-            assert!(invitation(asked, "Rue"));
+            assert!(invitation(asked, "Rue"), "{asked}");
+        }
+        for words in [
+            "yeah sure u can come explore the beach with us?",
+            "ruei come",
+            "sure lets go",
+            "im going to the snake pit",
+            "ok",
+        ] {
+            assert!(!invitation(&ask_along(words, "Rue"), "Rue"), "{words}");
         }
         assert!(!invitation(&ask_along("Rue?", "Rue"), "Rue"));
     }

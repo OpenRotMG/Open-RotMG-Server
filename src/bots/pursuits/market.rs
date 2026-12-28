@@ -6,12 +6,15 @@ use std::time::{Duration, Instant};
 pub(crate) mod acquisition;
 mod errand;
 mod incoming;
+mod turns;
 use acquisition::{Acquisition, AcquisitionState};
 mod replies;
 use errand::Errand;
 use incoming::Incoming;
 pub(in crate::bots) use replies::PendingTrade;
 use replies::{BoundReply, ReplyKind};
+use turns::Called;
+pub(in crate::bots) use turns::SORRY;
 
 pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
@@ -102,15 +105,15 @@ struct MarketSession {
     /// Stands and listens without advertising, as part of every 2012 crowd did.
     quiet: bool,
 }
-/// Ads a seated trader overheard: who, their terms and when. Memory only, so it never makes a mind look unsaved.
+/// Memory only, so it never makes a mind look unsaved.
 #[derive(Clone, Debug, Default)]
-struct Heard(VecDeque<(i32, [Goods; 2], u64)>);
-impl PartialEq for Heard {
+struct Unsaved<T>(T);
+impl<T> PartialEq for Unsaved<T> {
     fn eq(&self, _: &Self) -> bool {
         true
     }
 }
-impl Eq for Heard {}
+impl<T> Eq for Unsaved<T> {}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Market {
     #[serde(skip)]
@@ -139,8 +142,17 @@ pub(crate) struct Market {
     /// Visible players controlled by people, refreshed each tick.
     #[serde(skip)]
     pub(in crate::bots) people: BTreeSet<i32>,
+    /// Ads a seated trader overheard: who, their terms and when.
     #[serde(skip)]
-    heard: Heard,
+    heard: Unsaved<VecDeque<(i32, [Goods; 2], u64)>>,
+    #[serde(skip)]
+    called: Unsaved<Option<Called>>,
+    /// The person who last offered something here, and when.
+    #[serde(skip)]
+    offered: Unsaved<Option<(String, u64)>>,
+    /// Someone whose offer this player could not settle after all.
+    #[serde(skip)]
+    released: Option<i32>,
     /// From when a seated trader takes up another bot's ad.
     #[serde(skip)]
     next_deal_ms: Option<u64>,
@@ -352,7 +364,7 @@ impl Market {
         let carried = v.character.items.iter().skip(4);
         carried.chain(self.vault.iter().flatten()).copied()
     }
-    fn count(&self, v: &PlayerView, kind: i32) -> usize {
+    pub(in crate::bots) fn count(&self, v: &PlayerView, kind: i32) -> usize {
         self.owned(v).filter(|k| *k == kind).count()
     }
     fn carries(v: &PlayerView, goods: &Goods) -> bool {
@@ -880,6 +892,9 @@ impl Market {
         c: &Content,
         future: Option<u16>,
     ) -> Result<bool> {
+        if message.text == SORRY {
+            return Ok(true);
+        }
         if let Some(current) = self.response_current(message, v, c, future)? {
             return Ok(current);
         }
@@ -961,6 +976,18 @@ impl Market {
         if packet.id != wire::TEXT {
             return self.trade_packet(packet, v);
         }
+        self.hear(packet, v, observed_objects, c, future, false)
+    }
+    /// A person's ad waits for this player's turn; `called` is that turn.
+    fn hear(
+        &mut self,
+        packet: &Packet,
+        v: &PlayerView,
+        observed_objects: &[crate::world::view::VisibleObject],
+        c: &Content,
+        future: Option<u16>,
+        called: bool,
+    ) -> Result<bool> {
         let mut r = Reader::new(&packet.body);
         let name = r.utf()?;
         let speaker = r.i32()?;
@@ -1003,17 +1030,43 @@ impl Market {
         } else {
             parse_advertisement(body, |s| parse_goods(s, c))
         };
-        let Some(ad) = ad else {
+        let ad = ad.or_else(|| self.any_pot(body, v, c));
+        let price = turns::open_price(body, c);
+        if ad.is_none() && price.is_none() {
             return Ok(false);
-        };
+        }
         if v.map.template.as_deref() != Some("nexus")
-            || self.locked()
             || peer
                 .account
                 .is_some_and(|a| v.recent_market_peers.contains(&a))
         {
             return Ok(true);
         }
+        let person = self.people.contains(&peer.id);
+        if person
+            && !called
+            && let Some(account) = peer.account
+        {
+            let ready = match &ad {
+                Some(Advertisement::Quote([_, asked]) | Advertisement::Buying(asked)) => {
+                    Self::carries(v, asked)
+                }
+                _ => true,
+            };
+            let near = v.position.distance(peer.position);
+            self.offered.0 = Some((name.clone(), v.elapsed_ms));
+            self.called.0 = Some(Called::new(v, packet, (account, name), text, near, ready));
+            return Ok(true);
+        }
+        if self.locked() || self.promised().is_some_and(|a| Some(a) != peer.account) {
+            return Ok(true);
+        }
+        let Some(ad) = ad else {
+            if let Some((price, account)) = price.zip(peer.account).filter(|_| person) {
+                self.respond(v, (peer.id, account, name), ReplyKind::Ask(price), c)?;
+            }
+            return Ok(true);
+        };
         if self.seat.is_some() {
             let mut mirrored = false;
             if let (Advertisement::Quote(q), Some(account)) = (&ad, peer.account) {
@@ -1026,16 +1079,8 @@ impl Market {
                     self.heard.0.pop_front();
                 }
             }
-            let takes = if self.people.contains(&peer.id) {
-                // A person drew a trade request from every trader at once; each ad now reaches a different few.
-                let turn =
-                    (style(&self.name) ^ v.elapsed_ms as u32).wrapping_mul(0x9e37_79b1) >> 16;
-                turn.is_multiple_of(1 + v.player_markers.len() as u32 / 8)
-            } else {
-                // Traders that took up every bot's ad ran out of hourly partners in minutes, then stood idle.
-                self.due(v)
-            };
-            if !mirrored && !takes {
+            // Traders that took up every bot's ad ran out of hourly partners in minutes, then stood idle.
+            if !mirrored && !person && !self.due(v) {
                 return Ok(true);
             }
         }
@@ -1046,6 +1091,12 @@ impl Market {
             tracing::info!(account = v.session.account, peer = peer.account, ?asked, value = ?c.item_values.get(asked.kind), reason = "underpriced_gear_withheld", "market request for own gear refused");
             return Ok(true);
         }
+        // A person is answered even while the next ad is being typed.
+        let free = if person {
+            !matches!(&self.outgoing, Some(m) if m.channel != Channel::Local)
+        } else {
+            self.outgoing.is_none() && v.elapsed_ms >= self.next_message_ms
+        };
         let objective = self.quote(v, c, future)?;
         let related = |o: &[Goods; 2]| match &ad {
             Advertisement::Quote(q) => o[0].kind == q[1].kind && o[1].kind == q[0].kind,
@@ -1073,13 +1124,17 @@ impl Market {
                     self.quote = objective;
                 }
                 self.end_errand(v, "counterparty_matched");
+                let terms = [q[1].clone(), q[0].clone()];
                 self.incoming = Some(Incoming::outbound(
                     v,
                     peer.id,
                     account,
-                    name,
-                    [q[1].clone(), q[0].clone()],
+                    name.clone(),
+                    terms.clone(),
                 ));
+                if person && free {
+                    self.respond(v, (peer.id, account, name), ReplyKind::Deal(terms), c)?;
+                }
                 tracing::info!(
                     account = v.session.account,
                     peer = account,
@@ -1111,7 +1166,7 @@ impl Market {
             );
             if let Some(offer) = payment {
                 self.begin_errand(v, account, offer.clone());
-                if self.outgoing.is_none() && v.elapsed_ms >= self.next_message_ms {
+                if free {
                     let reply = if carried {
                         ReplyKind::Counter(offer)
                     } else {
@@ -1127,12 +1182,15 @@ impl Market {
         }
         // Interest alone supplies neither a peer price nor permission to open a trade, so answer with
         // own carried terms. A counter stays current only while it is this bot's quote.
-        if self.outgoing.is_some() || v.elapsed_ms < self.next_message_ms {
+        if !free {
             return Ok(true);
         }
         let mut counters: Vec<_> = objective.into_iter().collect();
         if self.target.is_none() && !self.preparing {
             counters.extend(self.quotes(v, c, future)?);
+        }
+        if person {
+            counters.retain(|o| agreeable(o, c));
         }
         let carried = |o: &[Goods; 2]| Self::carries(v, &o[0]);
         if let Some(counter) = counters.iter().find(|o| {
@@ -2171,21 +2229,25 @@ fn bounded_quote(give: &Goods, want: &Goods, c: &Content) -> Option<[Goods; 2]> 
     rounded
 }
 pub(in crate::bots) fn goods_text(g: &Goods, c: &Content) -> Result<String> {
-    let item = c.get(u16::try_from(g.kind)?)?;
-    let name = if let Some((_, nick)) = NICKNAMES.iter().find(|(full, _)| *full == item.name) {
-        (*nick).to_owned()
-    } else if let Some(tier) = item.tier
-        && item.name.len() > 17
-        && let Some(word) = TYPE_WORDS
-            .iter()
-            .find(|word| slot_type(word) == Some(item.slot_type))
-    {
-        // "selling t7 bow", "S> t4 skull 1 speed": how the December 8 sample shortened gear without a nickname.
-        format!("t{tier} {word}")
-    } else {
-        item.name.clone()
-    };
-    Ok(format!("{} {name}", g.quantity))
+    Ok(format!("{} {}", g.quantity, short_name(g.kind, c)?))
+}
+pub(in crate::bots) fn short_name(kind: i32, c: &Content) -> Result<String> {
+    let item = c.get(u16::try_from(kind)?)?;
+    Ok(
+        if let Some((_, nick)) = NICKNAMES.iter().find(|(full, _)| *full == item.name) {
+            (*nick).to_owned()
+        } else if let Some(tier) = item.tier
+            && item.name.len() > 17
+            && let Some(word) = TYPE_WORDS
+                .iter()
+                .find(|word| slot_type(word) == Some(item.slot_type))
+        {
+            // "selling t7 bow", "S> t4 skull 1 speed": how the December 8 sample shortened gear without a nickname.
+            format!("t{tier} {word}")
+        } else {
+            item.name.clone()
+        },
+    )
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::bots) enum Advertisement {
@@ -2231,6 +2293,20 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
     Some(Goods { kind, quantity })
 }
 
+/// The item behind any name players use for it.
+pub(in crate::bots) fn named(name: &str, c: &Content) -> Option<i32> {
+    let nick = NICKNAMES.iter().find(|(_, nick)| *nick == name);
+    c.item_values.named(nick.map_or(name, |(full, _)| full))
+}
+/// What goes in a slot, in words.
+pub(in crate::bots) fn slot_word(slot: i32) -> Option<&'static str> {
+    match slot {
+        6 => Some("leather armor"),
+        7 => Some("heavy armor"),
+        9 => Some("ring"),
+        _ => (TYPE_WORDS.iter().copied()).find(|word| slot_type(word) == Some(slot)),
+    }
+}
 /// One word per type `slot_type` reads, for writing gear by tier.
 const TYPE_WORDS: [&str; 21] = [
     "sword", "dagger", "bow", "tome", "shield", "leather", "heavy", "wand", "spell", "seal",
@@ -2375,6 +2451,8 @@ mod incoming_tests;
 mod interaction_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod turn_tests;
 
 #[cfg(test)]
 mod current_message_tests {

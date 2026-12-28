@@ -5,6 +5,8 @@ use super::*;
 pub(super) struct Errand {
     pub account: i32,
     pub quote: [Goods; 2],
+    /// Their name when they are a person, who hears about it if the trade falls through.
+    pub person: Option<String>,
     until: u64,
 }
 impl Market {
@@ -19,9 +21,14 @@ impl Market {
         // If the peer leaves first, the goods are offered to everyone else.
         self.sought = true;
         self.session_used = false;
+        let person = v
+            .objects
+            .iter()
+            .find(|p| p.account == Some(account) && self.people.contains(&p.id));
         self.errand = Some(Errand {
             account,
             quote,
+            person: person.map(|p| p.name.clone()),
             until: v.elapsed_ms + 180_000,
         });
     }
@@ -88,6 +95,18 @@ impl Market {
     pub(super) fn end_errand(&mut self, v: &PlayerView, reason: &str) {
         if let Some(e) = self.errand.take() {
             tracing::info!(account = v.session.account, peer = e.account, quote = ?e.quote, reason, "market errand ended");
+            if let Some(name) = e.person
+                && !matches!(
+                    reason,
+                    "peer_reached"
+                        | "peer_left"
+                        | "counterparty_matched"
+                        | "already_traded"
+                        | "offer_replaced"
+                )
+            {
+                self.excuse(e.account, name);
+            }
         }
     }
     /// Nexus half of an errand: out to the Vault while goods are missing, then back to the same peer.

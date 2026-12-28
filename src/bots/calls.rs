@@ -25,6 +25,18 @@ const HOLD_MS: u64 = 20_000;
 /// One train caller is enough for a Realm.
 const TRAIN_QUIET_MS: u64 = 900_000;
 
+/// The stat potion a dungeon is run for.
+pub(super) fn reward(portal: u16) -> Option<i32> {
+    let run = RUNS.iter().find(|(dungeon, _)| *dungeon == portal)?;
+    Some(run.1)
+}
+
+/// The dungeons run for this stat potion.
+pub(super) fn sources(potion: i32) -> impl Iterator<Item = &'static str> {
+    let runs = RUNS.iter().filter(move |(_, reward)| *reward == potion);
+    runs.filter_map(|(portal, _)| phrases::dungeon_name(*portal))
+}
+
 pub(super) fn announcement(portal: u16) -> Option<&'static str> {
     phrases::usual(Meaning::Call(Activity::Dungeon(portal)))
 }

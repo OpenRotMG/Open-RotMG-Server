@@ -41,7 +41,19 @@ pub(crate) struct Valuation {
     pub ineligible_reason: Option<String>,
 }
 #[derive(Clone)]
-pub(crate) struct ItemValues(BTreeMap<i32, Valuation>);
+pub(crate) struct ItemValues {
+    values: BTreeMap<i32, Valuation>,
+    /// Every item by its full name and the price list's short ones, as `plain_name` writes them.
+    names: BTreeMap<String, i32>,
+}
+pub(crate) fn plain_name(text: &str) -> String {
+    let text = text.to_lowercase().replace(['\'', '.'], "");
+    let words = text.split(|ch: char| !ch.is_alphanumeric());
+    words
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 #[derive(Deserialize)]
 struct Catalog {
@@ -67,6 +79,7 @@ struct Source {
 struct Item {
     item_id: u16,
     name: String,
+    aliases: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Record {
@@ -319,9 +332,16 @@ impl ItemValues {
                     .context("unbounded denomination")?,
             );
         }
+        let gear = objects.values().filter(|o| o.class == "Equipment");
+        let mut names: BTreeMap<_, _> = gear
+            .map(|o| (plain_name(&o.name), i32::from(o.kind)))
+            .collect();
         let mut values = BTreeMap::new();
         for item in catalog.items {
             let kind = i32::from(item.item_id);
+            for alias in &item.aliases {
+                names.entry(plain_name(alias)).or_insert(kind);
+            }
             let mut value = Valuation {
                 range: None,
                 relation: None,
@@ -437,7 +457,7 @@ impl ItemValues {
                 },
             );
         }
-        Ok(Self(values))
+        Ok(Self { values, names })
     }
     pub fn compatible(
         &self,
@@ -445,7 +465,7 @@ impl ItemValues {
         quantities: [u8; 2],
     ) -> std::result::Result<bool, &str> {
         let ranges = [self.quote_range(kinds[0])?, self.quote_range(kinds[1])?];
-        let relations = kinds.map(|k| self.0[&k].relation.as_ref());
+        let relations = kinds.map(|k| self.values[&k].relation.as_ref());
         let whole = ValueRange { min: 12, max: 12 };
         // A shared uncertain currency must cancel, not become two independently chosen rates.
         if let Some(a) = relations[0] {
@@ -467,11 +487,14 @@ impl ItemValues {
         }
         Ok(ranges[0].overlaps(quantities[0], ranges[1], quantities[1]))
     }
+    pub fn named(&self, name: &str) -> Option<i32> {
+        self.names.get(&plain_name(name)).copied()
+    }
     pub fn kinds(&self) -> impl Iterator<Item = i32> + '_ {
-        self.0.keys().copied()
+        self.values.keys().copied()
     }
     pub fn get(&self, kind: i32) -> Option<&Valuation> {
-        self.0.get(&kind)
+        self.values.get(&kind)
     }
     pub fn quote_range(&self, kind: i32) -> std::result::Result<ValueRange, &str> {
         let value = self.get(kind).ok_or("unknown_catalog_item")?;
