@@ -498,7 +498,26 @@ fn nexus_market_spaces_unchanged_ads_without_delaying_changed_terms() {
     v.character.items[4] = changed[0].kind;
     market.quote = Some(changed.clone());
     assert_eq!(ad_at(&mut market, &mut v, 35_999), None);
-    assert_eq!(ad_at(&mut market, &mut v, 36_000), Some(changed));
+    assert_eq!(ad_at(&mut market, &mut v, 36_000), Some(changed.clone()));
+
+    let mut brain = Brain::new(ARCHETYPES[0], &v);
+    let mut facts = |market: Market| {
+        brain.mind.market = market;
+        let peer = crate::bots::conversation::Peer::seen(&v.objects[0]).unwrap();
+        let request = (brain.whisper_request("whats ur price", &peer, &v, &c, false)).unwrap();
+        let facts = request.payload["scene"]["messages"][0]["content"].as_str();
+        let answer = request.answer.map(|a| a.reply.to_lowercase());
+        (facts.unwrap().to_owned(), answer)
+    };
+    let give = goods_text(&changed[0], &c).unwrap().to_lowercase();
+    let (told, answer) = facts(market.clone());
+    assert_eq!(answer, Some(format!("{give} for 1 spd")));
+    let offer = format!("You are selling {give} for 1 spd, not less");
+    assert!(told.contains(&offer), "{told}");
+    market.session = None;
+    let (told, answer) = facts(market);
+    assert_eq!(answer, None);
+    assert!(told.contains("You are not selling anything now."), "{told}");
 }
 
 #[test]

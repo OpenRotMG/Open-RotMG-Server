@@ -117,6 +117,9 @@ pub(crate) struct Society {
     pub(super) yielding: BTreeSet<i32>,
     /// The bot each person is talking with, so only one of them answers.
     talking: BTreeMap<i32, (i32, u64)>,
+    /// Bots that would walk out on whoever starts talking to them now.
+    leaving: BTreeSet<i32>,
+    pub(super) chatter: chatter::Stage,
 }
 impl Society {
     pub(super) fn register(&mut self, account: i32, lists: crate::store::AccountLists) {
@@ -133,7 +136,22 @@ impl Society {
         matches!(plan, Plan::Invite { peer, .. } if !self.inhabitant(peer.account))
     }
     pub(super) fn talk(&mut self, person: i32, bot: i32, until: u64) {
+        self.release(bot);
         self.talking.insert(person, (bot, until));
+    }
+    /// Lets another bot answer whoever this one was talking with.
+    pub(super) fn release(&mut self, bot: i32) {
+        self.talking.retain(|_, (b, _)| *b != bot);
+    }
+    pub(super) fn set_leaving(&mut self, bot: i32, leaving: bool) {
+        if leaving {
+            self.leaving.insert(bot);
+        } else {
+            self.leaving.remove(&bot);
+        }
+    }
+    pub(super) fn leaving(&self, bot: i32) -> bool {
+        self.leaving.contains(&bot)
     }
     pub(super) fn partner(&self, person: i32, now: u64) -> Option<i32> {
         self.talking
@@ -152,8 +170,10 @@ impl Society {
         self.friends.remove(&account);
         self.ignored.remove(&account);
         self.cooldown.remove(&account);
-        self.talking.retain(|_, (bot, _)| *bot != account);
+        self.release(account);
+        self.leaving.remove(&account);
         self.yielding.remove(&account);
+        self.chatter.forget(account);
     }
     pub(super) fn leave(&mut self, account: i32) {
         self.offers
@@ -556,7 +576,8 @@ impl Brain {
             .context("invitation peer no longer visible")?;
         let allowed = [dialogue::Intent::Invite];
         let memories = self.memories(peer.account, friend);
-        let scene = self.scene(v, content, actor, &memories, &allowed, Some(format!(
+        let peer_now = conversation::Peer::seen(actor)?;
+        let scene = self.scene(v, content, &peer_now, &memories, &allowed, Some(format!(
             "You want to {} and {} is right here. You have not asked yet, so nothing is agreed.\n",
             purpose.description(), peer.name
         )))?;
@@ -569,6 +590,7 @@ impl Brain {
             payload,
             plan: Some(plan),
             answer: None,
+            whisper: false,
         })
     }
 }

@@ -44,6 +44,9 @@ fn publication_at(created: Instant, profile: Profile, incoming: &str) -> Instant
 pub const MODEL: &str = "nvidia/nemotron-3.5-lightning-free";
 const ENDPOINT: &str = "https://ai-gateway.vercel.sh/v1/chat/completions";
 const DEADLINE: Duration = Duration::from_secs(8);
+pub(super) const LEFT: &str = "speaker_left_perception";
+/// How long a person's line stays worth an answer.
+pub(super) const PATIENCE: Duration = Duration::from_secs(15);
 fn reply_schema(payload: &Value) -> Value {
     let market_generation = payload["market_generation"] == true;
     let reply_limit = if market_generation || payload["market_translation"] == true {
@@ -59,8 +62,36 @@ fn reply_schema(payload: &Value) -> Value {
 fn invitation(text: &str, name: &str) -> bool {
     let prefix = format!("{name}, ");
     text.strip_prefix(&prefix).is_some_and(|question| {
-        !question.starts_with(&prefix) && question.trim_end().ends_with('?')
+        !question.starts_with(&prefix) && question.trim_end().ends_with('?') && question != "?"
     })
+}
+/// The model often left out the name or the question mark, so both are put in here.
+fn ask_along(words: &str, name: &str) -> String {
+    let mut words: Vec<_> = words.split_whitespace().collect();
+    let named = |word: &&str| {
+        let word = word.trim_matches(|c: char| c.is_ascii_punctuation());
+        word.eq_ignore_ascii_case(name)
+    };
+    words.pop_if(|word| named(word));
+    if words.first().is_some_and(named) {
+        words.remove(0);
+    }
+    let words = words.join(" ");
+    format!("{name}, {}?", words.trim_end_matches(['?', '.', '!', ',']))
+}
+
+/// Whether the words are a line the scene already had, which small models like to send back.
+fn copied(payload: &Value, reply: &Reply) -> bool {
+    let plain = |text: &str| {
+        let kept = text.chars().filter(|c| c.is_alphanumeric());
+        kept.flat_map(char::to_lowercase).collect::<String>()
+    };
+    let words = plain(&reply.reply);
+    !reply.wordless()
+        && payload["scene"]["said"].as_array().is_some_and(|said| {
+            said.iter()
+                .any(|l| l.as_str().is_some_and(|l| plain(l) == words))
+        })
 }
 
 pub(super) struct Agreement {
@@ -112,6 +143,8 @@ pub(super) struct Request {
     pub(super) plan: Option<adventures::Plan>,
     /// Settled without the provider: plain commands, and facts it must not get wrong.
     pub(super) answer: Option<Reply>,
+    /// A private message, answered privately.
+    pub(super) whisper: bool,
 }
 #[derive(Debug)]
 pub(super) struct Obsolete(pub &'static str);
@@ -375,19 +408,20 @@ impl Service {
         } else {
             conversation::VOICE
         };
-        let user = match payload["scene"].as_str() {
-            Some(scene) => scene.to_owned(),
+        let mut messages = vec![json!({"role":"system","content":prompt})];
+        match payload["scene"]["messages"].as_array() {
+            Some(scene) => messages.extend(scene.iter().cloned()),
             // Trailing metadata produced chat-only acceptance in native probes; keep the request last.
-            None => format!(
+            None => messages.push(json!({"role":"user","content":format!(
                 "Game state:\n{payload}\n\nPlayer message:\n{}",
                 payload["message"]
-            ),
-        };
+            )})),
+        }
         let body = json!({"model":MODEL,"stream":false,"max_tokens":300,"temperature":if translation {0.0}else{0.7},"reasoning_effort":"none",
             "providerOptions":{"gateway":{"only":["nvidia"]}},
             "tools":[{"type":"function","function":{"name":"reply_to_player","description":"Choose the real action and a matching short reply.","parameters":schema,"strict":true}}],
             "tool_choice":{"type":"function","function":{"name":"reply_to_player"}},"parallel_tool_calls":false,
-            "messages":[{"role":"system","content":prompt},{"role":"user","content":user}]});
+            "messages":messages});
         let mut response = self
             .client
             .post(&self.endpoint)
@@ -469,7 +503,7 @@ impl Service {
         let text = calls[0]["function"]["arguments"]
             .as_str()
             .ok_or(Failure::Error("invalid_response"))?;
-        let reply: Reply =
+        let mut reply: Reply =
             serde_json::from_str(text).map_err(|_| Failure::Error("invalid_response"))?;
         if !payload["allowed_intents"]
             .as_array()
@@ -477,18 +511,26 @@ impl Service {
         {
             return Err(Failure::Error("intent_not_offered"));
         }
-        if !reply.wordless() {
-            crate::world::chat::validate(&reply.reply)
-                .map_err(|_| Failure::Error("invalid_reply"))?;
+        let length = reply.reply.encode_utf16().count();
+        let name = payload["speaker"]["name"].as_str().unwrap_or_default();
+        if reply.intent == Intent::Invite {
+            reply.reply = ask_along(&reply.reply, name);
         }
-        if reply.reply.encode_utf16().count() > reply_limit
-            || reply.reply.trim().starts_with('/')
-            || (reply.intent == Intent::Invite
-                && payload["speaker"]["name"]
-                    .as_str()
-                    .is_none_or(|name| !invitation(&reply.reply, name)))
-        {
-            return Err(Failure::Error("invalid_reply"));
+        let said = &reply.reply;
+        let reason = if !reply.wordless() && crate::world::chat::validate(said).is_err() {
+            Some("reply_not_valid_chat")
+        } else if said.encode_utf16().count() > reply_limit {
+            Some("reply_too_long")
+        } else if said.trim().starts_with('/') {
+            Some("reply_is_a_command")
+        } else if reply.intent == Intent::Invite && !invitation(said, name) {
+            Some("invitation_asks_nothing")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            tracing::warn!(request,reason,length,intent=?reply.intent,"bot dialogue reply rejected");
+            return Err(Failure::Error(reason));
         }
         tracing::info!(
             request,
@@ -636,6 +678,24 @@ impl Pending {
                 reply.reply = reply.reply.to_uppercase();
             }
             service.completed(&result, start.elapsed());
+            if let Ok(reply) = &mut result
+                && copied(&payload, reply)
+            {
+                tracing::info!(request=%log_id,player=bot,speaker,reason="copied_reply",intent=?reply.intent,
+                    "bot dialogue reply dropped; it was already in the chat");
+                // Whoever goes along or waits still says so.
+                *reply = if matches!(reply.intent, Intent::Talk | Intent::Decline) {
+                    Reply {
+                        intent: Intent::Silent,
+                        reply: String::new(),
+                    }
+                } else {
+                    Reply {
+                        intent: reply.intent,
+                        reply: "k".into(),
+                    }
+                };
+            }
             match &result {
                 Ok(_) => {
                     tracing::info!(request=%log_id,player=bot,speaker,model=MODEL,elapsed_ms=start.elapsed().as_millis(),"bot dialogue provider succeeded")
@@ -699,7 +759,6 @@ pub(super) async fn publish(
     let player = v.session.player;
     let peer = request.speaker;
     let session = request.session;
-    let created = request.created;
     let received = app.world.clock.now();
     let plan = request.plan.clone();
     let society = app.society.clone();
@@ -715,10 +774,6 @@ pub(super) async fn publish(
     let published = app
         .world
         .directory(move |d| {
-            ensure!(
-                created.elapsed() <= Duration::from_secs(10),
-                Obsolete("response_expired")
-            );
             let current = d.player_view(player)?;
             ensure!(
                 (current.session.world, player, current.session.character) == session,
@@ -814,42 +869,69 @@ pub(super) fn act(
 }
 
 impl Brain {
-    pub(super) fn dialogue_allowed(&self, v: &PlayerView, name: &str) -> Vec<Intent> {
-        let mut allowed = vec![Intent::Talk, Intent::Decline];
-        let grouped = self.group.as_ref().is_some_and(|g| {
+    fn grouped(&self, v: &PlayerView, name: &str) -> bool {
+        self.group.as_ref().is_some_and(|g| {
             !g.finished
                 && g.members.iter().any(|m| {
                     v.objects
                         .iter()
                         .any(|p| p.name == name && p.account == Some(m.account))
                 })
-        });
-        let available = self.group.as_ref().is_none_or(|g| g.finished) || grouped;
-        let available = available
-            && self
-                .offered
-                .as_ref()
-                .is_none_or(|o| o.until <= v.elapsed_ms || o.to.name == name)
-            && self
-                .agreement
-                .as_ref()
-                .is_none_or(|a| v.time_ms >= self.invitation_until || a.partner == name);
-        if available
-            && !self.profile.seated
-            && v.lifecycle.alive
-            && !v.lifecycle.busy
-            && !v.lifecycle.departing
-            && !v.lifecycle.quarantined
-            && v.character.conditions & (1 << 20) == 0
-            && v.character.hp as f32 / v.character.stats[0] as f32 >= self.profile.recovery + 0.1
+        })
+    }
+    /// Why this player can't follow or wait for `name` now, in words it can say.
+    pub(super) fn tied(&self, v: &PlayerView, name: &str) -> Option<String> {
+        if self.profile.seated {
+            return Some("you are trading here".into());
+        }
+        if let Some(g) = self.group.as_ref().filter(|g| !g.finished)
+            && !self.grouped(v, name)
         {
+            let others = g.members.iter().map(|m| m.name.as_str());
+            let others: Vec<_> = others.filter(|n| *n != self.mind.market.name).collect();
+            return Some(if others.is_empty() {
+                "you are in the middle of a run".into()
+            } else {
+                format!("you are playing with {}", others.join(", "))
+            });
+        }
+        if let Some(o) = &self.offered
+            && o.until > v.elapsed_ms
+            && o.to.name != name
+        {
+            return Some(format!("you just asked {} to come along", o.to.name));
+        }
+        if let Some(a) = &self.agreement
+            && v.time_ms < self.invitation_until
+            && a.partner != name
+        {
+            let what = if a.waiting.is_some() {
+                "waiting for"
+            } else {
+                "following"
+            };
+            return Some(format!("you are {what} {}", a.partner));
+        }
+        if (v.character.hp as f32 / v.character.stats[0] as f32) < self.profile.recovery + 0.1 {
+            return Some("you are hurt".into());
+        }
+        (!v.lifecycle.alive
+            || v.lifecycle.busy
+            || v.lifecycle.departing
+            || v.lifecycle.quarantined
+            || v.character.conditions & (1 << 20) != 0)
+            .then(|| "you are busy for a moment".into())
+    }
+    pub(super) fn dialogue_allowed(&self, v: &PlayerView, name: &str) -> Vec<Intent> {
+        let mut allowed = vec![Intent::Talk, Intent::Decline];
+        if self.tied(v, name).is_none() {
             allowed.extend([Intent::Follow, Intent::Wait]);
         }
         if self
             .agreement
             .as_ref()
             .is_some_and(|a| a.partner == name && v.time_ms < self.invitation_until)
-            || grouped
+            || self.grouped(v, name)
         {
             allowed.push(Intent::Leave);
         }
@@ -876,8 +958,10 @@ impl Brain {
                 && (v.session.world, v.session.player, v.session.character) == request.session,
             Obsolete("session_changed")
         );
+        // Once typing starts the line is on its way, however slowly it is typed.
         ensure!(
-            request.created.elapsed() <= DEADLINE + Duration::from_secs(2),
+            self.composing(composer::Source::Dialogue).is_some()
+                || request.created.elapsed() <= PATIENCE,
             Obsolete("response_expired")
         );
         ensure!(
@@ -895,7 +979,7 @@ impl Brain {
                 && p.hp > 0
                 && !p.equipped.is_empty()
                 && p.position.distance(v.position) <= 12.),
-            Obsolete("speaker_left_perception")
+            Obsolete(LEFT)
         );
         if request.plan.is_some() {
             if matches!(reply.intent, Intent::Invite | Intent::Join) {
@@ -908,9 +992,11 @@ impl Brain {
             }
         } else {
             ensure!(
-                self.dialogue_allowed(v, &request.name)
-                    .contains(&reply.intent),
-                "dialogue intention no longer allowed"
+                reply.intent == Intent::Silent
+                    || self
+                        .dialogue_allowed(v, &request.name)
+                        .contains(&reply.intent),
+                Obsolete("no_longer_possible")
             );
         }
         Ok(())
@@ -1018,5 +1104,88 @@ mod budget_tests {
         assert_eq!(health["status"], "budget_exhausted");
         let resume = health["automatic_resumes_in_seconds"].as_u64().unwrap();
         assert!((210..=218).contains(&resume), "{resume}");
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+    use axum::{Json, Router, routing::post};
+
+    #[test]
+    fn an_invitation_gets_its_name_and_question_mark_from_code() {
+        for (words, asked) in [
+            ("wanna lvl up", "Rue, wanna lvl up?"),
+            ("rue wanna lvl up?", "Rue, wanna lvl up?"),
+            ("wanna lvl up, rue?", "Rue, wanna lvl up?"),
+            ("ruei come", "Rue, ruei come?"),
+        ] {
+            assert_eq!(ask_along(words, "Rue"), asked);
+            assert!(invitation(asked, "Rue"));
+        }
+        assert!(!invitation(&ask_along("Rue?", "Rue"), "Rue"));
+    }
+
+    #[tokio::test]
+    async fn chat_is_sent_as_turns_and_a_copied_line_is_not_said_again() {
+        let (seen, answers) = (
+            Arc::new(Mutex::new(Value::Null)),
+            Arc::new(Mutex::new(vec![
+                ("follow", "ya its me"),
+                ("talk", "Ya, its me!"),
+                ("talk", "top of nexus"),
+            ])),
+        );
+        let provider = Router::new().route(
+            "/",
+            post({
+                let seen = seen.clone();
+                move |Json(body): Json<Value>| {
+                    *seen.lock().unwrap() = body;
+                    let (intent, reply) = answers.lock().unwrap().pop().unwrap();
+                    let call = json!({"intent":intent,"reply":reply}).to_string();
+                    async move {
+                        Json(json!({"model":MODEL,"choices":[{"finish_reason":"tool_calls","message":{
+                            "provider_metadata":{"gateway":{"cost":"0","routing":{"canonicalSlug":MODEL,"finalProvider":"nvidia"}}},
+                            "tool_calls":[{"type":"function","function":{"name":"reply_to_player","arguments":call}}]}}]}))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+        let service = Arc::new(Service::new("unused", &endpoint, Duration::from_secs(5)).unwrap());
+        let turns = json!([{"role":"user","content":"facts"},{"role":"user","content":"Rue: where do i go"}]);
+        let request = Request {
+            speaker: 1,
+            name: "Rue".into(),
+            session: (1, 1, 1),
+            created: Instant::now() - Duration::from_secs(5),
+            payload: json!({"scene":{"messages":turns,"said":["where do i go","ya its me"]},
+                "allowed_intents":["talk","follow","silent"],"message":"where do i go"}),
+            plan: None,
+            answer: None,
+            whisper: false,
+        };
+        for expected in [
+            (Intent::Talk, "top of nexus"),
+            (Intent::Silent, ""),
+            (Intent::Follow, "k"),
+        ] {
+            let mut pending = Pending::start(service.clone(), request.clone(), ARCHETYPES[0]);
+            let reply = (&mut pending.task).await.unwrap().unwrap();
+            assert_eq!(
+                (reply.intent, reply.reply.to_lowercase().as_str()),
+                expected
+            );
+        }
+        let body = seen.lock().unwrap();
+        assert_eq!(body["messages"][0]["content"], conversation::VOICE);
+        assert_eq!(
+            body["messages"].as_array().unwrap()[1..],
+            turns.as_array().unwrap()[..]
+        );
+        assert_eq!(service.health()["failures"], 0, "a copy is no outage");
     }
 }

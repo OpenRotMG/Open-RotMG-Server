@@ -1,7 +1,7 @@
 use super::*;
 use crate::world::view::{Lifecycle, MapInfo, OwnCharacter, PlayerMarker, Session, VisibleObject};
 
-fn adventure(brain: &mut Brain, v: &PlayerView, c: &Content) -> Decision {
+pub(super) fn adventure(brain: &mut Brain, v: &PlayerView, c: &Content) -> Decision {
     brain
         .mind
         .intentions

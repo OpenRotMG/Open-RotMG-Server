@@ -17,6 +17,7 @@ pub(crate) mod adventures;
 mod calls;
 pub(crate) mod cctv;
 mod cellar;
+mod chatter;
 mod combat;
 mod composer;
 mod conversation;
@@ -366,6 +367,11 @@ struct Brain {
     entries: entries::Entries,
     agreement: Option<dialogue::Agreement>,
     conversation: Option<conversation::Conversation>,
+    whispers: Option<conversation::Conversation>,
+    /// What others said nearby and when.
+    overheard: VecDeque<(u64, i32, String)>,
+    /// A short line to say at the next chance, and until when it still makes sense.
+    remark: Option<(String, u64)>,
     /// Since when each person has stayed close by.
     company: BTreeMap<i32, u64>,
     invitation_until: u64,
@@ -483,6 +489,9 @@ impl Brain {
             entries: entries::Entries::default(),
             agreement: None,
             conversation: None,
+            whispers: None,
+            overheard: VecDeque::new(),
+            remark: None,
             company: BTreeMap::new(),
             invitation_until: 0,
             next_decision: view.tick + seed % profile.reaction,
@@ -2170,6 +2179,19 @@ impl Brain {
             }
             plan::Owner::Goal => Yield,
         })
+    }
+
+    /// Errands, exchanges and the end of the session take a player away in mid-talk.
+    fn leaving(&self, v: &PlayerView) -> bool {
+        v.lifecycle.busy
+            || self.finishing_since.is_some()
+            || self.mind.social.gift_active()
+            || self.mind.market.engaged()
+            || matches!(
+                self.plan.owner(),
+                Some(plan::Owner::Bank | plan::Owner::Call)
+            )
+            || !self.plan.idle() && matches!(self.goal, Goal::Portal(_))
     }
 
     fn committed(&self, v: &PlayerView) -> bool {

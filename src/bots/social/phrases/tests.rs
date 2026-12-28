@@ -72,6 +72,8 @@ fn people_are_understood_however_they_put_it() {
         ("no", Refuse),
         ("yes pls", Accept),
         ("k", Accept),
+        ("wat r you selling?", AskOffer),
+        ("how much for the robe", AskOffer),
     ] {
         assert_eq!(understand(text), Some(meaning), "{text}");
     }

@@ -19,6 +19,9 @@ const RUNS: &[(u16, i32)] = &[
     (0x730, 0xaea),
     (crate::dungeon::tomb::PORTAL, 0xae9),
 ];
+/// How long a caller holds the door for someone who said they were coming.
+/// Dungeon portals close after 30 seconds, some of which have already passed.
+const HOLD_MS: u64 = 20_000;
 /// One train caller is enough for a Realm.
 const TRAIN_QUIET_MS: u64 = 900_000;
 
@@ -52,6 +55,8 @@ pub(super) struct Calls {
     seen: VecDeque<Seen>,
     opportunity: Option<Opportunity>,
     answering: Option<(i32, u16, u64)>,
+    /// The person this caller holds the door for.
+    guest: Option<i32>,
     /// The world where someone called the train, and until when that is enough.
     train: Option<(i32, u64)>,
     pub(super) last: Option<serde_json::Value>,
@@ -114,6 +119,99 @@ impl Brain {
         }
         let voice = &mut self.mind.social.voice;
         Some(voice.say(meaning, self.profile.identity, None, None, &mut self.rng))
+    }
+
+    /// "wait im coming" keeps a caller at its portal, and "nvm" sends it in.
+    pub(super) fn hold_door(
+        &mut self,
+        actor: i32,
+        text: &str,
+        v: &PlayerView,
+        society: &adventures::Society,
+    ) -> bool {
+        let Some((portal, until)) = self.portal else {
+            return false;
+        };
+        let person = |m: &&crate::world::view::PlayerMarker| {
+            m.id == actor && m.id != v.session.player && !society.inhabitant(m.account)
+        };
+        if until == u64::MAX || v.time_ms >= until || !v.player_markers.iter().any(|m| person(&m)) {
+            return false;
+        }
+        let me = self.mind.market.name.as_str();
+        let words = phrases::addressed(text, me).unwrap_or_else(|| text.to_owned());
+        match phrases::understand(&words) {
+            Some(Meaning::Coming | Meaning::WaitHere) => {
+                let hasty = self.profile.role == persona::Role::Rusher;
+                let hold = if hasty { HOLD_MS / 2 } else { HOLD_MS };
+                self.portal = Some((portal, v.time_ms + hold));
+                let lines = if hasty {
+                    ["hurry", "hurry up", "10 sec"]
+                } else {
+                    ["k", "k waiting", "ok hurry"]
+                };
+                self.remark(v, &lines);
+                self.calls.guest = Some(actor);
+                tracing::info!(
+                    player = v.session.player,
+                    guest = actor,
+                    portal,
+                    hold,
+                    "dungeon door held for a person"
+                );
+            }
+            Some(Meaning::Release) if self.calls.guest == Some(actor) => {
+                self.enter_now(v, "guest_changed_mind")
+            }
+            _ => return false,
+        }
+        true
+    }
+    pub(super) fn holding_door(&self) -> bool {
+        self.calls.guest.is_some()
+    }
+    fn remark(&mut self, v: &PlayerView, lines: &[&str]) {
+        let line = lines[self.rng.gen_range(0..lines.len())];
+        let shouts = phrases::Habits::of(self.profile.identity).shouts;
+        let line = if shouts {
+            line.to_uppercase()
+        } else {
+            line.into()
+        };
+        self.remark = Some((line, v.time_ms + 5000));
+    }
+    fn enter_now(&mut self, v: &PlayerView, reason: &'static str) {
+        self.calls.guest = None;
+        self.stop_chatting(v.elapsed_ms);
+        if let Some((_, until)) = &mut self.portal {
+            *until = v.time_ms;
+        }
+        tracing::info!(
+            player = v.session.player,
+            reason,
+            "dungeon door no longer held"
+        );
+    }
+    pub(super) fn meet_guest(&mut self, v: &PlayerView) {
+        let (Some(guest), Some((portal, until))) = (self.calls.guest, self.portal) else {
+            return;
+        };
+        if !v.objects.iter().any(|o| o.id == portal && o.usable) {
+            self.enter_now(v, "door_closed");
+            self.remark(v, &["it closed", "aw it closed", "too late it closed"]);
+            return;
+        }
+        match v.player_markers.iter().find(|m| m.id == guest) {
+            None => self.enter_now(v, "guest_left"),
+            Some(m) if m.position.distance(v.position) <= 4. => {
+                self.enter_now(v, "guest_arrived");
+                self.remark(v, &["go", "lets go", "k go"]);
+            }
+            Some(_) if v.time_ms >= until => {
+                self.enter_now(v, "guest_late");
+            }
+            Some(_) => {}
+        }
     }
 
     pub(super) fn answering(&self, v: &PlayerView, portal: u16) -> bool {

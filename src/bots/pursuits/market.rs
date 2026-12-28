@@ -653,6 +653,10 @@ impl Market {
             .as_ref()
             .is_some_and(|vault| vault.contains(&i32::from(kind)))
     }
+    /// What this player gives and wants on the current visit, once it has settled on that.
+    pub(in crate::bots) fn offer(&self) -> Option<&[Goods; 2]> {
+        self.session.as_ref().and(self.quote.as_ref())
+    }
     pub(in crate::bots) fn locked(&self) -> bool {
         self.reserved_bargain() || self.incoming.is_some() || self.trade.is_some()
     }

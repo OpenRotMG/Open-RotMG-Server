@@ -160,6 +160,11 @@ async fn review_enter_revision_race_cancels_call_and_dialogue_before_text_or_soc
         reply: "Peer, pc?".into(),
     };
     let ready = typed(&app, &mut brain, Source::Dialogue, &reply.reply).await;
+    let slow = dialogue::Request {
+        created: std::time::Instant::now() - Duration::from_secs(16),
+        ..request.clone()
+    };
+    brain.validate_dialogue(&slow, &reply, &ready).unwrap();
     let action = swap(&ready);
     assert!(
         server::inventory(&app, id, move |w| w.autonomous_action(id, action))
@@ -182,6 +187,8 @@ async fn review_enter_revision_race_cancels_call_and_dialogue_before_text_or_soc
         )
     };
     brain.close_composition(&app, false).await.unwrap();
+    let late = brain.validate_dialogue(&slow, &reply, &ready).unwrap_err();
+    assert_eq!(late.to_string(), "response_expired", "not typed yet");
     for player in [id, peer] {
         lifecycle::finalize(&app, player, CloseReason::Controller)
             .unwrap()
@@ -544,4 +551,307 @@ async fn aftermath_request_composition_publishes_only_current_missing_own_goal()
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_private_message_gets_a_private_answer_that_remembers_the_sender() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let (_owner, id, _output, mut brain) = tests::actor(&app, "teller", "Trader", [-1; 8]).await;
+    let (_peer_owner, peer, mut heard, _) = tests::actor(&app, "asker", "Peer", [-1; 8]).await;
+    let view = step(&app, id).await;
+    let (_, account, class, level) = (app.world.directory(|d| Ok(d.online("Peer"))).await)
+        .unwrap()
+        .unwrap();
+    let asker = conversation::Peer {
+        id: peer,
+        account,
+        name: "Peer".into(),
+        class,
+        level,
+        near: false,
+    };
+    let request = brain
+        .whisper_request("do i know u", &asker, &view, &app.content, true)
+        .unwrap();
+    let answer = request.answer.unwrap().reply;
+    assert_eq!(answer.to_lowercase(), "we did a dungeon together");
+    while heard.try_recv().is_ok() {}
+    brain
+        .whisper(&app, &view, "Peer", answer.clone())
+        .await
+        .unwrap();
+    let packet = heard.try_recv().unwrap();
+    assert_eq!(
+        conversation::whispered(&packet, "Peer").unwrap(),
+        Some(("Trader".into(), answer))
+    );
+    let follow_up = brain
+        .whisper_request("lol which one", &asker, &view, &app.content, true)
+        .unwrap();
+    let scene = &follow_up.payload["scene"]["messages"];
+    assert_eq!(scene[1]["content"], "Peer: do i know u");
+    assert_eq!(scene[2]["role"], "assistant");
+    for player in [id, peer] {
+        lifecycle::finalize(&app, player, CloseReason::Controller)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let (_owner, id, _output, mut brain) = tests::actor(&app, "fighter", "Trader", [-1; 8]).await;
+    let (_peer_owner, peer, mut heard, _) = tests::actor(&app, "asker", "Peer", [-1; 8]).await;
+    let mut view = step(&app, id).await;
+    brain.holiday.humans = [peer].into();
+    let account = view.objects.iter().find(|o| o.id == peer).unwrap();
+    let account = account.account.unwrap();
+    let say = |brain: &mut Brain, view: &PlayerView, text: &str, seconds| {
+        let mut out = wire::Writer::new();
+        out.utf("Peer").i32(peer).i32(0).u8(5).utf("");
+        out.utf(text).utf("");
+        let packet = Packet {
+            id: wire::TEXT,
+            body: out.0,
+        };
+        let mut society = app.society.lock().unwrap();
+        let request = brain.dialogue_request(&packet, view, &app.content, &mut society);
+        let mut request = request.unwrap().unwrap();
+        request.created -= Duration::from_secs(seconds);
+        let reply = dialogue::Reply {
+            intent: dialogue::Intent::Talk,
+            reply: "ye".into(),
+        };
+        (request, reply, format!("asked {seconds} s ago"))
+    };
+    let partner = |view: &PlayerView| {
+        let society = app.society.lock().unwrap();
+        society.partner(account, view.elapsed_ms)
+    };
+    let log = dir.join("dropped.log");
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(std::fs::File::create(&log).unwrap()))
+            .finish(),
+    );
+    let logged = |id: &str, reason: &str| {
+        let log = std::fs::read_to_string(&log).unwrap();
+        (log.lines()).any(|l| l.contains(id) && l.contains(&format!("reason=\"{reason}\"")))
+    };
+
+    let mut waiting = Some(say(&mut brain, &view, "Trader u ok", 5));
+    brain.activity = Activity::Survive;
+    assert!(hold_reply(&app, &brain, &mut waiting));
+    answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
+    assert!(waiting.is_some() && brain.draft.is_none(), "danger first");
+    brain.activity = Activity::Adventure;
+    assert!(!hold_reply(&app, &brain, &mut waiting));
+    view.position.x += 20.;
+    answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
+    view = step(&app, id).await;
+    assert!(waiting.is_some() && brain.draft.is_none(), "out of earshot");
+    for _ in 0..40 {
+        answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
+        view = step(&app, id).await;
+        brain.advance_composition(&app, &view).await.unwrap();
+    }
+    assert!(waiting.is_none() && text_sent(&mut heard, id));
+
+    waiting = Some(say(&mut brain, &view, "whats that", 6));
+    let newer = say(&mut brain, &view, "nvm that how do i heal", 0);
+    assert!(outdate_reply(&app, &brain, &mut waiting, &newer.0));
+    assert!(waiting.is_none() && logged("asked 6 s ago", "newer_line"));
+    let messages = newer.0.payload["scene"]["messages"].to_string();
+    assert!(messages.contains("whats that") && messages.contains("how do i heal"));
+    assert_eq!(partner(&view), Some(brain.mind.account));
+
+    waiting = Some(say(&mut brain, &view, "hello", 16));
+    brain.activity = Activity::Survive;
+    assert!(hold_reply(&app, &brain, &mut waiting));
+    assert!(waiting.is_none() && logged("asked 16 s ago", "danger"));
+    assert_eq!(partner(&view), None);
+    drop(_logs);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_public_line_by_a_person_is_logged_without_its_words() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let (_owner, person, _output, _) = tests::actor(&app, "asker", "Asker", [-1; 8]).await;
+    let (_owner, bot, _heard, _) = tests::actor(&app, "other", "Other", [-1; 8]).await;
+    let log = dir.join("said.log");
+    let file = std::fs::File::create(&log).unwrap();
+    let now = app.world.clock.now();
+    app.world
+        .in_world(-2)
+        .call(move |w| {
+            w.players.get_mut(&person).unwrap().controller = crate::world::Controller::Human;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    app.world
+        .directory(move |d| {
+            let _logs = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .with_ansi(false)
+                    .with_writer(std::sync::Mutex::new(file))
+                    .finish(),
+            );
+            let secret = [
+                "/tell Other secret",
+                "/t Other secret",
+                "/g secret",
+                " /yell secret",
+                "/password secret",
+            ];
+            for (n, text) in secret.into_iter().enumerate() {
+                let sent = d.chat(person, text.into(), now + Duration::from_secs(n as u64));
+                assert_eq!(sent.is_ok(), n != 2 && n != 4, "{text}: {sent:?}");
+            }
+            d.chat(bot, "secret".into(), now)?;
+            d.chat(person, "nice hat".into(), now + Duration::from_secs(9))
+        })
+        .await
+        .unwrap();
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(!logged.contains("secret"), "{logged}");
+    let said: Vec<_> = (logged.lines())
+        .filter(|l| l.contains("person said"))
+        .collect();
+    assert_eq!(said.len(), 1, "{logged}");
+    assert!(!logged.contains("nice hat"), "{logged}");
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A real controller on its way into the Vault is spoken to aloud and in private.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_banking_bot_answers_before_the_vault_and_then_lets_go() {
+    use dialogue::MODEL;
+    use serde_json::json;
+    let (dir, mut app) = server::test_app();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let answer = async || {
+        let call = json!({"intent":"talk","reply":"medusa"}).to_string();
+        axum::Json(
+            json!({"model":MODEL,"choices":[{"finish_reason":"tool_calls","message":{
+            "provider_metadata":{"gateway":{"cost":"0","routing":{"canonicalSlug":MODEL,"finalProvider":"nvidia"}}},
+            "tool_calls":[{"type":"function","function":{"name":"reply_to_player","arguments":call}}]}}]}),
+        )
+    };
+    let provider = axum::Router::new().route("/", axum::routing::post(answer));
+    tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let service = dialogue::Service::new("unused", &endpoint, Duration::from_secs(5)).unwrap();
+    app.dialogue = Some(std::sync::Arc::new(service));
+    app.world.clock.set_paused(true);
+    let (_owner, person, mut heard, _) = tests::actor(&app, "asker", "Rue", [-1; 8]).await;
+    let (_owner, friend, mut told, _) = tests::actor(&app, "friend", "Jo", [-1; 8]).await;
+    let door = app
+        .world
+        .in_world(-2)
+        .call(move |w| {
+            let vault = w.entities.values().find(|e| e.kind == 0x720);
+            let door = vault.context("no Vault portal")?.pos;
+            for player in [person, friend] {
+                w.players.get_mut(&player).unwrap().pos = door;
+            }
+            Ok(door)
+        })
+        .await
+        .unwrap();
+
+    let class = app.content.get(crate::content::WIZARD).unwrap();
+    let mut character = Character::fresh(class).unwrap();
+    character.items[4] = 0xa47;
+    let character = app
+        .store
+        .persona_character(
+            "persona:v1:Banker".into(),
+            vec![character],
+            vec![[-1; 8]],
+            None,
+        )
+        .await
+        .unwrap();
+    let bot = character.account;
+    let mut mind = pursuits::Mind::new(bot);
+    mind.veteran_alt = true;
+    app.store.save_bot_mind(mind).await.unwrap();
+    let profile = Profile {
+        name: "Banker",
+        ..ARCHETYPES[0]
+    };
+    let owner = app.claim(bot).unwrap();
+    launch(
+        &app,
+        profile,
+        character,
+        (-2, Some(door)),
+        None,
+        owner,
+        None,
+    )
+    .await
+    .unwrap();
+    let (asker, received) = (
+        app.world.player_view(person).await.unwrap().session.account,
+        app.world.clock.now(),
+    );
+    app.world
+        .directory(move |d| {
+            d.chat(person, "Banker what killed ur knight".into(), received)?;
+            d.chat(friend, "/tell Banker remember me".into(), received)
+        })
+        .await
+        .unwrap();
+    app.world.clock.set_paused(false);
+    let asked = std::time::Instant::now();
+    let (mut spoken, mut private, mut banked) = (None, None, false);
+    let from_bot = |packet: &Packet| {
+        packet.id == wire::TEXT && Reader::new(&packet.body).utf().unwrap() == "Banker"
+    };
+    while !banked && asked.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        while let Ok(packet) = heard.try_recv() {
+            let body = String::from_utf8_lossy(&packet.body).to_lowercase();
+            if from_bot(&packet) && body.contains("medusa") {
+                spoken.get_or_insert(asked.elapsed());
+            }
+        }
+        while let Ok(packet) = told.try_recv() {
+            if from_bot(&packet) && conversation::whispered(&packet, "Jo").unwrap().is_some() {
+                private.get_or_insert(asked.elapsed());
+            }
+        }
+        banked = app
+            .world
+            .directory(|d| {
+                Ok(d.online("Banker")
+                    .is_some_and(|b| !d.location(b.0).is_ok_and(|w| w == -2)))
+            })
+            .await
+            .unwrap();
+    }
+    assert!(banked, "never banked");
+    assert!(spoken.is_some(), "left in the middle of a talk");
+    let private = private.expect("no private answer");
+    assert!(private >= Duration::from_secs(1), "answered in {private:?}");
+    let now = app.world.player_view(person).await.unwrap().elapsed_ms;
+    let partner = app.society.lock().unwrap().partner(asker, now);
+    assert_eq!(partner, None, "a bot in the Vault still owns the person");
+    app.stop_persona(bot).await.unwrap();
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
 }
