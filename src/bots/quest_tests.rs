@@ -713,6 +713,8 @@ pub(super) fn fixture() -> (Content, PlayerView) {
             layout: None,
             godlands: Arc::default(),
             godland_route: Arc::default(),
+            heroes_left: None,
+            realms: vec![],
             // Godlands sightings anywhere on this small fixture count as the Godlands.
             godland_tiles: Arc::new(
                 (0..128)
@@ -2929,5 +2931,134 @@ fn whoever_waited_in_vain_starts_on_a_boss_that_can_be_worn_down_and_draws_other
         let mut next = Brain::new(ARCHETYPES[1], &v);
         let joins = goal(&mut next, &mut v, 1);
         assert_eq!(joins == Goal::Hunt(2), worn_down, "{kind:#x}: {joins:?}");
+    }
+}
+
+/// A geared level 20 whose arrow points at this hero, in a full Realm.
+fn hero_fixture(kind: u16, position: Pos) -> (Content, PlayerView) {
+    let (c, mut v) = fixture();
+    v.character.level = 20;
+    v.character.items[4] = 0xa22;
+    let hp = c.objects[&kind].hp;
+    let hero = &mut v.objects[0];
+    (hero.kind, hero.hp, hero.max_hp, hero.position) = (kind, hp, hp, position);
+    v.player_markers = (1..=70)
+        .map(|id| PlayerMarker {
+            id: id + 100,
+            account: id,
+            name: format!("P{id}"),
+            position: Pos {
+                x: 50.5 + id as f32,
+                y: 20.5,
+            },
+        })
+        .collect();
+    (c, v)
+}
+
+#[test]
+fn only_geared_players_stand_and_fight_a_last_hero_too_big_to_solo() {
+    for kind in [0x928, 0x91b] {
+        let (c, mut v) = hero_fixture(kind, Pos { x: 10.5, y: 16.5 });
+        for (left, weapon, fights) in [(11, 0xa9e, false), (10, 0xa9e, true), (10, 0xa9d, false)] {
+            v.map.heroes_left = Some(left);
+            v.character.items[0] = weapon;
+            let d = Brain::new(ARCHETYPES[1], &v).decide(&v, &c).unwrap();
+            let shoots = matches!(d.goal, Goal::Fight(2) | Goal::Hunt(2)) && d.aim.is_some();
+            assert_eq!(shoots, fights, "{kind:#x} {left} left: {:?}", d.goal);
+        }
+    }
+}
+
+#[test]
+fn geared_players_head_for_a_nearly_finished_realm_unless_a_train_needs_them() {
+    let (c, mut v) = fixture();
+    v.map.name = "Nexus".into();
+    v.map.template = Some("nexus".into());
+    v.quest = None;
+    v.character.level = 20;
+    v.character.items[4] = 0xa22;
+    let entrance = &mut v.objects[0];
+    (entrance.id, entrance.kind, entrance.usable) = (7, 0x712, true);
+    entrance.name = "Medusa (43/85)".into();
+    entrance.position = Pos { x: 14.5, y: 10.5 };
+    let realm = |portal, y, sign: String, heroes_left, spares| crate::world::view::OpenRealm {
+        portal,
+        position: Pos { x: 10.5, y },
+        sign,
+        heroes_left,
+        spares,
+    };
+    let trip = adventures::Adventure {
+        host: 1,
+        members: vec![],
+        purpose: adventures::Purpose::Experience,
+        until: u64::MAX,
+        finished: false,
+        guest: None,
+    };
+    let mut going = |left, spares, weapon, group: Option<&adventures::Adventure>| {
+        v.map.realms = vec![
+            realm(7, 10.5, "Medusa (43/85)".into(), 50, spares),
+            realm(8, 60.5, "Imp (5/85)".into(), left, true),
+        ];
+        v.character.items[0] = weapon;
+        (1..=70)
+            .filter(|account| {
+                v.session.account = *account;
+                let mut brain = Brain::new(ARCHETYPES[1], &v);
+                brain.group = group.cloned();
+                let portal = brain.realm_portal(&v, &c, &Grid::terrain(&v)).unwrap();
+                portal.is_some_and(|p| p.0 == 8)
+            })
+            .count()
+    };
+    assert_eq!(going(11, true, 0xa9e, None), 0, "many heroes left");
+    let some = going(10, true, 0xa9e, None);
+    assert!((15..=32).contains(&some), "{some} of 70 go");
+    assert_eq!(going(10, false, 0xa9e, None), 0, "the train is small");
+    assert_eq!(going(10, true, 0xa9e, Some(&trip)), 0, "going with others");
+    assert_eq!(going(10, true, 0xa9d, None), 0, "weak gear");
+}
+
+#[test]
+fn a_way_round_is_sought_to_a_last_hero_in_a_tower_nearby() {
+    let (c, mut v) = hero_fixture(0x928, Pos { x: 10.5, y: 25.5 });
+    v.player_markers.clear();
+    v.map.heroes_left = Some(10);
+    let geometry = crate::navigation::Geometry::new(
+        (128, 128),
+        vec![1; 128 * 128],
+        &BTreeMap::from([(1, 1.)]),
+    );
+    let seen = (0..=16).chain(19..=30);
+    let seen = seen.flat_map(|y| (0..=30).map(move |x| (x, y)));
+    v.tiles = Arc::new(crate::navigation::Tiles::new(geometry, seen));
+    let mut brain = Brain::new(ARCHETYPES[0], &v);
+    brain.weigh_rally(&v, &c);
+    let d = adventure(&mut brain, &v, &c);
+    assert_eq!(d.goal, Goal::Hunt(2));
+    assert!(d.movement.is_some_and(|m| m.y > v.position.y));
+    assert!(brain.unreachable.is_empty());
+}
+
+#[test]
+fn a_realms_last_heroes_are_set_off_for_at_once_but_attacked_together() {
+    let far = Pos { x: 10.5, y: 90.5 };
+    for (kind, party) in [(0x928, 3), (0xd5f, 4)] {
+        for (left, sets_off) in [(10, true), (11, false)] {
+            let (c, mut v) = hero_fixture(kind, far);
+            v.player_markers.clear();
+            v.map.heroes_left = Some(left);
+            let mut brain = Brain::new(ARCHETYPES[1], &v);
+            brain.weigh_rally(&v, &c);
+            assert_eq!(brain.rally.joins(2), sets_off, "{kind:#x} {left} left");
+            v.position.y = far.y - 25.;
+            for (present, waits) in [(party - 1, sets_off), (party, false)] {
+                v.player_markers = (1..present).map(|id| marker(id, v.position)).collect();
+                brain.weigh_rally(&v, &c);
+                assert_eq!(brain.rally.holding, waits, "{kind:#x} {left} {present}");
+            }
+        }
     }
 }

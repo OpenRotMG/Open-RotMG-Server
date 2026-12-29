@@ -245,6 +245,19 @@ pub(super) fn vulnerable(enemy: &crate::world::view::VisibleObject) -> bool {
     })
 }
 
+/// One of the last heroes, for a player with the level and gear to help kill it.
+pub(super) fn last_hero(
+    v: &PlayerView,
+    content: &Content,
+    enemy: &crate::world::view::VisibleObject,
+) -> bool {
+    v.map
+        .heroes_left
+        .is_some_and(|left| left <= crate::world::LAST_HEROES)
+        && crate::quest::hero(enemy.kind)
+        && events::equipped(v, content)
+}
+
 pub(super) fn can_fight(
     v: &PlayerView,
     content: &Content,
@@ -256,7 +269,8 @@ pub(super) fn can_fight(
         .values()
         .map(|p| p.max)
         .fold(0, i32::max);
-    let shared_ready = events::shared(v.map.template.as_deref()) && events::equipped(v, content);
+    let shared_ready = events::shared(v.map.template.as_deref()) && events::equipped(v, content)
+        || last_hero(v, content, enemy);
     damage - v.character.stats[3]
         <= (v.character.stats[0] as f32 * if shared_ready { 0.65 } else { 0.4 }) as i32
         // Realm events are crowd fights nobody solos; refusing them left bots shooting only minions.

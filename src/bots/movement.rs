@@ -105,6 +105,8 @@ impl Grid {
             .frontier_tiles()
             .points()
             .filter(|p| reachable.contains(p))
+            // Seen ground behind a wall has a way in somewhere; the nearest edge is only the first to try.
+            .filter(|p| !self.walkable.contains(&tile(target)) || usable(p))
             .min_by(|a, b| {
                 center(*a)
                     .distance(target)

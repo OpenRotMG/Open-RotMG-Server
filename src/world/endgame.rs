@@ -31,6 +31,7 @@ pub(super) struct RealmRecord {
     pub initial_entries: Arc<std::sync::atomic::AtomicUsize>,
     pub enabled: bool,
     liches: Option<usize>,
+    pub(super) shown: Option<(usize, bool)>,
     pub(super) replacement: Option<i32>,
     // Dungeons track the latest Realm without keeping retired predecessors alive.
     pub(super) latest_realm: Arc<AtomicI32>,
@@ -57,6 +58,7 @@ impl RealmRecord {
             initial_entries: Arc::default(),
             enabled: true,
             liches: None,
+            shown: None,
             replacement: None,
             latest_realm,
             castle: None,
@@ -680,6 +682,7 @@ impl Directory {
                     }
                 }
             }
+            world.heroes_left = Some(cycle.remaining.len());
             // Preparation owns its inputs; even closing Realms must run while another loan is pending.
             self.worlds.release_world(origin);
         }
@@ -1784,6 +1787,7 @@ fn pending_event_does_not_block_other_defeats_in_the_realm_cycle() {
     let remaining = &directory.endgame.realms[&-3].cycle.remaining;
     assert!(defeated.iter().all(|id| !remaining.contains(id)));
     assert_eq!(remaining.len(), initial.len() - 1);
+    assert_eq!(world.heroes_left, Some(remaining.len()));
     assert!(
         remaining
             .difference(&initial)

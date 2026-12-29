@@ -126,3 +126,57 @@ fn autonomous_quest_target_keeps_the_selected_arrow_across_a_distance_tie() {
         "a vanished quest cannot be kept"
     );
 }
+
+#[test]
+fn bots_finish_a_realms_last_heroes_where_others_already_are() {
+    let (mut w, player, near, far) = quest_fixture();
+    // Both are the player's level, so only distance and company tell them apart.
+    w.remove_entity(near);
+    let near = w
+        .spawn_entity(0x91f, Pos { x: 20.5, y: 8.5 }, vec![])
+        .unwrap();
+    let mut other = Character::fresh(w.content.get(0x30e).unwrap()).unwrap();
+    (other.account, other.id, other.level) = (2, 2, 10);
+    let other = w.enter(other, None).unwrap();
+    for (id, x) in [(player, 1.5), (other, 60.5)] {
+        let p = w.players.get_mut(&id).unwrap();
+        (p.pos.x, p.controller) = (x, Controller::Autonomous);
+        p.inputs = Some(bot_inputs::Inputs::default());
+    }
+    // One stands by the near hero and one by the far one: a tie, so each keeps the nearer.
+    w.heroes_left = Some(10);
+    assert_eq!(
+        [player, other].map(|id| w.quest_target(id)),
+        [Some(near), Some(far)]
+    );
+    let mut third = Character::fresh(w.content.get(0x30e).unwrap()).unwrap();
+    (third.account, third.id, third.level) = (3, 3, 10);
+    let third = w.enter(third, None).unwrap();
+    let p = w.players.get_mut(&third).unwrap();
+    (p.pos.x, p.controller) = (58.5, Controller::Autonomous);
+    assert_eq!(w.quest_target(player), Some(far), "two are there already");
+    w.heroes_left = Some(11);
+    assert_eq!(w.quest_target(player), Some(near), "many heroes left");
+}
+
+#[test]
+fn a_realm_spares_players_while_a_train_farms_or_after_long_without_one() {
+    let (mut w, ..) = quest_fixture();
+    w.godland_tiles = Arc::new((0..64).flat_map(|x| (0..32).map(move |y| (x, y))).collect());
+    assert!(!w.spares_players(), "a new Realm waits for its train");
+    for id in 2..=5 {
+        let mut ch = Character::fresh(w.content.get(0x30e).unwrap()).unwrap();
+        (ch.account, ch.id) = (id, id);
+        w.enter(ch, None).unwrap();
+    }
+    w.now = 60_000 - 50;
+    w.step();
+    assert!(w.spares_players(), "five farm together");
+    let last = *w.players.keys().last().unwrap();
+    w.players.remove(&last);
+    for (minutes, spares) in [(2, false), (20, false), (21, true)] {
+        w.now = minutes * 60_000 - 50;
+        w.step();
+        assert_eq!(w.spares_players(), spares, "{minutes} min");
+    }
+}

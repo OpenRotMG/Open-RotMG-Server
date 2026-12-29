@@ -37,6 +37,7 @@ impl Brain {
     pub(super) fn realm_portal(
         &mut self,
         v: &PlayerView,
+        content: &Content,
         grid: &Grid,
     ) -> Result<Option<(i32, Pos)>> {
         // The Nexus hedge route can leave sight of a portal before turning back toward it.
@@ -47,6 +48,26 @@ impl Brain {
             && !self.blocked.contains_key(&tile(position))
         {
             return Ok(Some((id, position)));
+        }
+        // Live: most bots saw only the new Realm's entrance on arrival, and the old Realm emptied with ten heroes left.
+        // Whoever goes with others goes where they go.
+        if self.group.is_none() && events::ready(v, content) {
+            let trains_hold = (v.map.realms.iter())
+                .filter(|r| r.heroes_left > crate::world::LAST_HEROES)
+                .all(|r| r.spares);
+            for r in v.map.realms.iter().filter(|_| trains_hold) {
+                let draw = persona::seed(&format!("{}:{}", r.portal, v.session.account));
+                // A third of those fit to help go; the new Realm's Godlands keep the others.
+                if r.heroes_left <= crate::world::LAST_HEROES
+                    && draw.is_multiple_of(3)
+                    && !self.blocked.contains_key(&tile(r.position))
+                {
+                    if self.goal != Goal::Portal(r.portal) {
+                        tracing::info!(account = v.session.account, portal = r.portal, sign = %r.sign, heroes_left = r.heroes_left, "autonomous Realm chosen for its last heroes");
+                    }
+                    return Ok(Some((r.portal, r.position)));
+                }
+            }
         }
         let choices = v
             .objects

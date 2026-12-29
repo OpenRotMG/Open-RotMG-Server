@@ -4,8 +4,6 @@ use super::*;
 
 /// More than this at one boss only empties the Godlands.
 const CROWD: usize = 10;
-/// Small trains get their members killed, so nobody leaves one this size.
-const KEPT_TRAIN: usize = 5;
 /// Whoever is this close has arrived; teleports to them land outside most of the boss's fire.
 const ARRIVED: f32 = 30.;
 /// Whoever is this close is fighting it.
@@ -23,6 +21,7 @@ const SKULL_SHRINE: u16 = 0xd56;
 const CUBE_GOD: u16 = 0xd59;
 const PENTARACT_TOWER: u16 = 0xd5e;
 const PENTARACT: u16 = 0xd5f;
+const GHOST_KING: u16 = 0x928;
 const HERMIT: u16 = 0xd61;
 const GHOST_SHIP: u16 = 0xe37;
 
@@ -33,6 +32,8 @@ fn party(kind: u16) -> usize {
         SKULL_SHRINE | SPHINX | PENTARACT | PENTARACT_TOWER => 4,
         CUBE_GOD => 5,
         HERMIT | LOST_LANDS => 6,
+        // A last hero in its tower.
+        GHOST_KING => 3,
         // Not even nine bots took a tenth of its health.
         GHOST_SHIP => usize::MAX,
         _ => 1,
@@ -84,7 +85,9 @@ impl Brain {
     /// Makes up this player's mind about the event its arrow points at.
     pub(super) fn weigh_rally(&mut self, v: &PlayerView, c: &Content) {
         let Some(boss) = v.objects.iter().find(|o| {
-            v.quest == Some(o.id) && crate::quest::EVENT_BOSSES.contains(&o.kind) && o.hp > 0
+            v.quest == Some(o.id)
+                && (crate::quest::EVENT_BOSSES.contains(&o.kind) || progression::last_hero(v, c, o))
+                && o.hp > 0
         }) else {
             self.rally = Rally::default();
             return;
@@ -136,6 +139,8 @@ impl Brain {
             || quests::hunts_quests(&self.profile)
             || v.character.base_stats[4] >= 50;
         let due = match self.rally.reached {
+            // Who came to this Realm for its last heroes has already made up its mind.
+            _ if progression::last_hero(v, c, boss) => self.rally.seen,
             Some(at) => at + (own * TRICKLE_MS) as u64,
             // The near and the quick are first on the road.
             None => self.rally.seen + (own * distance * if quick { 200. } else { 800. }) as u64,
@@ -143,7 +148,7 @@ impl Brain {
         let kept = |train: crowds::Train| {
             !train.aboard
                 || train.members.len() == 1
-                || train.members.iter().filter(|m| roll(m.0) > own).count() >= KEPT_TRAIN
+                || train.members.iter().filter(|m| roll(m.0) > own).count() >= crate::world::TRAIN
         };
         self.rally.going = v.time_ms >= due
             && there < CROWD

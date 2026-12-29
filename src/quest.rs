@@ -53,6 +53,10 @@ pub fn window(kind: u16) -> (u8, u8) {
         .find(|(k, _, _)| *k == kind)
         .map_or((1, 20), |(_, min, max)| (*min, *max))
 }
+/// Whatever keeps a Realm open, in any of its forms.
+pub fn hero(kind: u16) -> bool {
+    root(kind) || final_root(kind) || crate::endgame::HEROES.contains(&kind)
+}
 pub fn final_root(kind: u16) -> bool {
     matches!(
         kind,

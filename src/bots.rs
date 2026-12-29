@@ -3070,7 +3070,7 @@ impl Brain {
         }
         let peaceful = nearest.is_none_or(|e| e.position.distance(v.position) > 5.);
         let realm = if v.map.template.as_deref() == Some("nexus") && peaceful && health >= 0.75 {
-            self.realm_portal(v, grid)?
+            self.realm_portal(v, content, grid)?
         } else {
             None
         };
@@ -3704,10 +3704,15 @@ impl Brain {
                     None
                 }
                 _ if routed.is_some() => routed,
-                _ => match if matches!(goal, Goal::Hunt(_) | Goal::Venture | Goal::Survey(..)) {
+                _ => match if matches!(
+                    goal,
+                    Goal::Hunt(_) | Goal::Venture | Goal::Survey(..) | Goal::Portal(_)
+                ) {
                     // Live: a teleport cut bots off from ground they had seen, and the hero there had "no route" for five minutes.
                     if v.map.template.as_deref() == Some("realm")
-                        && v.position.distance(destination) >= crate::world::PLAYER_VIEW_RADIUS
+                        // A Ghost King's tower hides the way in from outside.
+                        && (v.position.distance(destination) >= crate::world::PLAYER_VIEW_RADIUS
+                            || Some(&goal) == realm_quest.as_ref())
                         && !grid.reachable(v.position).contains(&tile(destination))
                     {
                         grid.edge_towards(v.position, destination, &mut self.edge)
@@ -3893,7 +3898,10 @@ impl Brain {
                 Some(kept) if kept.0 == goal => kept,
                 _ => (
                     goal.clone(),
-                    v.time_ms + 10_000 + (destination.distance(v.position) * 1000.) as u64,
+                    v.time_ms
+                        // A tower is walked round, not up to.
+                        + if rushing_hero { 70_000 } else { 10_000 }
+                        + (destination.distance(v.position) * 1000.) as u64,
                     destination,
                 ),
             });
