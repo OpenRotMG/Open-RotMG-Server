@@ -10,8 +10,6 @@ fn sample(turn: &Turn, on: Trigger, c: &Content) -> Values {
         (Blank::Need, "att"),
         (Blank::MyNeed, "wis"),
         (Blank::Item, "dhide"),
-        (Blank::Victim, "kadabu"),
-        (Blank::Killer, "medusa"),
         (Blank::Boss, "cube god"),
         (Blank::Drank, "def"),
         (Blank::OldClass, "rogue"),
@@ -30,7 +28,6 @@ fn sample(turn: &Turn, on: Trigger, c: &Content) -> Values {
         Blank::MyMaxed,
         Blank::MyNeedCount,
         Blank::Tier,
-        Blank::VictimLevel,
         Blank::Hp,
         Blank::DrankLeft,
         Blank::OldLevel,
@@ -51,10 +48,6 @@ fn sample(turn: &Turn, on: Trigger, c: &Content) -> Values {
                     .keys()
                     .any(|k| c.objects[k].name.to_lowercase() == *word),
                 Blank::Boss => c.objects.values().any(|o| short(&o.name) == *word),
-                Blank::Killer => (c.objects.values().map(|o| o.name.as_str()))
-                    .chain(c.hazards.values().map(|h| h.name.as_str()))
-                    .chain(["suffocation"])
-                    .any(|name| short(name) == *word),
                 Blank::Need | Blank::MyNeed | Blank::Drank => POTIONS.contains(&word.as_str()),
                 _ => true,
             };
@@ -164,6 +157,10 @@ struct Crowd {
     stage: Stage,
     talkativeness: f32,
     died: bool,
+    /// How well everybody knew whoever dies.
+    bond: usize,
+    /// How many times a bot had to find its own words.
+    asked: usize,
 }
 impl Crowd {
     fn new(size: i32) -> Self {
@@ -184,6 +181,8 @@ impl Crowd {
             stage: Stage::default(),
             talkativeness: 1.,
             died: false,
+            bond: 0,
+            asked: 0,
         };
         crowd.tick();
         crowd
@@ -218,13 +217,27 @@ impl Crowd {
             let me = Speaker {
                 name: Value::Word(format!("bot{}", v.session.account)),
                 talkativeness: self.talkativeness,
+                bond: &|_| self.bond,
                 died: self.died,
             };
-            let calm = calm(v, &self.c);
-            if let Some(line) = self.stage.next(v, &self.c, &me, calm).unwrap() {
-                self.stage.ready(v, &self.c, &line).unwrap();
-                self.stage.said(v, &line);
-                said.push((v.session.account, line));
+            let free = if calm(v, &self.c) {
+                Free::Yes
+            } else {
+                Free::Lull
+            };
+            let (account, now) = (v.session.account, v.elapsed_ms);
+            match self.stage.next(v, &self.c, &me, free).unwrap() {
+                Cue::Say(line, _) => {
+                    self.stage.ready(v, &self.c, &line).unwrap();
+                    self.stage.said(v, &line);
+                    said.push((account, line));
+                }
+                Cue::Think(..) => {
+                    self.asked += 1;
+                    let words = format!("noo {}", self.asked);
+                    self.stage.found(account, Ok((words, 0)), now);
+                }
+                Cue::Nothing | Cue::Later(_) => {}
             }
         }
         said
@@ -264,6 +277,39 @@ fn object(id: i32, kind: u16, position: Pos) -> VisibleObject {
         condition_mask: None,
     }
 }
+impl Crowd {
+    /// Kadabu dies, by the notice everybody in the world reads; `near` or far off.
+    fn death(&mut self, level: i32, near: bool, gear: [i32; 4]) {
+        if near {
+            for v in &mut self.views {
+                let mut victim = object(800, crate::content::WIZARD, v.position);
+                (victim.account, victim.name) = (Some(800), "Kadabu".into());
+                victim.equipped = gear.into();
+                v.objects.push(victim);
+                self.stage.watches.get_mut(&v.session.account).unwrap().near =
+                    Watch::new(v, &self.c).near;
+                v.objects.pop();
+            }
+        }
+        let mut text = wire::Writer::new();
+        text.utf("").i32(-1).i32(-1).u8(0).utf("");
+        text.utf(&format!("Kadabu died at level {level}, killed by Medusa"))
+            .utf("");
+        let packet = Packet {
+            id: wire::TEXT,
+            body: text.0,
+        };
+        for v in &self.views {
+            (self.stage.hear(&packet, v, &BTreeSet::new())).unwrap();
+        }
+    }
+}
+/// Only what the shipped data says about deaths.
+static DEATHS: LazyLock<Vec<Scene>> = LazyLock::new(|| {
+    let mut scenes = parse(include_str!("../../../data/bot-chatter.json")).unwrap();
+    scenes.retain(|s| s.on == Trigger::Death);
+    scenes
+});
 const ATT: i32 = 0xa1f;
 const LOOT: &str = r#"[{"id":"loot","on":"loot","turns":[
     {"by":"opener","say":["{item}"]},
@@ -299,29 +345,10 @@ fn a_looted_potion_starts_one_exchange_and_an_unlooted_one_starts_none() {
 #[test]
 fn every_kind_of_event_is_noticed_with_its_own_facts() {
     type Happen = fn(&mut Crowd);
-    let cases: [(&str, &str, &str, Happen); 10] = [
+    let cases: [(&str, &str, &str, Happen); 9] = [
         ("level_up", "{level}", "15", |crowd| {
             crowd.views[0].character.level = 15;
         }),
-        (
-            "death",
-            "{victim} {victim_level} {killer}",
-            "kadabu 9 medusa",
-            |crowd| {
-                let mut text = wire::Writer::new();
-                text.utf("").i32(-1).i32(-1).u8(0).utf("");
-                text.utf("Kadabu died at level 9, killed by Medusa").utf("");
-                let packet = Packet {
-                    id: wire::TEXT,
-                    body: text.0,
-                };
-                let v = &mut crowd.views[0];
-                crowd.stage.hear(&packet, v, &BTreeSet::new()).unwrap();
-                let mut grave = object(902, 0x724, v.position);
-                grave.name = "Kadabu".into();
-                v.objects.push(grave);
-            },
-        ),
         ("close_call", "{hp}", "40", |crowd| {
             crowd.views[0].character.hp = 40;
             crowd.tick();
@@ -601,4 +628,284 @@ async fn two_bots_type_and_send_an_exchange_a_nearby_player_reads() {
     );
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_death_is_talked_about_by_those_who_saw_it_or_knew_them_and_not_every_time() {
+    const TOP: [i32; 4] = [0xaa2, -1, 0xa95, -1];
+    const NONE: [i32; 4] = [-1; 4];
+    // Out of 200 deaths with three bots around: how many got any line, and how many lines in all.
+    let among = |(size, deaths), level, near, gear, bond, fight: bool| {
+        let (mut some, mut lines) = (0, 0);
+        for n in 0..deaths {
+            let mut crowd = Crowd::new(size);
+            crowd.stage.scenes = &DEATHS;
+            (crowd.talkativeness, crowd.bond) = (0.4, bond);
+            for v in &mut crowd.views {
+                v.elapsed_ms += n * 1_000_000;
+                if fight {
+                    v.objects.push(object(901, 0x678, v.position));
+                }
+            }
+            crowd.tick();
+            crowd.death(level, near, gear);
+            let said = crowd.run(60);
+            some += usize::from(!said.is_empty());
+            lines += said.len();
+        }
+        println!(
+            "level {level}, near {near}, bond {bond}, fight {fight}: {some} talked about, {lines} lines"
+        );
+        (some, lines)
+    };
+    let talked = |level, near, gear, bond, fight| among((3, 200), level, near, gear, bond, fight);
+    let nobody = talked(19, false, NONE, 0, false);
+    assert_eq!(nobody, (0, 0), "a stranger's death far away");
+    // Everybody in a Realm reads that a level 20 died.
+    let read = among((50, 60), 20, false, NONE, 0, false);
+    assert!(
+        (8..=30).contains(&read.0) && read.1 < read.0 * 2,
+        "{read:?}"
+    );
+    let beginner = talked(3, true, NONE, 0, false);
+    let veteran = talked(20, true, NONE, 0, false);
+    let geared = talked(20, true, TOP, 0, false);
+    let friend = talked(20, true, NONE, 2, false);
+    let afar = talked(20, false, NONE, 2, false);
+    let fight = talked(20, true, NONE, 0, true);
+    assert!((20..90).contains(&beginner.0), "{beginner:?}");
+    assert!(beginner.0 < veteran.0 && veteran.0 < geared.0 && veteran.0 < friend.0);
+    assert!(friend.0 < 200, "even a friend's death can pass in silence");
+    assert!(afar.0 > 100 && fight.0 > 60, "{afar:?} {fight:?}");
+    assert!(geared.1 > geared.0 * 5 / 4, "some are answered");
+    assert!(friend.1 < friend.0 * 3, "no chorus");
+}
+
+#[test]
+fn a_realm_talks_about_one_death_every_two_minutes_at_most() {
+    let mut crowd = Crowd::new(6);
+    crowd.stage.scenes = &DEATHS;
+    crowd.bond = 3;
+    let mut talks = Vec::new();
+    for second in 0..3600 {
+        if second % 15 == 0 {
+            crowd.death(20, true, [-1; 4]);
+        }
+        let said = crowd.run(1);
+        if !said.is_empty() && talks.last().is_none_or(|last| second > last + 30) {
+            talks.push(second);
+        }
+    }
+    println!(
+        "{} talks in an hour of a death every 15 s, {} model requests",
+        talks.len(),
+        crowd.asked
+    );
+    assert!((10..=30).contains(&talks.len()), "{talks:?}");
+    assert!(talks.windows(2).all(|t| t[1] - t[0] >= 120), "{talks:?}");
+    assert!(crowd.asked < 100, "{}", crowd.asked);
+}
+
+#[tokio::test]
+async fn bots_beside_a_death_find_their_own_words_in_what_they_saw_and_heard() {
+    use axum::{Json, Router, routing::post};
+    use serde_json::json;
+    let (dir, mut app) = crate::server::test_app();
+    app.world.clock.set_paused(true);
+    let (_a, first, mut heard, one) = actor(&app, "mourner-a", "Biceps", [-1; 8]).await;
+    let (_b, second, _out, two) = actor(&app, "mourner-b", "Triceps", [-1; 8]).await;
+    let (_c, third, _other, victim) = actor(&app, "mourner-c", "Kadabu", [-1; 8]).await;
+    let mut brains = [one, two];
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let provider = Router::new().route(
+        "/",
+        post({
+            let prompts = prompts.clone();
+            move |Json(body): Json<serde_json::Value>| {
+                let mut prompts = prompts.lock().unwrap();
+                prompts.push(body["messages"].to_string());
+                let reply = format!("noo {}", prompts.len());
+                let call = json!({"intent":"talk","reply":reply}).to_string();
+                async move {
+                    Json(json!({"model":dialogue::MODEL,"choices":[{"finish_reason":"tool_calls","message":{
+                        "provider_metadata":{"gateway":{"cost":"0","routing":{"canonicalSlug":dialogue::MODEL,"finalProvider":"nvidia"}}},
+                        "tool_calls":[{"type":"function","function":{"name":"reply_to_player","arguments":call}}]}}]}))
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    app.dialogue = Some(Arc::new(
+        dialogue::Service::new("unused", &endpoint, std::time::Duration::from_secs(5)).unwrap(),
+    ));
+    app.society.lock().unwrap().chatter.scenes = Box::leak(
+        parse(r#"[{"id":"mourning","on":"death","turns":[{"by":"opener"},{"by":"other"}]}]"#)
+            .unwrap()
+            .into_boxed_slice(),
+    );
+    let chatty = (0..)
+        .map(|n| format!("chatty{n}"))
+        .find(|name| talkativeness(name) == 1.)
+        .unwrap();
+    let chatty: &'static str = chatty.leak();
+    let peer = victim.mind.account;
+    for brain in &mut brains {
+        brain.profile.identity = chatty;
+        let view = app.world.player_view(brain.session.1).await.unwrap();
+        for moment in [
+            social::Interaction::Talked,
+            social::Interaction::BeatBoss,
+            social::Interaction::Adventured,
+        ] {
+            (brain.mind.social).remember(&view, peer, "Kadabu".into(), moment, 0);
+        }
+    }
+    let nothing = Decision {
+        goal: Goal::Wait,
+        movement: None,
+        aim: None,
+        item: None,
+        journey: None,
+        chat: None,
+    };
+    let mut lines = Vec::new();
+    for tick in 0..1500 {
+        let views = app
+            .world
+            .directory(move |d| {
+                d.tick += 1;
+                let w = d.worlds.get_mut(&-2).unwrap();
+                w.step();
+                let spot = w.players[&first].pos;
+                for id in [second, third] {
+                    let away = if id == third && tick > 5 { 18. } else { 0. };
+                    w.players.get_mut(&id).unwrap().pos.x = spot.x + away;
+                    w.players.get_mut(&id).unwrap().pos.y = spot.y;
+                }
+                Ok([d.player_view(first)?, d.player_view(second)?])
+            })
+            .await
+            .unwrap();
+        if tick == 6 {
+            let mut text = wire::Writer::new();
+            text.utf("").i32(-1).i32(-1).u8(0).utf("");
+            text.utf("Kadabu died at level 20, killed by Medusa")
+                .utf("");
+            let packet = Packet {
+                id: wire::TEXT,
+                body: text.0,
+            };
+            for view in &views {
+                let mut society = app.society.lock().unwrap();
+                (society.chatter.hear(&packet, view, &BTreeSet::new())).unwrap();
+            }
+        }
+        for (view, brain) in views.iter().zip(&mut brains) {
+            brain.advance_composition(&app, view).await.unwrap();
+            perform(&app, brain, view, &nothing, true).await.unwrap();
+        }
+        while let Ok(packet) = heard.try_recv() {
+            if packet.id == wire::TEXT {
+                let mut r = Reader::new(&packet.body);
+                let name = r.utf().unwrap();
+                r.i32().unwrap();
+                r.i32().unwrap();
+                r.u8().unwrap();
+                r.utf().unwrap();
+                let text = r.utf().unwrap();
+                if name == "Biceps" || name == "Triceps" {
+                    lines.push((tick as f32 / 20., name, text.to_lowercase()));
+                }
+            }
+        }
+        // The provider answers in real time.
+        if !prompts.lock().unwrap().is_empty() && lines.len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+    println!(
+        "{lines:?}\n{:?}",
+        app.society.lock().unwrap().chatter.counts
+    );
+    let prompts = prompts.lock().unwrap();
+    assert_eq!((lines.len(), prompts.len()), (2, 2), "{prompts:#?}");
+    assert_eq!(
+        (lines[0].2.as_str(), lines[1].2.as_str()),
+        ("noo 1", "noo 2")
+    );
+    assert_ne!(lines[0].1, lines[1].1);
+    assert!(
+        lines[0].0 > 1.5 && lines[1].0 > lines[0].0 + 1.5,
+        "{lines:?}"
+    );
+    let prompts: Vec<_> = prompts.iter().map(|p| p.replace("NOO", "noo")).collect();
+    for prompt in &prompts {
+        for fact in [
+            "Kadabu died at level 20, killed by Medusa",
+            "You were close by. Kadabu was a Wizard wearing",
+            "we went on a run together",
+        ] {
+            assert!(prompt.contains(fact), "{fact}: {prompt}");
+        }
+        assert!(!prompt.contains("Medusa is still right here"));
+    }
+    let answer = format!("{}: noo 1", lines[0].1);
+    assert!(prompts[1].contains(&answer) && !prompts[0].contains("noo 1"));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn words_for_a_death_are_short_and_new() {
+    let mut crowd = Crowd::new(1);
+    crowd.stage.scenes = &DEATHS;
+    crowd.bond = 3;
+    let long = "omg that is so sad he was the best player i ever saw";
+    for (words, reason) in [
+        ("rip", None),
+        ("rip", Some("said_before")),
+        (long, Some("too_long")),
+    ] {
+        crowd.stage.mourned.clear();
+        while crowd.stage.playing.is_empty() {
+            crowd.death(20, true, [-1; 4]);
+            crowd.tick();
+        }
+        let now = crowd.views[0].elapsed_ms;
+        crowd.stage.found(1, Ok((words.into(), 0)), now);
+        if let Some(reason) = reason {
+            assert_eq!(crowd.stage.counts.get(reason), Some(&1), "{words}");
+            assert!(crowd.stage.playing.is_empty());
+        } else {
+            while !crowd.stage.playing.is_empty() {
+                crowd.tick();
+            }
+        }
+    }
+}
+
+#[test]
+fn overlapping_notices_never_lend_a_stranger_someone_elses_gear_or_reply() {
+    let mut crowd = Crowd::new(1);
+    crowd.stage.scenes = &DEATHS;
+    crowd.bond = 3;
+    crowd.death(20, true, [0xaa2, -1, 0xa95, -1]);
+    let notice = crate::world::chat::chat_info("Rue died at level 3, killed by Snake");
+    crowd
+        .stage
+        .hear(&notice, &crowd.views[0], &BTreeSet::new())
+        .unwrap();
+    crowd.tick();
+    let who = crowd.stage.watches[&1].death.as_ref().unwrap();
+    assert_eq!(who.victim, "Kadabu");
+    assert!(who.seen.is_some());
+    crowd.bond = 0;
+    crowd
+        .stage
+        .hear(&notice, &crowd.views[0], &BTreeSet::new())
+        .unwrap();
+    assert!(crowd.run(20).is_empty());
+    assert_eq!(crowd.asked, 0);
 }

@@ -774,6 +774,10 @@ async fn accompany_guest(app: &App, brain: &mut Brain, view: &PlayerView) -> Res
         brain.calls.guest = None;
         brain.portal = None;
     }
+    // A death gets its own words, from whoever saw it.
+    if word.lines.is_empty() {
+        return Ok(());
+    }
     let near = |o: &crate::world::view::VisibleObject| {
         o.account == Some(guest) && o.position.distance(view.position) <= 12.
     };

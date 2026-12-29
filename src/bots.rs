@@ -392,6 +392,8 @@ struct Brain {
     /// Since when each person has stayed close by.
     company: BTreeMap<i32, u64>,
     bonds: social::Bonds,
+    /// The words it is looking for after a death.
+    mourning: Option<dialogue::Pending>,
     invitation_until: u64,
     next_decision: u64,
     recover_until: u64,
@@ -521,6 +523,7 @@ impl Brain {
             remark: None,
             company: BTreeMap::new(),
             bonds: social::Bonds::default(),
+            mourning: None,
             invitation_until: 0,
             next_decision: view.tick + seed % profile.reaction,
             recover_until: 0,

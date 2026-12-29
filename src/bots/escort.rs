@@ -109,7 +109,7 @@ impl Brain {
             })
         };
         if escort.died {
-            return over("person_died", &["rip", "noo rip", "aw rip"]);
+            return over("person_died", &[]);
         }
         if now - escort.started > OUTING_MS && !Self::in_dungeon(v) {
             return over("outing_over", &["gtg gg", "gg gtg", "k gtg was fun"]);

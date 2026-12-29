@@ -233,6 +233,16 @@ fn typing(profile: &Profile) -> String {
     style
 }
 
+/// A line this player typed earlier, the way the model made it.
+fn own_line(n: usize, line: &str) -> [serde_json::Value; 2] {
+    let call = serde_json::json!({"intent":Intent::Talk,"reply":line}).to_string();
+    [
+        serde_json::json!({"role":"assistant","content":null,"tool_calls":[
+            {"id":format!("c{n}"),"type":"function","function":{"name":"reply_to_player","arguments":call}}]}),
+        serde_json::json!({"role":"tool","tool_call_id":format!("c{n}"),"content":"sent"}),
+    ]
+}
+
 /// The usual answers where wording must not change what is meant.
 fn answers(intent: Intent, meaning: Meaning) -> &'static [&'static str] {
     match (intent, meaning) {
@@ -568,10 +578,7 @@ impl Brain {
         });
         for (n, (own, line)) in turns.enumerate() {
             if *own {
-                let call = serde_json::json!({"intent":Intent::Talk,"reply":line}).to_string();
-                messages.push(serde_json::json!({"role":"assistant","content":null,"tool_calls":[
-                    {"id":format!("c{n}"),"type":"function","function":{"name":"reply_to_player","arguments":call}}]}));
-                messages.push(serde_json::json!({"role":"tool","tool_call_id":format!("c{n}"),"content":"sent"}));
+                messages.extend(own_line(n, line));
                 said.push(line.as_str());
                 continue;
             }
@@ -597,6 +604,93 @@ impl Brain {
             None => messages.push(serde_json::json!({"role":"user","content":choices})),
         }
         Ok(serde_json::json!({"messages":messages,"said":said}))
+    }
+    /// Asks for this player's own reaction to a death, from what it knows of it and what was said about it since.
+    pub(super) fn mourning_request(
+        &mut self,
+        v: &PlayerView,
+        content: &Content,
+        death: &chatter::Death,
+        said: &[(i32, String)],
+        wait: u64,
+    ) -> Result<dialogue::Request> {
+        let chatter::Death {
+            victim,
+            level,
+            killer,
+            ..
+        } = death;
+        let notice = format!("{victim} died at level {level}, killed by {killer}");
+        let mut facts = format!(
+            "You: {}, level {} {}, playing right now.\nTyping style: {}.\n",
+            self.mind.market.name,
+            v.character.level,
+            content.get(v.character.class)?.name,
+            typing(&self.profile)
+        );
+        facts += &format!(
+            "The game just told everyone here: {notice}. A dead character is gone for good, with all it carried.\n"
+        );
+        if let Some((class, gear)) = &death.seen {
+            let gear = gear.iter().filter_map(|k| u16::try_from(*k).ok());
+            let gear = gear.map(|k| content.get(k).map(|o| o.name.as_str()));
+            facts += &format!(
+                "You were close by. {victim} was a {} wearing {}.\n",
+                content.get(*class)?.name,
+                gear.collect::<Result<Vec<_>>>()?.join(", ")
+            );
+        } else {
+            facts += "You were somewhere else and did not see it.\n";
+        }
+        let known = self.mind.social.episodes.iter().find(|e| &e.name == victim);
+        let mut memories = known.map_or(vec![], |e| self.memories(e.account, false));
+        memories.retain(|m| *m != "i saw u die");
+        let company = (self.group.iter())
+            .flat_map(|g| &g.members)
+            .any(|m| &m.name == victim);
+        if company {
+            memories.push("we were playing together just now");
+        }
+        facts += &if memories.is_empty() {
+            format!("You don't know {victim}.\n")
+        } else {
+            format!(
+                "You remember, with \"u\" for {victim}: {}.\n",
+                memories.join("; ")
+            )
+        };
+        facts += "Say to everyone, in one to six words, what comes to your mind about this death: shock, pity, a question, a warning or a short laugh, seldom just \"rip\". \
+            If others already said something, answer that. Never be cruel, and don't talk about yourself. \
+            You know nothing about how it happened, or about them, except what is written here: never claim to have seen, done or known more.\n";
+        let mut messages = vec![serde_json::json!({"role":"user","content":facts})];
+        let mut heard = format!("(The game to everyone: {notice})");
+        for (n, (account, line)) in said.iter().enumerate() {
+            if *account == v.session.account {
+                messages
+                    .push(serde_json::json!({"role":"user","content":std::mem::take(&mut heard)}));
+                messages.extend(own_line(n, line));
+            } else {
+                let name = v.player_markers.iter().find(|m| m.account == *account);
+                let name = name.map_or("someone", |m| m.name.as_str());
+                heard += &format!("\n{name}: {line}");
+            }
+        }
+        heard += "\nPossible choices: talk.";
+        messages.push(serde_json::json!({"role":"user","content":heard.trim_start()}));
+        let lines: Vec<_> = said.iter().map(|(_, line)| line).collect();
+        let message = lines.last().map_or(notice.as_str(), |line| line.as_str());
+        Ok(dialogue::Request {
+            speaker: v.session.player,
+            name: victim.clone(),
+            session: self.session,
+            created: std::time::Instant::now(),
+            heard: self.reads("") + wait,
+            payload: serde_json::json!({"scene":{"messages":messages,"said":lines},
+                "allowed_intents":[Intent::Talk],"automatic":true,"message":message}),
+            plan: None,
+            answer: None,
+            whisper: false,
+        })
     }
     /// Whether this line belongs to a talk between a bot and a person, which is nobody else's cue.
     fn answers_person(&self, v: &PlayerView, actor: i32, society: &adventures::Society) -> bool {
