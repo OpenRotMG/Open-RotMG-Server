@@ -548,6 +548,15 @@ fn only_a_witnessed_entry_picks_a_door_for_a_missing_partner() {
             "{:?}",
             near.journey
         );
+        let (hp, max) = (v.character.hp, v.character.stats[0]);
+        v.character.hp = max * 7 / 10;
+        let hurt = decide(&mut brain, &mut v, &c);
+        assert!(
+            hurt.journey.is_none(),
+            "heals before it follows: {:?}",
+            hurt.goal
+        );
+        v.character.hp = hp;
         v.elapsed_ms += 11_000;
         let expired = decide(&mut brain, &mut v, &c);
         assert!(matches!(expired.goal, Goal::Gather(_)) && expired.journey.is_none());

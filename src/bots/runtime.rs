@@ -76,7 +76,7 @@ async fn decide_before_social(
         &app.content,
     );
     let surviving = brain.activity == Activity::Survive;
-    if surviving {
+    if brain.hands_full() {
         brain.close_composition(app, false).await?;
     }
     if surviving
@@ -109,6 +109,8 @@ async fn decide_before_social(
             brain.mind.market.end_incoming(view);
         }
         pending
+    } else if brain.hands_full() {
+        false
     } else {
         social::life(app, brain, view).await? || social::market(app, brain, view).await?
     };
@@ -289,7 +291,7 @@ async fn public_call(
         brain.close_composition(app, false).await?;
     }
     // Reopening the composer for a queued remark would suppress the retreat or escape just chosen.
-    if brain.draft.is_none() && brain.activity != Activity::Survive {
+    if brain.draft.is_none() && !brain.hands_full() {
         let speech = if idle {
             brain
                 .mind
@@ -488,7 +490,7 @@ fn outdate_reply(
 
 /// Danger comes before typing, but in a Realm it is over in seconds and the person still waits for the answer.
 fn hold_reply(app: &App, brain: &Brain, waiting: &mut Option<ReadyReply>) -> bool {
-    let danger = brain.activity == Activity::Survive;
+    let danger = brain.hands_full();
     let given_up = |(request, _, _): &ReadyReply| {
         request.plan.is_some() || request.created.elapsed() > dialogue::PATIENCE
     };
@@ -533,7 +535,7 @@ async fn answer(
     view: &PlayerView,
     waiting: &mut Option<ReadyReply>,
 ) -> Result<()> {
-    if brain.activity == Activity::Survive {
+    if brain.hands_full() {
         return Ok(());
     }
     let id = view.session.player;
@@ -1562,7 +1564,7 @@ pub(super) async fn launch(
                     } else { None };
                     public_call(&app, &mut brain, &view, &decision).await?;
                     let answering = heard.is_some() || pending.is_some() || ready_reply.is_some();
-                    let free = !answering && !brain.chatting(view.elapsed_ms);
+                    let free = !answering && !brain.chatting(view.elapsed_ms) && !brain.hands_full();
                     chatter::perform(&app, &mut brain, &view, &decision, free).await?;
                     if brain.draft.is_some() {
                         decision.movement = None; decision.aim = None; decision.item = None; decision.journey = None;

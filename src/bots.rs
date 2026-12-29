@@ -290,6 +290,8 @@ struct Brain {
     group: Option<adventures::Adventure>,
     group_lost_since: Option<u64>,
     escort: escort::Escort,
+    /// Something is about to hit this player, or it is drinking or healing right now.
+    pressed: bool,
     crowd: crowds::Crowd,
     offered: Option<adventures::Offer>,
     proposing: bool,
@@ -436,6 +438,7 @@ impl Brain {
             group: None,
             group_lost_since: None,
             escort: escort::Escort::default(),
+            pressed: false,
             crowd: crowds::Crowd::new(profile.knows_minimap),
             offered: None,
             proposing: false,
@@ -1375,6 +1378,7 @@ impl Brain {
         now: u64,
     ) -> Result<(Activity, Decision)> {
         self.mind.events.observe(v);
+        self.pressed = false;
         // People have trades, the Vault and loading screens, so they get more patience.
         let party = social::companions(v, self.group.as_ref());
         if self.group.is_some() && self.guest().is_none() && party.is_empty() {
@@ -1777,6 +1781,9 @@ impl Brain {
                 y: v.position.y,
             });
         }
+        self.pressed = s.threatened
+            || matches!(&decision.item, Some(Action::Use { slot, .. })
+                if content.get(v.character.items[*slot] as u16)?.heal > 0);
         Ok((activity, decision))
     }
     /// Whether this player is just standing there shooting right now, footwork forgotten; the less experienced, the more often.

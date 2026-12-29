@@ -117,6 +117,12 @@ impl Brain {
         None
     }
 
+    /// Typing holds a player still and its potions back. Someone minding company has more to say in a fight, so there it
+    /// dodges and heals first; whoever survives never types.
+    pub(super) fn hands_full(&self) -> bool {
+        let company = self.guest().is_some() || self.holding_door() || self.agreement.is_some();
+        self.activity == Activity::Survive || self.pressed && company
+    }
     /// Who drops out of the outing on a "bye": the person, for all bots with them, or else just this bot.
     pub(super) fn parting(&self, v: &PlayerView, speaker: i32) -> i32 {
         let guest = self.guest().filter(|guest| {
@@ -192,7 +198,7 @@ impl Brain {
                     }
                 }
                 None => {
-                    if let Some((portal, at)) = self.guest_door(v) {
+                    if let Some((portal, at)) = self.guest_door(v).filter(|_| s.health >= 0.75) {
                         d.goal = Goal::Portal(portal);
                         if v.position.distance(at) <= 2. {
                             d.journey = Some(Journey::Portal(portal));
@@ -226,7 +232,8 @@ impl Brain {
         let Some(guest) = self.guest_seen(v) else {
             // Stay at the arrival point while they load instead of taking a second portal.
             choices.retain(|(_, goal, _)| !matches!(goal, Goal::Portal(_)));
-            choices.push(match self.guest_door(v) {
+            // Whoever is hurt heals before following anyone anywhere.
+            choices.push(match self.guest_door(v).filter(|_| s.health >= 0.75) {
                 Some((portal, at))
                     if v.objects.iter().any(|o| {
                         o.id == portal && o.usable && progression::dungeon_ready(v, c, o.kind)
@@ -242,7 +249,8 @@ impl Brain {
         let (id, at) = (guest.id, guest.position);
         let distance = at.distance(v.position);
         let hurt = (v.objects.iter()).any(|o| o.id == id && o.hp > 0 && o.hp * 2 < o.max_hp);
-        if hurt {
+        // Below this a player needs its potions and its distance itself.
+        if hurt && s.health >= 0.65 {
             let foe = (s.enemies.iter())
                 .filter(|e| e.position.distance(at) < 8. && progression::vulnerable(e))
                 .filter(|e| progression::can_fight(v, c, e))
@@ -258,7 +266,6 @@ impl Brain {
                     .filter(|k| **k == HEALTH)
                     .count()
                     > 2
-                && s.health >= 0.6
             {
                 let slot = 4
                     + (v.character.items[4..].iter())
