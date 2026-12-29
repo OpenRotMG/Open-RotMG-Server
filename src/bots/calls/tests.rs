@@ -499,6 +499,37 @@ fn anyone_fit_for_the_dungeon_can_find_a_far_caller_and_everyone_else_says_no_fo
     assert!(b.reachable(&v, &c, snake, far), "or from where snakes live");
 }
 
+/// Live, Dec 29 2026: beginners who can't read the minimap answered "train here" 14 times in three hours.
+#[test]
+fn only_those_fit_for_the_godlands_answer_a_call_from_there() {
+    let accepted = |level, text: &str, minimap| {
+        (1..=30).any(|account| {
+            let (c, mut v, mut b) = sprite_scene(account);
+            v.character.level = level;
+            b.profile.recovery = 0.3;
+            b.profile.companions = 9.;
+            b.crowd.knows_minimap = minimap;
+            for id in 11..=13 {
+                v.player_markers.push(PlayerMarker {
+                    id,
+                    account: 200 + id,
+                    name: format!("Farmer{id}"),
+                    position: v.player_markers[0].position,
+                });
+            }
+            decided(&mut b, &v, &c, text).unwrap().0 == "accepted"
+        })
+    };
+    for text in ["train here", "tp"] {
+        for minimap in [true, false] {
+            for (level, fit) in [(5, false), (13, false), (16, true), (20, true)] {
+                let went = accepted(level, text, minimap);
+                assert_eq!(went, fit, "{text}, level {level}, minimap {minimap}");
+            }
+        }
+    }
+}
+
 #[test]
 fn people_call_dungeons_in_their_own_words_and_bots_do_not() {
     for (text, call) in [

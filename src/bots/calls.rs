@@ -394,11 +394,11 @@ impl Brain {
                 (self.profile.companions >= 6. || self.mind.social.known(caller))
                     && progression::ready(v, c, 0x717)
             }
-            // Fame trains draw ambitious players of any level, not only level 20s.
+            // Fame trains draw ambitious players below level 20 too, once their gear can take the Godlands.
             Activity::Gods | Activity::Demon => {
                 v.map.template.as_deref() == Some("realm")
-                    && (v.character.level == 20 && progression::ready(v, c, 0x718)
-                        || self.ambitious())
+                    && progression::ready(v, c, 0x718)
+                    && (v.character.level == 20 || self.ambitious())
             }
             Activity::Sphinx => v.map.template.as_deref() == Some("realm") && events::ready(v, c),
             Activity::Dungeon(portal) => {
@@ -454,8 +454,14 @@ impl Brain {
     /// on; below level 20 not when that is known to be too much.
     fn reachable(&self, v: &PlayerView, c: &Content, activity: Activity, p: Pos) -> bool {
         let bands = &self.crowd.bands;
+        let fit = progression::ready(v, c, 0x718);
+        if bands::in_godlands(v, p) && !fit {
+            return false;
+        }
         bands.teleportable(v, p)
-            || self.ambitious() && self.crowd.near(v, p) >= 3
+            || self.ambitious()
+                && self.crowd.near(v, p) >= 3
+                && (fit || bands.survivable(v, p))
             || matches!(activity, Activity::Dungeon(portal) if progression::ready(v, c, portal))
                 && (v.character.level >= 20 || bands.survivable(v, p) && !bands::in_godlands(v, p))
     }
