@@ -75,6 +75,15 @@ struct Opportunity {
     /// Leaves it to others until then, and steps in only when too few come.
     reserve: Option<u64>,
 }
+impl Opportunity {
+    /// Public identity, not the claimed activity, authorizes the ordinary target lookup.
+    fn caller<'a>(&self, v: &'a PlayerView) -> Option<&'a crate::world::view::PlayerMarker> {
+        let named = |p: &&crate::world::view::PlayerMarker| {
+            p.id == self.actor && p.account == self.account && p.name == self.name
+        };
+        (v.player_markers.iter().find(named)).filter(|_| self.world == v.session.world)
+    }
+}
 #[derive(Default)]
 pub(super) struct Calls {
     seen: VecDeque<Seen>,
@@ -129,7 +138,7 @@ impl Calls {
                 o.activity,
                 "expired",
                 if o.reserve.is_some() {
-                    "enough_others_went"
+                    "never_ready_and_needed"
                 } else {
                     "world_changed_or_expired"
                 },
@@ -655,8 +664,12 @@ impl Brain {
         } else {
             "ready_interested"
         });
-        // Half of those it suits go at once; the others when that turns out too few.
-        let reserve = (gathers && !keen).then(|| v.elapsed_ms + self.rng.gen_range(1500..3000));
+        // Half of those it suits go at once; the others when that turns out too few, like whoever is hurt or busy.
+        let reserve = if gathers && !keen {
+            Some(v.elapsed_ms + self.rng.gen_range(1500..3000))
+        } else {
+            passing.then_some(v.elapsed_ms)
+        };
         self.calls.opportunity = Some(Opportunity {
             world: v.session.world,
             actor,
@@ -686,21 +699,41 @@ impl Brain {
         }
     }
     /// Shares this player's answers to people's calls, and says something when that fell to it.
-    pub(super) fn own_up(&mut self, v: &PlayerView, society: &mut adventures::Society) {
+    pub(super) fn own_up(
+        &mut self,
+        v: &PlayerView,
+        c: &Content,
+        society: &mut adventures::Society,
+    ) -> Result<()> {
         let (me, now) = (v.session.account, v.elapsed_ms);
         (self.mind.social).keep_pleas(society.pleas.entry(me).or_default());
         let heard = &mut society.refusals;
         for (person, words, answer) in std::mem::take(&mut self.calls.answers) {
             heard.weigh(person, words, (me, answer), now);
         }
-        if let Some(o) = &mut self.calls.opportunity
-            && o.reserve.is_some_and(|at| now >= at)
-            && let Activity::Dungeon(portal) = o.activity
-            && let Some(words) = phrases::dungeon_name(portal)
-            && heard.coming(o.account, words) < COMPANY
-        {
-            o.reserve = None;
-            heard.weigh(o.account, words, (me, refusals::Answer::Coming), now);
+        if let Some(mut o) = self.calls.opportunity.take() {
+            if let Activity::Dungeon(portal) = o.activity
+                && let Some(words) = phrases::dungeon_name(portal)
+                && o.reserve
+                    .is_none_or(|at| now >= at && heard.coming(o.account, words) < COMPANY)
+            {
+                // Only who can set off right now counts as coming, or the hurt would keep the ready at home.
+                let obstacle = self.obstacle(v, c, &o)?;
+                if o.reserve.is_some() && obstacle.is_none() {
+                    o.reserve = None;
+                    heard.weigh(o.account, words, (me, refusals::Answer::Coming), now);
+                    self.calls
+                        .record(v, o.actor, o.activity, "stepped_in", "too_few_coming", None);
+                } else if let Some(reason) = obstacle
+                    && o.reserve.is_none()
+                    && heard.stay(o.account, words, me)
+                {
+                    o.reserve = Some(now);
+                    self.calls
+                        .record(v, o.actor, o.activity, "held_up", reason, None);
+                }
+            }
+            self.calls.opportunity = Some(o);
         }
         if let Some((person, words)) = self.calls.set_off.take()
             && heard.set_off(person, words)
@@ -712,6 +745,28 @@ impl Brain {
         {
             self.remark(v, &[&line]);
         }
+        Ok(())
+    }
+    /// Why this player could not set off for the call right now.
+    fn obstacle(
+        &self,
+        v: &PlayerView,
+        c: &Content,
+        o: &Opportunity,
+    ) -> Result<Option<&'static str>> {
+        const LOST: Option<&str> = Some("identity_safety_or_distance_changed");
+        let Some(caller) = o.caller(v) else {
+            return Ok(LOST);
+        };
+        let beside = caller.position.distance(v.position) <= 7.;
+        if beside && !matches!(o.activity, Activity::Dungeon(_)) {
+            return Ok(LOST);
+        }
+        // Being hurt passes, so it is asked before the ground: only the fit are fit for ground they never saw.
+        Ok(match self.call_rejection(v, c, o.activity, o.account)? {
+            None if !beside && !self.reachable(v, c, o.activity, caller.position) => LOST,
+            rejection => rejection,
+        })
     }
     pub(super) fn just_set_off(&self) -> bool {
         self.calls.set_off.is_some()
@@ -723,26 +778,7 @@ impl Brain {
         };
         let gathers = matches!(o.activity, Activity::Dungeon(_));
         let person = self.mind.market.people.contains(&o.actor);
-        // Public identity, not the claimed activity, authorizes the ordinary target lookup.
-        let target = v
-            .player_markers
-            .iter()
-            .find(|p| p.id == o.actor && p.account == o.account && p.name == o.name);
-        let beside = target.is_some_and(|p| p.position.distance(v.position) <= 7.);
-        let lost = o.world != v.session.world || target.is_none() || beside && !gathers;
-        let rejection = if lost {
-            Some("identity_safety_or_distance_changed")
-        } else {
-            // Being hurt passes, so it is asked before the ground: only the fit are fit for ground they never saw.
-            match self.call_rejection(v, c, o.activity, o.account)? {
-                None if !beside
-                    && !target.is_some_and(|p| self.reachable(v, c, o.activity, p.position)) =>
-                {
-                    Some("identity_safety_or_distance_changed")
-                }
-                rejection => rejection,
-            }
-        };
+        let rejection = self.obstacle(v, c, &o)?;
         let motive = if matches!(o.activity, Activity::Dungeon(_)) || rejection.is_none() {
             self.call_motive(v, c, o.activity)?
         } else {
@@ -774,6 +810,7 @@ impl Brain {
                 self.calls.set_off = phrases::dungeon_name(portal).map(|name| (o.account, name));
             }
         }
+        let beside = (o.caller(v)).is_some_and(|p| p.position.distance(v.position) <= 7.);
         // Beside the caller there is nowhere to teleport; the portal is walked into like any other.
         Ok((!beside).then_some(o.actor))
     }

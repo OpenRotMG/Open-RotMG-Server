@@ -62,6 +62,11 @@ impl Refusals {
         let heard = self.0.get(&(person, words.to_owned()));
         heard.map_or(0, |h| h.coming.len())
     }
+    /// `bot` can't go for now after all; true when others counted on it.
+    pub(super) fn stay(&mut self, person: i32, words: &str, bot: i32) -> bool {
+        let heard = self.0.get_mut(&(person, words.to_owned()));
+        heard.is_some_and(|h| h.coming.remove(&bot))
+    }
     /// True once: the first to set off tells the person.
     pub(super) fn set_off(&mut self, person: i32, words: &str) -> bool {
         let heard = self.0.get_mut(&(person, words.to_owned()));

@@ -318,6 +318,8 @@ struct Brain {
     /// The kept cover wall, its last seen HP and when the attempt expires unless that HP drops.
     breaking: Option<(i32, i32, u64)>,
     loot_crossing: Option<i32>,
+    /// From how near this player set out for each bag it had walked away from, how often since, and when last.
+    loot_starts: BTreeMap<i32, (f32, u32, u64)>,
     /// The rest of the dungeon route being walked.
     trip: Vec<TilePoint>,
     /// The route is taking this player through damaging ground.
@@ -463,6 +465,7 @@ impl Brain {
             unreachable: BTreeMap::new(),
             breaking: None,
             loot_crossing: None,
+            loot_starts: BTreeMap::new(),
             trip: Vec::new(),
             wading: false,
             hazard_movement: None,
@@ -1107,6 +1110,31 @@ impl Brain {
             Some((kept, seen, _)) if kept == id && hp >= seen => {}
             _ => self.breaking = Some((id, hp, v.time_ms + ATTEMPT_MS)),
         }
+    }
+    /// Live: one bot set out for the same bag thousands of times in 50 minutes, each time with a new deadline; a chest whose
+    /// guard comes into view only on the way does that. The third time it is no nearer than before, it lets the bag be.
+    fn gives_up_on(&mut self, v: &PlayerView, bag: i32, at: Pos) -> bool {
+        let distance = at.distance(v.position);
+        (self.loot_starts).retain(|_, (.., last)| v.time_ms.saturating_sub(*last) < 300_000);
+        let (nearest, repeats, last) = self.loot_starts.entry(bag).or_insert((f32::MAX, 0, 0));
+        *last = v.time_ms;
+        if distance + 1. < *nearest {
+            (*nearest, *repeats) = (distance, 0);
+            return false;
+        }
+        *repeats += 1;
+        if *repeats < 3 {
+            return false;
+        }
+        self.loot_starts.remove(&bag);
+        self.unreachable.insert(bag, v.time_ms + 300_000);
+        tracing::info!(
+            player = v.session.player,
+            bag,
+            distance,
+            "autonomous loot never came nearer; set aside"
+        );
+        true
     }
     fn loot_crossing_step(
         &mut self,
@@ -3461,6 +3489,12 @@ impl Brain {
                 if self.agreement.as_ref().is_some_and(|a| a.waiting.is_some()) {
                     return Ok(decision);
                 }
+                continue;
+            }
+            if let Goal::Loot(bag) = goal
+                && matches!(self.goal, Goal::Explore(..) | Goal::Venture)
+                && self.gives_up_on(v, bag, destination)
+            {
                 continue;
             }
             let combat = matches!(goal, Goal::Fight(_) | Goal::Hunt(_));

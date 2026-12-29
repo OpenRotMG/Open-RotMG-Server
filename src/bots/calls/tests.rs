@@ -574,12 +574,18 @@ fn called(
     crowd: &mut [(Content, PlayerView, Brain)],
     seconds: u64,
 ) -> (BTreeSet<i32>, Vec<String>) {
-    let mut society = adventures::Society::default();
-    let (mut gone, mut said) = (BTreeSet::new(), vec![]);
     for (c, v, b) in &mut *crowd {
         b.receive_call(v, c, 3, "GuestObserved", "", "sprite")
             .unwrap();
     }
+    act(crowd, &mut adventures::Society::default(), seconds)
+}
+fn act(
+    crowd: &mut [(Content, PlayerView, Brain)],
+    society: &mut adventures::Society,
+    seconds: u64,
+) -> (BTreeSet<i32>, Vec<String>) {
+    let (mut gone, mut said) = (BTreeSet::new(), vec![]);
     for _ in 0..seconds * 5 {
         for (c, v, b) in &mut *crowd {
             v.elapsed_ms += 200;
@@ -587,11 +593,36 @@ fn called(
             if b.call_target(v, c).unwrap().is_some() {
                 gone.insert(v.session.account);
             }
-            b.own_up(v, &mut society);
+            b.own_up(v, c, society).unwrap();
             said.extend(b.remark.take().map(|(line, _)| line.to_lowercase()));
         }
     }
     (gone, said)
+}
+
+/// Live, Dec 29 2026: 40 hurt bots accepted and 47 stayed in reserve, and two set off in an hour.
+#[test]
+fn the_hurt_do_not_keep_the_ready_at_home_and_join_only_while_there_is_room() {
+    for first in 1..=30 {
+        for (ready, late) in [(3, 0), (1, 1), (0, 2)] {
+            let mut crowd: Vec<_> = (0..ready + 4).map(|n| sprite_scene(first + n)).collect();
+            let hurt = first + ready;
+            for (c, v, b) in &mut crowd {
+                v.character.hp /= if v.session.account < hurt { 1 } else { 2 };
+                b.receive_call(v, c, 3, "GuestObserved", "", "sprite")
+                    .unwrap();
+            }
+            let mut society = adventures::Society::default();
+            let (gone, _) = act(&mut crowd, &mut society, 6);
+            assert!(gone.iter().all(|account| *account < hurt), "hurt: {gone:?}");
+            assert!(gone.len() >= ready.min(2) as usize, "{gone:?} of {ready}");
+            for (_, v, _) in &mut crowd {
+                v.character.hp = v.character.stats[0];
+            }
+            let (healed, _) = act(&mut crowd, &mut society, 10);
+            assert_eq!(healed.len(), late, "{gone:?}, then {healed:?}");
+        }
+    }
 }
 
 #[test]

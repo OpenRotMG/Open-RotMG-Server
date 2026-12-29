@@ -1146,6 +1146,60 @@ fn phoenix_guarded_chest_is_left_until_the_guard_moves_away() {
     }
 }
 
+/// Live, Dec 29 2026: one bot walked to and fro for 50 minutes.
+#[test]
+fn a_chest_whose_guard_shows_up_only_on_the_way_there_is_soon_left_alone() {
+    let (c, mut v) = fixture();
+    v.quest = None;
+    let phoenix = &c.objects[&0x675];
+    let mut guard = v.objects.pop().unwrap();
+    v.objects.push(VisibleObject {
+        id: 3,
+        kind: 0x501,
+        name: c.objects[&0x501].name.clone(),
+        position: center((26, 10)),
+        hp: 0,
+        max_hp: 0,
+        equipped: vec![],
+        contents: vec![0xa22],
+        ..guard
+    });
+    (guard.kind, guard.name) = (phoenix.kind, phoenix.name.clone());
+    // Nothing this player would take on.
+    guard.max_hp = v.character.stats[0] * 50 + 1;
+    guard.hp = guard.max_hp;
+    guard.position = center((31, 10));
+    let mut unseen = Some(guard);
+    for guarded in [true, false] {
+        v.position = center((10, 10));
+        let mut brain = Brain::new(ARCHETYPES[0], &v);
+        // What else there is to see lies the other way.
+        brain.heading = std::f32::consts::PI;
+        let (mut tried, mut collected) = (0, false);
+        for _ in 0..240 {
+            if v.objects.len() == 2 {
+                unseen = v.objects.pop();
+            }
+            let near = v.position.distance(center((31, 10))) < crate::world::PLAYER_VIEW_RADIUS;
+            v.objects.extend(unseen.take_if(|_| guarded && near));
+            v.tick += 5;
+            v.time_ms += 250;
+            v.elapsed_ms += 250;
+            let d = brain.decide(&v, &c).unwrap();
+            tried += u32::from(d.goal == Goal::Loot(3));
+            collected |= matches!(d.item, Some(Action::Swap { from, .. }) if from.object == 3);
+            if let Some(to) = d.movement {
+                let part = (1.2 / v.position.distance(to)).min(1.);
+                v.position.x += (to.x - v.position.x) * part;
+                v.position.y += (to.y - v.position.y) * part;
+            }
+            (brain.goal, brain.destination) = (d.goal, d.movement);
+        }
+        assert_eq!(collected, !guarded);
+        assert!(!guarded || tried < 10, "{tried} in a minute");
+    }
+}
+
 #[test]
 fn a_fight_just_outside_weapon_range_does_not_restart_distant_loot() {
     let (c, mut v) = fixture();

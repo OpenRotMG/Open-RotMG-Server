@@ -1513,7 +1513,7 @@ pub(super) async fn launch(
                         stop_inputs(&app, id).await?;
                         continue;
                     }
-                    brain.own_up(&view, &mut app.society.lock().expect("adventure registry poisoned"));
+                    brain.own_up(&view, &app.content, &mut app.society.lock().expect("adventure registry poisoned"))?;
                     read_at = std::time::Instant::now();
                     if brain.bond(&view, &app.content) { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }
                     // People split one thought over several lines; answer once they stop typing.
