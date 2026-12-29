@@ -119,11 +119,7 @@ impl Brain {
                     && crate::dungeon::DUNGEONS
                         .iter()
                         .any(|(kind, _, _, _)| *kind == p.kind)
-                    && match p.kind {
-                        0x717 | 0x719 | 0x733 | 0x742 => progression::ready(v, content, 0x717),
-                        0x890 | 0x730 | crate::dungeon::tomb::PORTAL => events::ready(v, content),
-                        _ => progression::ready(v, content, 0x718),
-                    }
+                    && progression::dungeon_ready(v, content, p.kind)
             })
             .map(|p| p.id)
             .collect();

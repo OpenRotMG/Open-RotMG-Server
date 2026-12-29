@@ -68,6 +68,13 @@ pub(super) struct Conversation {
     remembered: bool,
 }
 
+pub(super) enum Audience {
+    Public(Option<String>),
+    Private,
+}
+
+pub(super) type Carried = (plan::Plan, escort::Escort, Option<Conversation>);
+
 impl Conversation {
     fn add(slot: &mut Option<Self>, with: (i32, &str), own: bool, text: &str, now: u64) {
         let talk = match slot.take() {
@@ -228,6 +235,9 @@ pub(super) fn typing_time(reply: &str) -> std::time::Duration {
 /// The usual answers where wording must not change what is meant.
 fn answers(intent: Intent, meaning: Meaning) -> &'static [&'static str] {
     match (intent, meaning) {
+        (Intent::Join, _) => &["k", "sweet", "k lets go", "nice", "ya lets go"],
+        (Intent::Decline, _) => &["k", "aw ok", "fine", "np", "ok then"],
+        (Intent::Talk, Meaning::LetsGo) => &["k", "ye", "right behind u"],
         (Intent::Follow, _) => &["omw", "k omw", "coming", "ok", "k", "ya lets go"],
         (Intent::Wait, _) => &["k", "ok", "sure", "k ill wait", "np", "hurry up lol"],
         (Intent::Leave, _) => &["k", "cya", "k cya", "fine", "ok bye", "kk"],
@@ -290,7 +300,7 @@ impl Brain {
     fn plain_answer(
         &mut self,
         text: &str,
-        (v, content, peer): (&PlayerView, &Content, &str),
+        (v, content, (from, peer)): (&PlayerView, &Content, (i32, &str)),
         allowed: &[Intent],
         memories: &[&'static str],
     ) -> Result<Option<dialogue::Reply>> {
@@ -299,8 +309,22 @@ impl Brain {
         let Some(meaning) = phrases::understand(&words) else {
             return Ok(None);
         };
+        let invited = allowed.contains(&Intent::Join);
+        let together = self.guest() == Some(from);
+        // To a bot that only stands there "go" lets it go; to a partner it means both.
+        let go = ["go", "ok go"].contains(&words.trim().to_lowercase().as_str());
+        let meaning = if go && (invited || together) {
+            Meaning::LetsGo
+        } else {
+            meaning
+        };
         let mut intent = match meaning {
-            Meaning::FollowMe => Intent::Follow,
+            Meaning::Accept | Meaning::Coming | Meaning::FollowMe | Meaning::LetsGo if invited => {
+                Intent::Join
+            }
+            Meaning::Refuse | Meaning::Decline | Meaning::Release if invited => Intent::Decline,
+            Meaning::LetsGo if together => Intent::Talk,
+            Meaning::FollowMe | Meaning::LetsGo => Intent::Follow,
             Meaning::WaitHere => Intent::Wait,
             Meaning::Release => Intent::Leave,
             Meaning::WhoAreYou | Meaning::AreYouBot | Meaning::AnyoneReal | Meaning::AskOffer => {
@@ -337,8 +361,11 @@ impl Brain {
         } else {
             answers(intent, meaning)
         };
+        Ok(Some(self.reply(intent, lines)))
+    }
+    fn reply(&mut self, intent: Intent, lines: &[&str]) -> dialogue::Reply {
         let line = lines[self.rng.gen_range(0..lines.len())];
-        Ok(Some(self.typed(intent, line)))
+        self.typed(intent, line)
     }
     fn typed(&self, intent: Intent, line: &str) -> dialogue::Reply {
         let shouts = phrases::Habits::of(self.profile.identity).shouts;
@@ -378,7 +405,7 @@ impl Brain {
         peer: &Peer,
         memories: &[&'static str],
         allowed: &[Intent],
-        extra: Option<String>,
+        audience: Audience,
     ) -> Result<serde_json::Value> {
         let c = &v.character;
         let class = |kind: u16| -> Result<&str> { Ok(content.get(kind)?.name.as_str()) };
@@ -427,6 +454,17 @@ impl Brain {
         if !company.is_empty() {
             facts += &format!("Playing with: {company}.\n");
         }
+        if let Some(group) = self.group.as_ref().filter(|g| !g.finished) {
+            let names: Vec<_> = (group.members.iter())
+                .filter(|m| m.account != v.session.account)
+                .map(|m| m.name.as_str())
+                .collect();
+            facts += &format!(
+                "Agreed: you and {} {}.\n",
+                names.join(", "),
+                group.purpose.describe(content)
+            );
+        }
         if let Some(a) = self
             .agreement
             .as_ref()
@@ -439,13 +477,14 @@ impl Brain {
             };
             facts += &format!("Agreed: you are {what} {}.\n", a.partner);
         }
-        let (talk, private) = [(&self.conversation, false), (&self.whispers, true)]
-            .into_iter()
-            .filter_map(|(talk, private)| talk.as_ref().map(|t| (t, private)))
-            .filter(|(t, _)| t.account == peer.account && t.until > v.elapsed_ms)
-            .max_by_key(|(t, _)| t.until)
-            .unzip();
-        let private = private == Some(true);
+        // A private turn can be newer than the last public one, or share its tick.
+        let (talk, private, extra) = match audience {
+            Audience::Public(extra) => (&self.conversation, false, extra),
+            Audience::Private => (&self.whispers, true, None),
+        };
+        let talk = talk
+            .as_ref()
+            .filter(|t| t.account == peer.account && t.until > v.elapsed_ms);
         facts += &format!(
             "{}: level {} {}{}{}. {}.\n",
             peer.name,
@@ -572,6 +611,26 @@ impl Brain {
     pub(super) fn stop_chatting(&mut self, now: u64) {
         if let Some(talk) = &mut self.conversation {
             talk.until = talk.until.min(now + LULL - ATTENTION);
+        }
+    }
+    /// What this player keeps in mind from one world to the next.
+    pub(super) fn pack(&mut self) -> Carried {
+        (
+            std::mem::take(&mut self.plan),
+            std::mem::take(&mut self.escort),
+            self.conversation.take(),
+        )
+    }
+    pub(super) fn unpack(
+        &mut self,
+        carried: Carried,
+        vault: bool,
+        society: &mut adventures::Society,
+    ) {
+        (self.plan, self.escort, self.conversation) = carried;
+        // Nobody can be answered from inside the Vault, so until then another bot may.
+        if let Some(talk) = self.conversation.as_ref().filter(|_| !vault) {
+            society.resume(talk.account, self.mind.account, talk.until);
         }
     }
     /// Bots nearby are still making up their minds about this person's offer, so nobody comments on it yet.
@@ -714,13 +773,17 @@ impl Brain {
             }
             return Ok(None);
         }
-        let offered = self
-            .offered
-            .clone()
-            .filter(|o| o.until > now && o.to.account == account);
-        let partner = society.partner(account, now);
-        let continued = partner == Some(me) && self.conversing(account, now);
+        let invited =
+            (self.offered.as_ref()).is_some_and(|o| o.until > now && o.to.account == account);
         let distance = peer.position.distance(v.position);
+        // Someone out with bots means the one that asked them, while it can hear.
+        let host = society.host(account).filter(|host| {
+            (v.objects.iter())
+                .any(|p| p.account == Some(*host) && p.position.distance(peer.position) <= 12.)
+                || *host == me && distance <= 12.
+        });
+        let partner = host.or(society.partner(account, now));
+        let continued = partner == Some(me) && (host.is_some() || self.conversing(account, now));
         let to_all = phrases::understand(&line.text) == Some(Meaning::AnyoneReal);
         // Someone talking to nobody in particular gets the closest bot free to stay, unless other people are around.
         let approached = partner.is_none()
@@ -737,7 +800,10 @@ impl Brain {
                             8.
                         }
             });
-        if !named && offered.is_none() && (broadcast(&line.text) || !(continued || approached)) {
+        // "lets do abyss" is a call to everyone, but from someone on an outing it is meant for the others on it.
+        let ours = host == Some(me) && phrases::called_dungeon(&line.text).is_some();
+        let meant = continued || approached;
+        if !named && !invited && !ours && (broadcast(&line.text) || !meant) {
             return Ok(None);
         }
         tracing::info!(
@@ -746,7 +812,7 @@ impl Brain {
             named,
             continued,
             approached,
-            invited = offered.is_some(),
+            invited,
             "bot addressed by a person"
         );
         Conversation::add(
@@ -757,36 +823,55 @@ impl Brain {
             now,
         );
         society.talk(account, me, now + LULL);
-        let (allowed, extra) = if let Some(o) = &offered {
-            (
-                vec![Intent::Join, Intent::Decline, Intent::Talk],
-                Some(format!(
-                    "You asked {} to {}.\n",
-                    peer.name,
-                    o.purpose.description()
-                )),
-            )
+        let name = self.mind.market.name.as_str();
+        let words = phrases::addressed(&line.text, name).unwrap_or_else(|| line.text.clone());
+        let elsewhere = phrases::suggestion(&words)
+            .and_then(adventures::Purpose::suggested)
+            .filter(|_| invited || self.guest() == Some(account));
+        let agreed = elsewhere.filter(|p| p.suits(v, content) && p.public_ready(peer, content));
+        let offered = society.discuss(me, account, agreed, now);
+        let mut extra = None;
+        let mut allowed = if let Some(o) = &offered {
+            let plan = o.purpose.describe(content);
+            extra = Some(format!("You asked {} to {plan}.\n", peer.name));
+            vec![Intent::Join, Intent::Decline, Intent::Talk]
         } else {
             let mut allowed = self.dialogue_allowed(v, &peer.name);
             allowed.push(Intent::Silent);
-            (allowed, None)
+            allowed
         };
         let memories = self.memories(account, society.friend(me, account));
-        let answer = ((named || continued || to_all) && offered.is_none())
-            .then(|| {
-                let around = (v, content, peer.name.as_str());
-                self.plain_answer(&line.text, around, &allowed, &memories)
-            })
-            .transpose()?
-            .flatten();
         let seen = Peer::seen(peer)?;
-        let answer = match answer {
-            None if offered.is_none() => {
-                self.item_answer(&line.text, &seen, (v, content), false)?
+        let answer = if agreed.is_some() && offered.is_some() {
+            Some(self.reply(Intent::Join, answers(Intent::Join, Meaning::Accept)))
+        } else if let Some(purpose) = agreed {
+            society.redirect(me, purpose);
+            Some(self.reply(Intent::Talk, answers(Intent::Join, Meaning::Accept)))
+        } else if elsewhere.is_some() {
+            allowed.retain(|i| *i != Intent::Join);
+            *extra.get_or_insert_default() +=
+                "They want to do something else, but one of you is too weak for that.\n";
+            None
+        } else {
+            let around = (v, content, (account, peer.name.as_str()));
+            let plain = if named || continued || to_all || offered.is_some() {
+                self.plain_answer(&line.text, around, &allowed, &memories)?
+            } else {
+                None
+            };
+            match plain {
+                None => self.item_answer(&line.text, &seen, (v, content), false)?,
+                plain => plain,
             }
-            answer => answer,
         };
-        let scene = self.scene(v, content, &seen, &memories, &allowed, extra)?;
+        let scene = self.scene(
+            v,
+            content,
+            &seen,
+            &memories,
+            &allowed,
+            Audience::Public(extra),
+        )?;
         Ok(Some(dialogue::Request {
             speaker: peer.id,
             name: peer.name.clone(),
@@ -812,7 +897,12 @@ impl Brain {
         let memories = self.memories(peer.account, friend);
         let call = self.private_call(v, content, (peer.account, &peer.name), text)?;
         let answer = match call.map(|line| self.typed(Intent::Talk, &line)) {
-            None => self.plain_answer(text, (v, content, &peer.name), &allowed, &memories)?,
+            None => self.plain_answer(
+                text,
+                (v, content, (peer.account, &peer.name)),
+                &allowed,
+                &memories,
+            )?,
             answer => answer,
         };
         let answer = match answer {
@@ -835,7 +925,7 @@ impl Brain {
                 now,
             );
             serde_json::json!({
-                "scene":self.scene(v, content, peer, &memories, &allowed, None)?,
+                "scene":self.scene(v, content, peer, &memories, &allowed, Audience::Private)?,
                 "allowed_intents":allowed,"message":text})
         };
         Ok(dialogue::Request {
@@ -862,7 +952,7 @@ impl Brain {
         app.world
             .directory(move |d| d.chat(id, line, received))
             .await?;
-        if let Some(talk) = &self.whispers {
+        if let Some(talk) = self.whispers.as_ref().filter(|t| t.name == to) {
             let with = (talk.account, talk.name.clone());
             let with = (with.0, with.1.as_str());
             Conversation::add(&mut self.whispers, with, true, &text, v.elapsed_ms);
@@ -1159,7 +1249,9 @@ mod tests {
             let mut brain = Brain::new(ARCHETYPES[0], v);
             change(&mut brain);
             let peer = Peer::seen(&v.objects[0]).unwrap();
-            let scene = brain.scene(v, &c, &peer, &[], &[], None).unwrap();
+            let scene = brain
+                .scene(v, &c, &peer, &[], &[], Audience::Public(None))
+                .unwrap();
             let free = brain
                 .dialogue_allowed(v, "Rue")
                 .contains(&dialogue::Intent::Follow);
@@ -1170,7 +1262,7 @@ mod tests {
             });
             assert_eq!(free, why.is_none(), "{facts}");
             let allowed = brain.dialogue_allowed(v, "Rue");
-            let answer = brain.plain_answer("wait", (v, &c, "Rue"), &allowed, &[]);
+            let answer = brain.plain_answer("wait", (v, &c, (50, "Rue")), &allowed, &[]);
             let answer = answer.unwrap().unwrap();
             assert_eq!(answer.intent == Intent::Wait, free, "{}", answer.reply);
             assert_eq!(answer.reply.to_lowercase().starts_with("cant i"), !free);
@@ -1188,6 +1280,8 @@ mod tests {
                     purpose: adventures::Purpose::Experience,
                     until: u64::MAX,
                     finished: false,
+                    guest: None,
+                    host: 1,
                 });
             }
         };
@@ -1219,7 +1313,7 @@ mod tests {
         let (c, v) = quest_tests::fixture();
         let mut brain = Brain::new(ARCHETYPES[0], &v);
         for _ in 0..50 {
-            let around = (&v, &c, "Rue");
+            let around = (&v, &c, (50, "Rue"));
             let answer = brain.plain_answer("remember me", around, &[Intent::Talk], &[]);
             let reply = answer.unwrap().unwrap().reply.to_lowercase();
             assert!(
@@ -1245,6 +1339,20 @@ mod tests {
             assert_eq!(facts.contains("somewhere else"), !near, "{facts}");
             assert_eq!(chat(&request).last().unwrap().1, "Rue: where r u");
             assert!(brain.conversation.is_none(), "private words stay private");
+            let public = brain
+                .scene(
+                    &v,
+                    &c,
+                    &peer,
+                    &[],
+                    &[Intent::Invite],
+                    Audience::Public(None),
+                )
+                .unwrap();
+            assert!(
+                !public.to_string().contains("where r u"),
+                "an invitation must not quote a tell"
+            );
         }
     }
 
@@ -1324,9 +1432,16 @@ mod tests {
             let memories = brain.memories(50, false);
             let peer = Peer::seen(&v.objects[0]).unwrap();
             let scene = brain
-                .scene(&v, &c, &peer, &memories, &[Intent::Talk], None)
+                .scene(
+                    &v,
+                    &c,
+                    &peer,
+                    &memories,
+                    &[Intent::Talk],
+                    Audience::Public(None),
+                )
                 .unwrap();
-            let around = (&v, &c, "Rue");
+            let around = (&v, &c, (50, "Rue"));
             let answer = brain.plain_answer("do i know u", around, &[Intent::Talk], &memories);
             (facts(&scene), answer.unwrap().unwrap().reply.to_lowercase())
         };

@@ -26,6 +26,7 @@ pub(in crate::bots) enum Meaning {
     Call(Activity),
     // Only people say these, to a bot they are talking with.
     FollowMe,
+    LetsGo,
     WaitHere,
     Release,
     WhoAreYou,
@@ -203,12 +204,9 @@ const PEOPLE: &[(Meaning, &[&str])] = &[
             "come",
             "ok come",
             "come with me",
-            "come on",
-            "cmon",
-            "lets go",
-            "ok lets go",
         ],
     ),
+    (LetsGo, &["lets go", "ok lets go", "come on", "cmon"]),
     (
         WaitHere,
         &[
@@ -247,6 +245,15 @@ const PEOPLE: &[(Meaning, &[&str])] = &[
             "ok bye",
             "cya",
             "gtg",
+            "ok gtg",
+            "i gtg",
+            "gtg bye",
+            "ok gtg bye",
+            "gtg cya",
+            "bye gtg",
+            "gotta go",
+            "ok gotta go",
+            "i gotta go",
         ],
     ),
     (
@@ -538,6 +545,33 @@ pub(in crate::bots) fn agrees(text: &str) -> bool {
             plain(text).as_str(),
             "deal" | "yes deal" | "fine" | "yes fine" | "yes i got it" | "yes trade" | "trade me"
         )
+}
+
+/// Around the name of a place, these leave a suggestion to go there.
+const SUGGESTING: &[&str] = &[
+    "no", "yes", "but", "maybe", "or", "lets", "how", "what", "about", "bout", "can", "could",
+    "we", "u", "wanna", "want", "to", "rather", "do", "go", "for", "instead", "first", "then",
+    "together", "run", "lol", "im", "id", "i",
+];
+
+/// Where someone wants to go instead: "nah lets do abyss", "gods?".
+pub(in crate::bots) fn suggestion(text: &str) -> Option<Activity> {
+    let line = format!(" {} ", plain(text));
+    let gods = (Activity::Gods, "gods");
+    DUNGEONS
+        .iter()
+        .flat_map(|(portal, names)| names.iter().map(|n| (Activity::Dungeon(*portal), *n)))
+        .chain([gods])
+        .find(|(_, name)| {
+            line.split_once(&format!(" {name} "))
+                .is_some_and(|(before, after)| {
+                    before
+                        .split(' ')
+                        .chain(after.split(' '))
+                        .all(|w| w.is_empty() || SUGGESTING.contains(&w))
+                })
+        })
+        .map(|(activity, _)| activity)
 }
 
 /// The usual line for a meaning bots can say.

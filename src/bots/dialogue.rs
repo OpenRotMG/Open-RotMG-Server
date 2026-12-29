@@ -761,24 +761,6 @@ pub(super) async fn publish(
     v: &PlayerView,
 ) -> Result<bool> {
     brain.validate_dialogue(request, reply, v)?;
-    if let Some(plan) = &request.plan
-        && matches!(reply.intent, Intent::Invite | Intent::Join)
-    {
-        let purpose = match plan {
-            adventures::Plan::Invite { purpose, .. } => *purpose,
-            adventures::Plan::Answer(o) => o.purpose,
-        };
-        ensure!(
-            purpose.ready(v, &app.content),
-            Obsolete("adventure_no_longer_ready")
-        );
-        ensure!(
-            v.objects
-                .iter()
-                .any(|p| p.id == request.speaker && purpose.public_ready(p, &app.content)),
-            Obsolete("adventure_peer_no_longer_ready")
-        );
-    }
     ensure!(
         reply.intent != Intent::Invite || invitation(&reply.reply, &request.name),
         "invitation must address its recipient once and ask a question"
@@ -796,7 +778,7 @@ pub(super) async fn publish(
         name: brain.mind.market.name.as_str().into(),
     };
     let reply_intent = reply.intent;
-    let joined = reply.intent == Intent::Join;
+    let parting = brain.parting(v, peer);
     #[cfg(test)]
     super::runtime::tests::dialogue_world_boundary(player).await;
     let published = app
@@ -807,13 +789,7 @@ pub(super) async fn publish(
                 (current.session.world, player, current.session.character) == session,
                 "dialogue source session changed before submit"
             );
-            if let Some(plan) = &plan
-                && matches!(reply_intent, Intent::Invite | Intent::Join)
-            {
-                let purpose = match plan {
-                    adventures::Plan::Invite { purpose, .. } => *purpose,
-                    adventures::Plan::Answer(offer) => offer.purpose,
-                };
+            if let Some(adventures::Plan::Invite { purpose, .. }) = &plan {
                 ensure!(
                     purpose.ready(&current, &content)
                         && current
@@ -853,12 +829,12 @@ pub(super) async fn publish(
                 state.speech.record(world, now, &body);
             }
             if reply_intent == Intent::Leave {
-                state.leave(owner.account);
+                state.leave(parting);
             }
             if let Some(plan) = plan
-                && (joined || matches!(reply_intent, Intent::Invite | Intent::Decline))
+                && reply_intent == Intent::Invite
             {
-                state.apply(owner, plan, joined, now);
+                state.apply(owner, plan, false, now);
             }
             Ok(true)
         })
@@ -876,24 +852,30 @@ pub(super) async fn publish(
     Ok(published)
 }
 
-/// Acts on a settled intention that needs no published line.
+/// Acts on a settled intention; whether words are left to say.
 pub(super) fn act(
-    app: &crate::server::App,
+    society: &mut adventures::Society,
     brain: &mut Brain,
-    request: &Request,
-    reply: &Reply,
+    request: &mut Request,
+    reply: &mut Reply,
     v: &PlayerView,
-) -> Result<()> {
+) -> Result<bool> {
     brain.validate_dialogue(request, reply, v)?;
     brain.apply_dialogue(request, reply, v);
+    if let Some(plan) = request.plan.take() {
+        let owner = adventures::Member {
+            account: v.session.account,
+            name: brain.mind.market.name.as_str().into(),
+        };
+        society.validate(owner.account, &plan, v.elapsed_ms)?;
+        society.apply(owner, plan, reply.intent == Intent::Join, v.elapsed_ms);
+    }
     if reply.intent == Intent::Leave {
-        app.society
-            .lock()
-            .expect("adventure registry poisoned")
-            .leave(v.session.account);
+        society.leave(brain.parting(v, request.speaker));
     }
     tracing::info!(player=v.session.player,speaker=request.speaker,intent=?reply.intent,"bot dialogue acted on");
-    Ok(())
+    reply.intent = Intent::Talk;
+    Ok(!reply.reply.trim().is_empty())
 }
 
 impl Brain {
@@ -1006,18 +988,14 @@ impl Brain {
                 && p.name == request.name
                 && p.hp > 0
                 && !p.equipped.is_empty()
-                && p.position.distance(v.position) <= 12.),
+                && (reply.intent == Intent::Join || p.position.distance(v.position) <= 12.)),
             Obsolete(LEFT)
         );
         if request.plan.is_some() {
-            if matches!(reply.intent, Intent::Invite | Intent::Join) {
-                ensure!(
-                    v.character.hp * 4 >= v.character.stats[0] * 3
-                        && v.character.mp * 3 >= v.character.stats[1]
-                        && self.agreement.is_none(),
-                    Obsolete("adventurer_no_longer_ready")
-                );
-            }
+            ensure!(
+                !matches!(reply.intent, Intent::Invite | Intent::Join) || self.agreement.is_none(),
+                Obsolete("adventurer_no_longer_free")
+            );
         } else {
             ensure!(
                 reply.intent == Intent::Silent

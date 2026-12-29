@@ -128,3 +128,18 @@ fn print_what_bots_say() {
         }
     }
 }
+
+#[test]
+fn another_plan_is_told_from_talk_about_a_place() {
+    for (text, activity) in [
+        ("nah lets do abyss", Some(Activity::Dungeon(0x71b))),
+        ("sprite world?", Some(Activity::Dungeon(0x70c))),
+        ("how bout gods instead", Some(Activity::Gods)),
+        ("i died in abyss", None),
+        ("i hate snakes", None),
+        ("why snake pit", None),
+        ("lets go", None),
+    ] {
+        assert_eq!(suggestion(text), activity, "{text}");
+    }
+}

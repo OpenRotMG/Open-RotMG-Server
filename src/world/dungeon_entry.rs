@@ -34,28 +34,40 @@ fn sees(w: &World, observer: i32, target: i32) -> bool {
     p.known.contains(&target) && w.visible(observer).contains(&target)
 }
 impl Directory {
+    // A named Realm entrance has no instance binding. It still has to match the
+    // same public portal both when the player leaves and when they arrive.
+    fn named_entrance(&self, source: i32, portal: i32, destination: i32) -> bool {
+        source == -2
+            && self
+                .endgame
+                .realms
+                .get(&destination)
+                .is_some_and(|r| r.enabled && r.portal == Some(portal))
+    }
     pub(super) fn capture_dungeon_entry(&self, id: i32, key: &[u8]) -> Option<Witness> {
         let grant = self.grants.get(key)?;
         let source = grant.origin?;
         let world = self.worlds.get(&source)?;
         let destination = self.worlds.get(&grant.destination)?;
         let portal = grant.entry_portal?;
-        let binding = self.portals.get(&portal)?;
+        let realm = self.named_entrance(source, portal, grant.destination);
         let entity = world.entities.get(&portal)?;
         let entrant = world.players.get(&id)?;
         if world.owner.is_some()
             || world.guild.is_some()
             || destination.owner.is_some()
             || destination.guild.is_some()
-            || !destination.xml_world_template().is_some_and(|t| {
-                t.clear_key.is_some()
-                    && t.instance
-                        .as_ref()
-                        .is_some_and(|r| r.entrance == entity.kind)
-            })
-            || binding.origin != source
-            || binding.destination != Some(grant.destination)
-            || binding.expires.is_some_and(|expires| expires <= self.tick)
+            || !realm
+                && (!destination.xml_world_template().is_some_and(|t| {
+                    t.clear_key.is_some()
+                        && t.instance
+                            .as_ref()
+                            .is_some_and(|r| r.entrance == entity.kind)
+                }) || !self.portals.get(&portal).is_some_and(|binding| {
+                    binding.origin == source
+                        && binding.destination == Some(grant.destination)
+                        && binding.expires.is_none_or(|expires| expires > self.tick)
+                }))
             || world.xml_terminal_pending(portal)
             || world
                 .xml_portal_expiry(portal)
@@ -83,6 +95,7 @@ impl Directory {
             .iter()
             .filter(|(observer, p)| {
                 **observer != id
+                    && (!realm || p.controller == Controller::Autonomous)
                     && observing(p)
                     && sees(world, **observer, id)
                     && sees(world, **observer, portal)
@@ -107,9 +120,10 @@ impl Directory {
             .grants
             .get(key)
             .context("completed entry grant missing")?;
-        if grant.entry_witness.is_none() {
+        let Some(entry) = &grant.entry_witness else {
             return Ok(0);
-        }
+        };
+        let realm = self.named_entrance(entry.source, entry.portal, grant.destination);
         let state = grant.authority.state();
         ensure!(
             state & (TRANSFER_REVOKED | TRANSFER_RETIRED) == 0
@@ -123,9 +137,10 @@ impl Directory {
             .context("completed entry world missing")?;
         let public = destination_world.owner.is_none()
             && destination_world.guild.is_none()
-            && destination_world
-                .xml_world_template()
-                .is_some_and(|t| t.clear_key.is_some());
+            && (realm
+                || destination_world
+                    .xml_world_template()
+                    .is_some_and(|t| t.clear_key.is_some()));
         let entrant = destination_world
             .players
             .get(&player)
@@ -163,11 +178,12 @@ impl Directory {
         if now >= observation_end
             || world.owner.is_some()
             || world.guild.is_some()
-            || !self.portals.get(&witness.portal).is_some_and(|b| {
-                b.origin == witness.source
-                    && b.destination == Some(destination)
-                    && b.expires.is_none_or(|expires| expires > self.tick)
-            })
+            || !realm
+                && !self.portals.get(&witness.portal).is_some_and(|b| {
+                    b.origin == witness.source
+                        && b.destination == Some(destination)
+                        && b.expires.is_none_or(|expires| expires > self.tick)
+                })
             || world.xml_terminal_pending(witness.portal)
             || world
                 .xml_portal_expiry(witness.portal)
@@ -186,7 +202,11 @@ impl Directory {
             );
             return Ok(0);
         }
-        let expires_ms = match binding_expiry.context("live portal binding checked")? {
+        let expires_ms = match if realm {
+            None
+        } else {
+            binding_expiry.context("live portal binding checked")?
+        } {
             Some(expires) => observation_end.min(
                 expires
                     .checked_mul(50)

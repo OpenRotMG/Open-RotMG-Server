@@ -187,6 +187,15 @@ pub(super) fn ready(v: &PlayerView, content: &Content, portal: u16) -> bool {
     }
 }
 
+/// Whether this player survives following someone into any dungeon.
+pub(super) fn dungeon_ready(v: &PlayerView, content: &Content, portal: u16) -> bool {
+    match portal {
+        0x717 | 0x719 | 0x733 | 0x742 => ready(v, content, 0x717),
+        0x890 | 0x730 | crate::dungeon::tomb::PORTAL => events::ready(v, content),
+        _ => ready(v, content, 0x718),
+    }
+}
+
 pub(super) fn vulnerable(enemy: &crate::world::view::VisibleObject) -> bool {
     enemy.condition_mask.is_none_or(|mask| {
         mask & (crate::condition::bit(crate::condition::INVINCIBLE)

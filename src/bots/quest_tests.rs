@@ -734,6 +734,7 @@ pub(super) fn fixture() -> (Content, PlayerView) {
             items: vec![0xa9e, 0xa2e, 0xa80, -1, -1, -1, -1, -1, -1, -1, -1, -1],
             inventory_revision: 0,
             pirate_caves: 0,
+            clears: [0; crate::dungeon::DUNGEONS.len()],
             snake_pits: 0,
             ability_ready_ms: 0,
             pet_kind: None,

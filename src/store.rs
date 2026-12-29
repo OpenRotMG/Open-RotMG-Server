@@ -340,6 +340,25 @@ pub fn experience_goal(level: i32) -> Result<i32> {
     Ok(50 + (level - 1) * 100)
 }
 impl Character {
+    /// Dungeon clears in the order of `crate::dungeon::DUNGEONS`.
+    pub fn clears(&self) -> [u64; crate::dungeon::DUNGEONS.len()] {
+        let [snakes, sprites, lairs] = self.dungeons;
+        [
+            self.pirate_caves,
+            snakes,
+            sprites,
+            lairs,
+            self.abysses,
+            self.trenches,
+            self.spider_dens,
+            self.mad_labs,
+            self.jungles,
+            self.manors,
+            self.beaches,
+            self.davy_lockers,
+            self.tombs,
+        ]
+    }
     /// A level-one character of `class` with its starting equipment, not yet bound to an account.
     pub fn fresh(class: &Object) -> Result<Self> {
         Ok(Character {

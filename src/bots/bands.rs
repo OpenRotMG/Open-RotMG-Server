@@ -11,7 +11,11 @@ pub(super) struct Bands {
     world: Option<i32>,
     regions: BTreeMap<TilePoint, (u8, Pos)>,
     pub limit: u8,
-    pub snake_source: Option<Pos>,
+    /// The most dangerous ground the person this player is out with can take.
+    pub guest: Option<u8>,
+    /// The dungeon looked for, and where an enemy that can open it was last seen.
+    pub seeking: Option<u16>,
+    pub source: Option<(u16, Pos)>,
 }
 
 /// Danger tier of a content terrain band: shore 0, low 1, mid 2, high 3, godlands 4.
@@ -35,6 +39,12 @@ pub(super) fn suitable(level: i32, identity: &str) -> u8 {
         10.. => 2,
         _ => 1,
     }
+}
+/// Whether an enemy of this kind can leave that dungeon's portal behind.
+pub(super) fn opens(c: &Content, enemy: u16, portal: u16) -> bool {
+    (c.game.as_ref())
+        .expect("validated GameData")
+        .births_at_death(enemy, portal)
 }
 pub(super) fn in_godlands(v: &PlayerView, p: Pos) -> bool {
     v.map.godland_tiles.contains(&tile(p))
@@ -94,6 +104,8 @@ impl Bands {
         if self.world != Some(v.session.world) {
             *self = Self {
                 world: Some(v.session.world),
+                seeking: self.seeking,
+                guest: self.guest,
                 ..Self::default()
             };
             if let Some(layout) = &v.map.layout {
@@ -150,7 +162,7 @@ impl Bands {
                 );
             }
         }
-        self.limit = suitable(v.character.level, identity);
+        self.limit = suitable(v.character.level, identity).min(self.guest.unwrap_or(4));
         if v.map.template.as_deref() != Some("realm") {
             return false;
         }
@@ -171,11 +183,10 @@ impl Bands {
             if tier >= entry.0 {
                 *entry = (tier, enemy.position);
             }
-            if (c.game.as_ref())
-                .expect("validated GameData")
-                .births_at_death(enemy.kind, 0x718)
+            if let Some(portal) = self.seeking
+                && opens(c, enemy.kind, portal)
             {
-                self.snake_source = Some(enemy.position);
+                self.source = Some((portal, enemy.position));
             }
             if tier == 4
                 && let Some(layout) = &v.map.layout

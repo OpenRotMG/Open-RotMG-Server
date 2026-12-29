@@ -76,7 +76,7 @@ async fn decide_before_social(
         &app.content,
     );
     let surviving = brain.activity == Activity::Survive;
-    if surviving {
+    if brain.hands_full() {
         brain.close_composition(app, false).await?;
     }
     if surviving
@@ -109,6 +109,8 @@ async fn decide_before_social(
             brain.mind.market.end_incoming(view);
         }
         pending
+    } else if brain.hands_full() {
+        false
     } else {
         social::life(app, brain, view).await? || social::market(app, brain, view).await?
     };
@@ -289,7 +291,7 @@ async fn public_call(
         brain.close_composition(app, false).await?;
     }
     // Reopening the composer for a queued remark would suppress the retreat or escape just chosen.
-    if brain.draft.is_none() && brain.activity != Activity::Survive {
+    if brain.draft.is_none() && !brain.hands_full() {
         let speech = if idle {
             brain
                 .mind
@@ -424,7 +426,11 @@ async fn public_call(
             && let Some(Goal::Portal(portal)) = brain.call_goal
             && brain.portal == Some((portal, u64::MAX))
         {
-            let wait = brain.rng.gen_range(4000..=8000);
+            let wait = if brain.holding_door() {
+                calls::HOLD_MS
+            } else {
+                brain.rng.gen_range(4000..=8000)
+            };
             let until = view
                 .time_ms
                 .checked_add(wait)
@@ -484,7 +490,7 @@ fn outdate_reply(
 
 /// Danger comes before typing, but in a Realm it is over in seconds and the person still waits for the answer.
 fn hold_reply(app: &App, brain: &Brain, waiting: &mut Option<ReadyReply>) -> bool {
-    let danger = brain.activity == Activity::Survive;
+    let danger = brain.hands_full();
     let given_up = |(request, _, _): &ReadyReply| {
         request.plan.is_some() || request.created.elapsed() > dialogue::PATIENCE
     };
@@ -529,7 +535,7 @@ async fn answer(
     view: &PlayerView,
     waiting: &mut Option<ReadyReply>,
 ) -> Result<()> {
-    if brain.activity == Activity::Survive {
+    if brain.hands_full() {
         return Ok(());
     }
     let id = view.session.player;
@@ -540,9 +546,12 @@ async fn answer(
         let sent = brain.whisper(app, view, &request.name, reply.reply).await;
         tracing::info!(request=%request_id,player=id,speaker=request.speaker,error=?sent.err(),"bot answered a private message");
     }
-    if let Some((request, reply, request_id)) =
+    if let Some((mut request, mut reply, request_id)) =
         waiting.take_if(|(request, reply, _)| !request.whisper && reply.wordless())
-        && let Err(error) = dialogue::act(app, brain, &request, &reply, view)
+        && let Err(error) = {
+            let mut society = app.society.lock().expect("adventure registry poisoned");
+            dialogue::act(&mut society, brain, &mut request, &mut reply, view)
+        }
     {
         tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published");
         brain.give_up(
@@ -595,6 +604,47 @@ async fn answer(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Follows the person this bot is out with, and tells them when it waits or gives up.
+async fn accompany_guest(app: &App, brain: &mut Brain, view: &PlayerView) -> Result<()> {
+    let Some(word) = brain.escort(view) else {
+        return Ok(());
+    };
+    let group = brain.group.as_ref().expect("words for an outing's guest");
+    let guest = group.guest.expect("words for a guest");
+    let name = group.members.iter().find(|m| m.account == guest);
+    let name = name
+        .context("guest is no member of the outing")?
+        .name
+        .clone();
+    if let Some(reason) = word.over {
+        tracing::info!(
+            account = view.session.account,
+            guest,
+            reason,
+            "outing with a person ended"
+        );
+        let mut society = app.society.lock().expect("adventure registry poisoned");
+        society.leave(guest);
+        brain.group = society.group(view.session.account, view.elapsed_ms);
+        brain.escort = escort::Escort::default();
+        brain.crowd.bands.guest = None;
+        brain.calls.guest = None;
+        brain.portal = None;
+    }
+    let near = |o: &crate::world::view::VisibleObject| {
+        o.account == Some(guest) && o.position.distance(view.position) <= 12.
+    };
+    if view.objects.iter().any(near) {
+        brain.remark(view, word.lines);
+        return Ok(());
+    }
+    let line = brain.one_of(word.lines);
+    if let Err(error) = brain.whisper(app, view, &name, line).await {
+        tracing::info!(account = view.session.account, guest, %error, "outing partner could not be told");
     }
     Ok(())
 }
@@ -1122,7 +1172,7 @@ pub(super) async fn launch(
     let entry = lifecycle::drain::entry(app)?;
     let (mut cancel, completion) = owner.control(true)?;
     let account = character.account;
-    let mut completed = [character.pirate_caves, character.dungeons[0]];
+    let mut completed = (character.level, character.clears());
     owner.arm_cleanup(app, tokio::runtime::Handle::current());
     let (owner, entry, result) = lifecycle::account(
         app,
@@ -1208,9 +1258,9 @@ pub(super) async fn launch(
                         let Some(destination) = transfer.destination else { return Ok(()); };
                         admission = Some(transfer.key.clone());
                         let character_id = brain.session.2;
-                        let plan = std::mem::take(&mut brain.plan);
+                        let carried = brain.pack();
                         (id, output, sender, brain) = reenter(&app, profile, account, &mut owner, _entry, Reentry::Collective { destination, time: transfer.key_time, key: transfer.key, character: character_id }).await?;
-                        brain.plan = plan;
+                        brain.unpack(carried, false, &mut app.society.lock().expect("adventure registry poisoned"));
                         admission = None;
                         tracing::info!(player=id,account,character=character_id,destination,"autonomous collective transfer completed");
                         continue;
@@ -1248,12 +1298,12 @@ pub(super) async fn launch(
                         brain.offered=society.outgoing(account,view.elapsed_ms);
                         society.set_leaving(account,brain.leaving(&view));
                     }
+                    accompany_guest(&app, &mut brain, &view).await?;
                     let observed_phase=brain.group.as_ref().map_or(adventures::Phase::Seeking,|g|g.phase(&view));
                     if observed_phase!=phase {tracing::info!(account,?observed_phase,"autonomous adventure phase changed");phase=observed_phase;}
-                    let observed=[view.character.pirate_caves,view.character.snake_pits];
-                    let objective=brain.group.as_ref().map(|g|usize::from(g.purpose==adventures::Purpose::Speed));
-                    if view.lifecycle.alive && !view.lifecycle.death_pending && objective.is_some_and(|n|observed[n]>completed[n]) {
-                        let peers = app.society.lock().expect("adventure registry poisoned").completed(account, &view, completed);
+                    if brain.group.as_ref().is_some_and(|g|g.met(&view,&completed)) {
+                        let peers = app.society.lock().expect("adventure registry poisoned").completed(account, &view, &completed);
+                        if brain.guest().is_some() { brain.remark(&view, &["gg", "nice", "gg ty"]); }
                         for peer in peers {
                             if app.society.lock().expect("adventure registry poisoned").remember(account, peer) {
                                 remember_clear_peer(&app, id, account, peer).await?;
@@ -1261,7 +1311,7 @@ pub(super) async fn launch(
                             }
                         }
                     }
-                    completed = observed;
+                    completed = (view.character.level, view.character.clears);
                     if view.lifecycle.death_pending {
                         while output.try_recv().is_ok() {}
                         read_at = std::time::Instant::now();
@@ -1304,6 +1354,7 @@ pub(super) async fn launch(
                         } else { None };
                         if let Some(reason) = reason { dialogue::end_agreement(&app, &mut brain, reason).await; }
                     }
+                    brain.crowd.bands.seeking = brain.seeking(&view);
                     if brain.crowd.bands.observe(&view, &app.content, &mut brain.mind.godlands, brain.profile.knows_minimap, brain.profile.identity) { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }
                     brain.holiday.date = app.world.clock.utc_date();
                     brain.holiday.minute = app.world.clock.utc_minute();
@@ -1365,8 +1416,10 @@ pub(super) async fn launch(
                             if let Some(mut reply) = request.answer.take() {
                                 heard.take_if(|old| old.speaker == request.speaker);
                                 if request.whisper { ready_reply = Some((request, reply, "plain".into())); continue; }
-                                match dialogue::act(&app, &mut brain, &request, &reply, &view) {
-                                    Ok(()) => { reply.intent = dialogue::Intent::Talk; ready_reply = Some((request, reply, "plain".into())); }
+                                // Bound first: giving up takes the same lock.
+                                let settled = dialogue::act(&mut app.society.lock().expect("adventure registry poisoned"), &mut brain, &mut request, &mut reply, &view);
+                                match settled {
+                                    Ok(_) => ready_reply = Some((request, reply, "plain".into())),
                                     Err(error) => {
                                         tracing::info!(player=id,%error,"plain command came too late");
                                         brain.give_up(&request, &mut app.society.lock().expect("adventure registry poisoned"));
@@ -1410,7 +1463,7 @@ pub(super) async fn launch(
                     if heard.is_none() && pending.is_none() && ready_reply.is_none() && brain.mind.market.outgoing.is_none() && brain.mind.market.bargain.as_ref().is_none_or(|b|b.resolution.is_some()) {
                         let speaking=app.dialogue.clone().filter(|service|service.automatic_available());
                         let mut society=app.society.lock().expect("adventure registry poisoned");
-                        if let Some(plan)=society.next(&brain,&view,&app.content,speaking.is_some()) {
+                        if let Some(plan)=society.next(&brain,&view,&app.content,speaking.is_some())? {
                             // Bots arrange outings among themselves without words, so requests are left for people.
                             if let Some(service)=speaking.filter(|_|society.invites_person(&plan)) {
                                 let adventures::Plan::Invite{peer,..}=&plan else { unreachable!("only invitations are worded") };
@@ -1438,8 +1491,20 @@ pub(super) async fn launch(
                             Ok(reply) if completed.request.payload["market_translation"] == true => {
                                 completed.request.translated_offer(reply, &mut brain, &view, &app.content)?;
                             }
-                            Ok(reply) => {
-                                ready_reply = Some((completed.request.clone(), reply, completed.id.clone()));
+                            Ok(mut reply) => {
+                                let mut request = completed.request.clone();
+                                // Whoever said yes is already on the way to the portal.
+                                let settled = if matches!(request.plan, Some(adventures::Plan::Answer(_))) && matches!(reply.intent, dialogue::Intent::Join | dialogue::Intent::Decline) {
+                                    dialogue::act(&mut app.society.lock().expect("adventure registry poisoned"), &mut brain, &mut request, &mut reply, &view)
+                                } else { Ok(true) };
+                                match settled {
+                                    Ok(true) => ready_reply = Some((request, reply, completed.id.clone())),
+                                    Ok(false) => {}
+                                    Err(error) => {
+                                        tracing::info!(request=%completed.id,player=id,%error,"answer to an invitation came too late");
+                                        brain.give_up(&completed.request, &mut app.society.lock().expect("adventure registry poisoned"));
+                                    }
+                                }
                             }
                             Err(dialogue::Failure::LocalCapacity) => dialogue::skipped(&completed.request, Some(&completed.id), "local_capacity"),
                             Err(dialogue::Failure::AutomaticBudget) => {
@@ -1465,8 +1530,11 @@ pub(super) async fn launch(
                     if view.lifecycle.busy { continue; }
                     if view.tick < brain.next_decision { continue; }
                     let Some(mut decision) = decide_before_social(&app, &mut brain, &view).await? else {
-                        hold_reply(&app, &brain, &mut ready_reply);
                         stop_inputs(&app, id).await?;
+                        // An open trade window holds the body, not the tongue: replies waited 35 seconds and expired.
+                        if !hold_reply(&app, &brain, &mut ready_reply) && !hold_comment(&app, &mut brain, &view, &mut ready_reply).await? {
+                            answer(&app, &mut brain, &view, &mut ready_reply).await?;
+                        }
                         continue;
                     };
                     if hold_reply(&app, &brain, &mut ready_reply) { decision.chat = None; }
@@ -1496,7 +1564,7 @@ pub(super) async fn launch(
                     } else { None };
                     public_call(&app, &mut brain, &view, &decision).await?;
                     let answering = heard.is_some() || pending.is_some() || ready_reply.is_some();
-                    let free = !answering && !brain.chatting(view.elapsed_ms);
+                    let free = !answering && !brain.chatting(view.elapsed_ms) && !brain.hands_full();
                     chatter::perform(&app, &mut brain, &view, &decision, free).await?;
                     if brain.draft.is_some() {
                         decision.movement = None; decision.aim = None; decision.item = None; decision.journey = None;
@@ -1519,6 +1587,7 @@ pub(super) async fn launch(
                     let movement = decision.journey.is_none().then_some(decision.movement).flatten();
                     let aim = decision.journey.is_none().then_some(decision.aim).flatten();
                     let item = decision.journey.is_none().then_some(decision.item).flatten();
+                    let handout = brain.guest().is_some() && matches!(&item, Some(Action::Drop { slot }) if slot.kind == escort::HEALTH);
                     let preferred_quest = view.quest.filter(|quest| {
                         brain.unreachable.get(quest).is_none_or(|until| view.time_ms >= *until)
                             && (matches!(brain.goal, Goal::Hunt(id) | Goal::Fight(id) if id == *quest)
@@ -1536,6 +1605,7 @@ pub(super) async fn launch(
                     }).await? {
                         Ok(true) => {
                             let after = app.world.player_view(id).await?;
+                            if handout { brain.dropped_health(&after); }
                             let prior_events = brain.mind.events.clone();
                             brain.mind.events.committed(&after)?;
                             if brain.mind.events != prior_events { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }
@@ -1570,12 +1640,13 @@ pub(super) async fn launch(
                                 leave_talks(&app, &mut brain, &mut heard, &mut pending, &mut ready_reply, "world changed").await;
                                 lifecycle::finalize_transfer(&app, id,reservation)?.wait_transfer().await?;
                                 let previous = view.session.character;
-                                let plan = std::mem::take(&mut brain.plan);
+                                brain.stop_chatting(view.elapsed_ms);
+                                let carried = brain.pack();
                                 let sought = brain.mind.market.sought;
                                 // A Vault errand belongs to the same Nexus market visit.
                                 let visit = (matches!((view.map.template.as_deref(), portal_kind), (Some("nexus"), Some(0x720)) | (Some("vault"), None))).then(|| brain.mind.market.clone());
                                 (id, output, sender, brain) = reenter(&app, profile, account, &mut owner, _entry, Reentry::Portal { destination, time, key, session: crate::world::view::Session { world: view.session.world, player: view.session.player, account: view.session.account, character: view.session.character }, selected }).await?;
-                                brain.plan = plan;
+                                brain.unpack(carried, portal_kind == Some(0x720), &mut app.society.lock().expect("adventure registry poisoned"));
                                 brain.mind.market.sought = sought;
                                 if let Some(market) = visit { brain.mind.market.continue_visit(&market); }
                                 let current_character = brain.session.2;

@@ -11,7 +11,7 @@ pub(super) enum Activity {
 }
 
 // A call and a portal in sight should suggest the same reward.
-const RUNS: &[(u16, i32)] = &[
+pub(super) const RUNS: &[(u16, i32)] = &[
     (0x718, 0xa21),
     (0x71b, 0xa34),
     (0x71a, 0xa35),
@@ -21,7 +21,7 @@ const RUNS: &[(u16, i32)] = &[
 ];
 /// How long a caller holds the door for someone who said they were coming.
 /// Dungeon portals close after 30 seconds, some of which have already passed.
-const HOLD_MS: u64 = 20_000;
+pub(super) const HOLD_MS: u64 = 20_000;
 /// One train caller is enough for a Realm.
 const TRAIN_QUIET_MS: u64 = 900_000;
 /// A dungeon call draws at least this many of those it suits.
@@ -81,7 +81,7 @@ pub(super) struct Calls {
     opportunity: Option<Opportunity>,
     answering: Option<(i32, u16, u64)>,
     /// The person this caller holds the door for.
-    guest: Option<i32>,
+    pub(super) guest: Option<i32>,
     /// The world where someone called the train, and until when that is enough.
     train: Option<(i32, u64)>,
     pub(super) last: Option<serde_json::Value>,
@@ -180,7 +180,16 @@ impl Brain {
             Some(Meaning::Coming | Meaning::WaitHere) => {
                 let hasty = self.profile.role == persona::Role::Rusher
                     && !self.mind.social.known(guest.account);
-                let hold = if hasty { HOLD_MS / 2 } else { HOLD_MS };
+                let hold = match self.guest() {
+                    Some(partner)
+                        if partner == guest.account
+                            && v.map.template.as_deref() == Some("nexus") =>
+                    {
+                        escort::PATIENCE_MS
+                    }
+                    _ if hasty => HOLD_MS / 2,
+                    _ => HOLD_MS,
+                };
                 self.portal = Some((portal, v.time_ms + hold));
                 let lines = if hasty {
                     ["hurry", "hurry up", "10 sec"]
@@ -197,6 +206,11 @@ impl Brain {
                     "dungeon door held for a person"
                 );
             }
+            Some(Meaning::Release) if self.guest() == Some(guest.account) => {
+                // Let the conversation end the outing too, not just the door hold.
+                self.enter_now(v, "partner_ready_or_leaving");
+                return false;
+            }
             Some(Meaning::Release) if self.calls.guest == Some(actor) => {
                 self.enter_now(v, "guest_changed_mind")
             }
@@ -207,15 +221,16 @@ impl Brain {
     pub(super) fn holding_door(&self) -> bool {
         self.calls.guest.is_some()
     }
-    fn remark(&mut self, v: &PlayerView, lines: &[&str]) {
+    pub(super) fn one_of(&mut self, lines: &[&str]) -> String {
         let line = lines[self.rng.gen_range(0..lines.len())];
-        let shouts = phrases::Habits::of(self.profile.identity).shouts;
-        let line = if shouts {
+        if phrases::Habits::of(self.profile.identity).shouts {
             line.to_uppercase()
         } else {
             line.into()
-        };
-        self.remark = Some((line, v.time_ms + 5000));
+        }
+    }
+    pub(super) fn remark(&mut self, v: &PlayerView, lines: &[&str]) {
+        self.remark = Some((self.one_of(lines), v.time_ms + 5000));
     }
     fn enter_now(&mut self, v: &PlayerView, reason: &'static str) {
         self.calls.guest = None;

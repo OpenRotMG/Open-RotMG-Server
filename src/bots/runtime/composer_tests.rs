@@ -344,3 +344,103 @@ async fn a_pending_dungeon_call_cannot_hold_a_retreat_potion_or_escape_while_typ
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn company_never_holds_up_a_dodge_a_potion_or_an_escape() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let (_owner, id, _output, brain) =
+        tests::actor_in(&app, "company", "Trader", [-1; 8], -3).await;
+    let mut revision = brain.mind.revision;
+    let live = app.world.player_view(id).await.unwrap();
+    let member = |account, name: &str| adventures::Member {
+        account,
+        name: name.into(),
+    };
+    // Health, and whether that is an emergency: escape, back off with a potion, or just step aside.
+    for (hp, emergency) in [(200, true), (260, true), (500, false)] {
+        let mut alone = None;
+        for company in ["alone", "with", "waiting", "door", "follow", "hurt"] {
+            let (_, mut v) = quest_tests::second_volley();
+            (v.session.player, v.session.account) = (id, live.session.account);
+            v.session.character = live.session.character;
+            v.character.inventory_revision = live.character.inventory_revision;
+            (v.character.level, v.character.hp) = (20, hp);
+            v.character.items[6] = 0xa22;
+            v.objects[0].kind = 0x659;
+            let near = Pos { x: 9., y: 13.5 };
+            let mut friend = quest_tests::fixture().1.objects.remove(0);
+            (friend.id, friend.account, friend.name) = (77, Some(50), "Rue".into());
+            (friend.kind, friend.level) = (v.character.class, Some(20));
+            (friend.equipped, friend.position) = (vec![-1; 4], near);
+            friend.hp = if company == "hurt" {
+                100
+            } else {
+                friend.max_hp
+            };
+            let mut door = quest_tests::fixture().1.objects.remove(0);
+            (door.id, door.kind, door.usable) = (78, 0x718, true);
+            (door.hp, door.position) = (0, v.position);
+            let mut brain = Brain::new(ARCHETYPES[1], &v);
+            brain.mind.revision = revision;
+            if company != "alone" {
+                v.objects.push(door);
+                brain.portal = Some((78, u64::MAX - 1));
+                brain.calls.guest = (company == "door").then_some(77);
+            }
+            if company != "waiting" && company != "alone" {
+                v.player_markers.push(crate::world::view::PlayerMarker {
+                    id: 77,
+                    account: 50,
+                    name: "Rue".into(),
+                    position: near,
+                });
+                v.objects.push(friend);
+            }
+            if company == "follow" {
+                brain.companion = Some(77);
+                brain.invitation_until = u64::MAX;
+                brain.agreement = Some(dialogue::Agreement {
+                    partner: "Rue".into(),
+                    player: 77,
+                    waiting: None,
+                });
+            } else if company != "alone" {
+                brain.group = Some(adventures::Adventure {
+                    members: vec![member(v.session.account, "Trader"), member(50, "Rue")],
+                    purpose: adventures::Purpose::Equipment,
+                    until: u64::MAX,
+                    finished: false,
+                    guest: Some(50),
+                    host: v.session.account,
+                });
+                brain.escort(&v);
+            }
+            if company != "alone" {
+                brain.remark = Some(("over here".into(), v.time_ms + 5000));
+                (brain.compose(&app, &v, Source::Call, "this one").await).unwrap();
+                assert!(brain.draft.is_some());
+            }
+            let d = decide_before_social(&app, &mut brain, &v).await.unwrap();
+            let d = d.expect("nothing social goes before a dodge");
+            revision = brain.mind.revision;
+            public_call(&app, &mut brain, &v, &d).await.unwrap();
+            assert!(brain.draft.is_none(), "{company} at {hp} hp keeps typing");
+            assert_eq!(brain.activity == Activity::Survive, emergency, "{company}");
+            assert!(
+                company == "alone" || brain.hands_full() && hold_reply(&app, &brain, &mut None)
+            );
+            let actions = format!("{:?} {:?} {:?}", d.movement, d.item, d.journey);
+            if emergency {
+                assert_eq!(alone.get_or_insert(actions.clone()), &actions, "{company}");
+            } else {
+                assert!(
+                    d.movement.is_some() && d.journey.is_none(),
+                    "{company}: {actions}"
+                );
+            }
+        }
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
