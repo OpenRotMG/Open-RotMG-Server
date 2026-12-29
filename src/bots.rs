@@ -3705,7 +3705,10 @@ impl Brain {
                     .context("selected portal missing")?
                     .kind;
                 let call = outside
-                    && (guest.is_some() || !self.answering(v, kind) && self.rng.gen_bool(0.5));
+                    && (guest.is_some()
+                        || self.guest().is_none()
+                            && !self.answering(v, kind)
+                            && self.rng.gen_bool(0.5));
                 self.portal = Some((portal, if call { u64::MAX } else { 0 }));
                 if !outside && guest.is_some() {
                     let (wait, words) = match behind {

@@ -21,7 +21,7 @@ pub(super) const RUNS: &[(u16, i32)] = &[
 ];
 /// How long a caller holds the door for someone who said they were coming.
 /// Dungeon portals close after 30 seconds, some of which have already passed.
-const HOLD_MS: u64 = 20_000;
+pub(super) const HOLD_MS: u64 = 20_000;
 /// One train caller is enough for a Realm.
 const TRAIN_QUIET_MS: u64 = 900_000;
 /// A dungeon call draws at least this many of those it suits.
@@ -181,7 +181,12 @@ impl Brain {
                 let hasty = self.profile.role == persona::Role::Rusher
                     && !self.mind.social.known(guest.account);
                 let hold = match self.guest() {
-                    Some(partner) if partner == guest.account => escort::PATIENCE_MS,
+                    Some(partner)
+                        if partner == guest.account
+                            && v.map.template.as_deref() == Some("nexus") =>
+                    {
+                        escort::PATIENCE_MS
+                    }
                     _ if hasty => HOLD_MS / 2,
                     _ => HOLD_MS,
                 };
@@ -200,6 +205,11 @@ impl Brain {
                     hold,
                     "dungeon door held for a person"
                 );
+            }
+            Some(Meaning::Release) if self.guest() == Some(guest.account) => {
+                // Let the conversation end the outing too, not just the door hold.
+                self.enter_now(v, "partner_ready_or_leaving");
+                return false;
             }
             Some(Meaning::Release) if self.calls.guest == Some(actor) => {
                 self.enter_now(v, "guest_changed_mind")

@@ -277,6 +277,32 @@ fn whoever_asks_why_is_told_the_reason_and_can_still_say_yes_later() {
 }
 
 #[test]
+fn a_yes_on_an_old_outing_gets_the_full_wait_and_a_bye_at_the_door_ends_it() {
+    let (c, mut v, mut brain, mut society) = scene();
+    society.actors.insert(9);
+    let offer = |account| {
+        Plan::Answer(Offer {
+            from: member(1),
+            to: member(account),
+            purpose: Purpose::Equipment,
+            until: u64::MAX,
+            answer_started: false,
+        })
+    };
+    society.apply(member(1), offer(9), true, v.elapsed_ms);
+    v.elapsed_ms += 599_000;
+    society.apply(member(1), offer(RUE), true, v.elapsed_ms);
+    v.elapsed_ms += 110_000;
+    brain.group = society.group(1, v.elapsed_ms);
+    assert_eq!(brain.guest(), Some(RUE));
+    brain.portal = Some((7, v.time_ms + 5000));
+    brain.calls.guest = Some(2);
+    let bye = hear(&mut brain, &v, &c, &mut society, "bye");
+    assert_eq!(settle(&mut brain, &v, &mut society, bye), Intent::Leave);
+    assert!(!brain.holding_door() && society.group(RUE, v.elapsed_ms).is_none());
+}
+
+#[test]
 fn partners_walk_to_the_portal_together() {
     let (c, mut v, mut brain, at) = out_with_rue(NEXUS);
     enter(&mut v, &mut brain, NEXUS, "nexus");
@@ -556,6 +582,9 @@ fn a_hurt_partner_gets_a_potion_and_the_enemy_at_their_heels_shot() {
     }
     let mut bag = v.objects.pop().unwrap();
     (bag.kind, bag.contents) = (0x500, vec![0xa22]);
+    assert!(brain.remark.is_none() && !brain.handed_out(&v, &bag));
+    brain.dropped_health(&v);
+    assert!(brain.remark.is_some());
     assert!(
         brain.handed_out(&v, &bag),
         "it does not take the potion back"

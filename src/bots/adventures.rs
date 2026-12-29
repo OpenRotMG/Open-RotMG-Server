@@ -523,7 +523,10 @@ impl Society {
             self.trips
                 .iter()
                 .find(|t| t.members.iter().any(|m| m.account == organizer))
-                .is_none_or(|t| !t.finished && t.members.len() < 6 && t.purpose == purpose),
+                .is_none_or(|t| !t.finished
+                    && t.guest.is_none()
+                    && t.members.len() < 6
+                    && t.purpose == purpose),
             dialogue::Obsolete("outing_no_longer_recruiting")
         );
         match plan {
@@ -579,13 +582,16 @@ impl Society {
                 let guest = Some(offer.to.account).filter(|a| !self.actors.contains(a));
                 if joined {
                     tracing::info!(account=offer.from.account,peer=offer.to.account,?offer.purpose,"autonomous adventure joined");
+                    let until = now + if guest.is_some() { 3_600_000 } else { 600_000 };
                     if let Some(trip) = self
                         .trips
                         .iter_mut()
                         .find(|t| t.members.iter().any(|p| p.account == offer.from.account))
                     {
                         if guest.is_some() {
-                            (trip.guest, trip.host) = (guest, offer.from.account);
+                            // A new promise must not expire with the bots' earlier plan.
+                            (trip.guest, trip.host, trip.until) =
+                                (guest, offer.from.account, until);
                         }
                         trip.members.push(offer.to);
                     } else {
@@ -593,8 +599,7 @@ impl Society {
                             host: offer.from.account,
                             members: vec![offer.from, offer.to],
                             purpose: offer.purpose,
-                            // An outing with a person ends when that person or its escort says so.
-                            until: now + if guest.is_some() { 3_600_000 } else { 600_000 },
+                            until,
                             finished: false,
                             guest,
                         });

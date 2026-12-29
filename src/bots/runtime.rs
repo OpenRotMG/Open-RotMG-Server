@@ -425,7 +425,7 @@ async fn public_call(
             && brain.portal == Some((portal, u64::MAX))
         {
             let wait = if brain.holding_door() {
-                escort::PATIENCE_MS
+                calls::HOLD_MS
             } else {
                 brain.rng.gen_range(4000..=8000)
             };
@@ -1587,6 +1587,7 @@ pub(super) async fn launch(
                     let movement = decision.journey.is_none().then_some(decision.movement).flatten();
                     let aim = decision.journey.is_none().then_some(decision.aim).flatten();
                     let item = decision.journey.is_none().then_some(decision.item).flatten();
+                    let handout = brain.guest().is_some() && matches!(&item, Some(Action::Drop { slot }) if slot.kind == escort::HEALTH);
                     let preferred_quest = view.quest.filter(|quest| {
                         brain.unreachable.get(quest).is_none_or(|until| view.time_ms >= *until)
                             && (matches!(brain.goal, Goal::Hunt(id) | Goal::Fight(id) if id == *quest)
@@ -1604,6 +1605,7 @@ pub(super) async fn launch(
                     }).await? {
                         Ok(true) => {
                             let after = app.world.player_view(id).await?;
+                            if handout { brain.dropped_health(&after); }
                             let prior_events = brain.mind.events.clone();
                             brain.mind.events.committed(&after)?;
                             if brain.mind.events != prior_events { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }

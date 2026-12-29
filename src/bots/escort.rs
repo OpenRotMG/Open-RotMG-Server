@@ -10,7 +10,7 @@ const OUTING_MS: u64 = 1_200_000;
 /// Close enough in the Nexus to be walking together.
 const BESIDE: f32 = 5.;
 const HANDOUT_MS: u64 = 30_000;
-const HEALTH: i32 = 0xa22;
+pub(super) const HEALTH: i32 = 0xa22;
 
 /// What this player knows about the person it is out with; survives changing worlds.
 #[derive(Clone, Default)]
@@ -249,7 +249,7 @@ impl Brain {
             }
             if distance <= BESIDE
                 && decision.item.is_none()
-                && v.time_ms >= self.escort.next_handout
+                && v.elapsed_ms >= self.escort.next_handout
                 && v.character.items[4..]
                     .iter()
                     .filter(|k| **k == HEALTH)
@@ -262,8 +262,6 @@ impl Brain {
                         .position(|k| *k == HEALTH)
                         .expect("counted potions");
                 decision.item = Some(Action::Drop { slot: own(v, slot) });
-                self.escort.next_handout = v.time_ms + HANDOUT_MS;
-                self.remark(v, &["take hp", "hp here", "take this"]);
             }
         }
         let goal = Goal::Follow(id);
@@ -285,13 +283,18 @@ impl Brain {
             choices.push((if dungeon { 106. } else { 96. }, goal, at));
         }
     }
+    // Opening chat on the same turn as the drop suppresses the inventory input.
+    pub(super) fn dropped_health(&mut self, v: &PlayerView) {
+        self.escort.next_handout = v.elapsed_ms + HANDOUT_MS;
+        self.remark(v, &["take hp", "hp here", "take this"]);
+    }
     /// A potion put down for someone hurt is theirs.
     pub(super) fn handed_out(
         &self,
         v: &PlayerView,
         bag: &crate::world::view::VisibleObject,
     ) -> bool {
-        v.time_ms < self.escort.next_handout && bag.contents.contains(&HEALTH)
+        v.elapsed_ms < self.escort.next_handout && bag.contents.contains(&HEALTH)
     }
     /// Too far behind to walk back to.
     pub(super) fn guest_afar(&self, v: &PlayerView, s: &Scene) -> Option<i32> {
