@@ -280,6 +280,7 @@ impl World {
                 let (sent, bullets) = p.shoot_acks.front().expect("expired acknowledgement");
                 tracing::error!(
                     player = id,
+                    account = p.character.account,
                     pending = p.shoot_acks.len(),
                     oldest_pause_excluding_ms = now.duration_since(*sent).as_millis(),
                     shooter = ?bullets.first().map(|b|b.owner),

@@ -558,6 +558,7 @@ impl World {
                 p.mark_departing(*id);
                 tracing::error!(
                     player = id,
+                    account = p.character.account,
                     "GOTO acknowledgement timed out; connection closed"
                 );
             }

@@ -11,6 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
 const CAP_BYTES: u64 = 500 * 1024 * 1024;
+// A normal hour is about 1 MB; an error flood must not fill the disk.
+const HOUR_CAP_BYTES: u64 = 32 * 1024 * 1024;
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
 
 struct Log {
@@ -74,20 +76,31 @@ pub fn open(state: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+pub fn filter() -> tracing_subscriber::filter::Targets {
+    tracing_subscriber::filter::Targets::new()
+        .with_default(tracing::Level::ERROR)
+        .with_target("lag", tracing::Level::INFO)
+        // Failed page loads are warnings.
+        .with_target("openrotmg::server::diagnostics", tracing::Level::WARN)
+}
+
 pub struct Writer;
 impl Write for Writer {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut log = LOG
-            .get()
-            .expect("lag record before the lag log was opened")
-            .lock()
-            .expect("lag log poisoned");
+        // Startup errors come before the state directory is known; the journal has them.
+        let Some(log) = LOG.get() else {
+            return Ok(buf.len());
+        };
+        let mut log = log.lock().expect("lag log poisoned");
         let result = (|| {
             let hour = hour_now();
             if hour != log.hour {
                 log.file = open_hour(&log.dir, hour)?;
                 log.hour = hour;
                 prune(&log.dir, hour)?;
+            }
+            if log.file.metadata()?.len() >= HOUR_CAP_BYTES {
+                return Ok(());
             }
             log.file.write_all(buf)
         })();
@@ -251,6 +264,47 @@ pub fn observe_host(state: PathBuf) -> Result<()> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_and_failed_loads_join_the_lag_log_but_routine_events_do_not() {
+        let enabled = |target, level| filter().would_enable(target, &level);
+        assert!(enabled("lag", tracing::Level::INFO));
+        assert!(enabled(
+            "openrotmg::world::native_hits",
+            tracing::Level::ERROR
+        ));
+        assert!(enabled(
+            "openrotmg::server::diagnostics",
+            tracing::Level::WARN
+        ));
+        assert!(!enabled(
+            "openrotmg::server::diagnostics",
+            tracing::Level::INFO
+        ));
+        assert!(!enabled("openrotmg::bots::runtime", tracing::Level::INFO));
+    }
+
+    #[test]
+    fn an_error_flood_stops_at_the_hourly_cap() {
+        let state = std::env::temp_dir().join(format!("lag-cap-test-{}", std::process::id()));
+        open(&state).unwrap();
+        let written = || {
+            let files = std::fs::read_dir(state.join("lag")).unwrap();
+            files.map(|f| f.unwrap().metadata().unwrap().len()).max()
+        };
+        Writer.write_all(b"first\n").unwrap();
+        assert_eq!(written(), Some(6));
+        LOG.get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .file
+            .set_len(HOUR_CAP_BYTES)
+            .unwrap();
+        Writer.write_all(b"flood\n").unwrap();
+        assert_eq!(written(), Some(HOUR_CAP_BYTES));
+        std::fs::remove_dir_all(&state).unwrap();
+    }
 
     #[test]
     fn retention_drops_old_hours_then_oldest_over_cap_but_never_the_current_hour() {

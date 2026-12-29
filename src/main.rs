@@ -67,17 +67,14 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
         Err(e) => return Err(e.into()),
     };
     use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
-    // Lag records also go to a capped file because journald drops messages under load.
+    // Searching the journal on the two-core host stalls Realms, so what a health check needs also goes to a small capped file.
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().json().with_filter(filter))
         .with(
             tracing_subscriber::fmt::layer()
                 .json()
                 .with_writer(|| lag_log::Writer)
-                .with_filter(
-                    tracing_subscriber::filter::Targets::new()
-                        .with_target("lag", tracing::Level::INFO),
-                ),
+                .with_filter(lag_log::filter()),
         )
         .init();
     supervision::install_panic_hook();
