@@ -202,17 +202,19 @@ pub(super) fn unfit(v: &PlayerView, content: &Content, portal: u16) -> Option<St
     if own.level < needed {
         return Some(format!("im only lvl {}", own.level));
     }
-    let Some(weapon) = u16::try_from(own.items[0]).ok().map(|k| &content.objects[&k]) else {
+    let Some(weapon) = u16::try_from(own.items[0])
+        .ok()
+        .map(|k| &content.objects[&k])
+    else {
         return Some("i got no weapon".into());
     };
-    let (hp, tier) = match needed {
-        2 => return None,
-        20 => (500, 7),
-        _ => (350, 4),
+    let (hp, defense, tier) = match portal {
+        _ if needed == 2 => return None,
+        _ if needed == 20 => (500, 10, 7),
+        // Alone at level 16, tier 2 cleared 16 of 16 Sprite Worlds, as tier 4 did, and no Undead Lair (Dec 29 2026).
+        0x70c => (350, 4, 2),
+        _ => (350, 4, 4),
     };
-    if own.stats[0] < hp {
-        return Some("my hp is 2 low".into());
-    }
     if weapon.tier.is_none_or(|t| t < tier) {
         let word = pursuits::market::slot_word(weapon.slot_type).unwrap_or("weapon");
         return Some(match weapon.tier {
@@ -220,20 +222,18 @@ pub(super) fn unfit(v: &PlayerView, content: &Content, portal: u16) -> Option<St
             None => format!("my {word} is bad"),
         });
     }
-    let geared = if needed == 20 {
-        events::equipped(v, content)
-    } else {
-        dungeon_ready(v, content, portal)
-    };
-    (!geared).then(|| "my def is 2 low".into())
-}
-/// Whether this player survives following someone into any dungeon.
-pub(super) fn dungeon_ready(v: &PlayerView, content: &Content, portal: u16) -> bool {
-    match portal {
-        0x717 | 0x719 | 0x733 | 0x742 => ready(v, content, 0x717),
-        0x890 | 0x730 | crate::dungeon::tomb::PORTAL => events::ready(v, content),
-        _ => ready(v, content, 0x718),
+    let low = |what| Some(format!("my {what} is 2 low"));
+    match own.stats {
+        [max, ..] if max < hp => low("hp"),
+        [_, _, _, own, ..] if own < defense => low("def"),
+        _ => None,
     }
+}
+
+/// Whether this player survives following someone into any dungeon, right now.
+pub(super) fn dungeon_ready(v: &PlayerView, content: &Content, portal: u16) -> bool {
+    unfit(v, content, portal).is_none()
+        && (company_level(portal) != 20 || events::ready(v, content))
 }
 
 pub(super) fn vulnerable(enemy: &crate::world::view::VisibleObject) -> bool {

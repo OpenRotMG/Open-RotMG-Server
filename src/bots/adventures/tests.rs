@@ -969,7 +969,8 @@ fn a_partner_comes_into_any_dungeon_it_is_up_to_and_says_beforehand_when_it_is_n
     for kind in [0x70c, 0x71a] {
         for (level, tier, why) in [
             (8, 5, Some("lvl 8")),
-            (16, 2, Some("is t2, ill wait")),
+            (16, 1, Some("is t1, ill wait")),
+            (16, 2, (kind == 0x71a).then_some("is t2, ill wait")),
             (16, 4, None),
             (20, 8, None),
         ] {
