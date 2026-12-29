@@ -452,3 +452,79 @@ fn several_offers_at_once_each_get_one_bot_even_out_of_earshot_of_the_next() {
     wait(&mut crowd, &mut society, 5);
     assert_eq!(told(&crowd)[2], None, "the same offer in other words");
 }
+
+#[test]
+fn whoever_advertised_without_a_price_names_one_when_asked_and_a_yes_closes_the_deal() {
+    let ad = |m: &mut Market, kind, at| {
+        let speed = Goods {
+            kind: SPEED,
+            quantity: 1,
+        };
+        m.last_queued_ad = Some(([Goods { kind, quantity: 1 }, speed], at));
+    };
+    for (question, asked) in [
+        ("how much?", 1),
+        ("price?", 1),
+        ("for??", 1),
+        ("how much for dhide", 0),
+        ("hm for the t9 leather armor?", 0),
+    ] {
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., DHIDE, -1), trader(12, 6., MAGUS, -1)];
+        for (_, v, _) in &mut crowd {
+            v.elapsed_ms = 100_000;
+        }
+        ad(&mut crowd[0].2, DHIDE, 80_000);
+        ad(&mut crowd[1].2, MAGUS, 97_000);
+        hear(&mut crowd, &mut society, question, 10);
+        let said = told(&crowd);
+        let line = said[asked]
+            .unwrap_or_else(|| panic!("{question}: {said:?}"))
+            .to_owned();
+        assert_eq!(said[1 - asked], None, "{question}: one bot answers");
+        let item = ["dhide", "magus"][asked];
+        assert!(
+            line.starts_with(&format!("nty wts 1 {item} for ")),
+            "{line}"
+        );
+        crowd[asked].2.outgoing = None;
+        hear(&mut crowd, &mut society, "k", 5);
+        let deal = line.replace("nty wts", "deal");
+        assert_eq!(told(&crowd)[asked], Some(deal.as_str()), "{question}");
+        assert!(crowd[asked].2.incoming.is_some(), "the window opens");
+    }
+    let (c, ..) = trader(1, 1., -1, -1);
+    for talk in [
+        "how much is dhide",
+        "hm",
+        "for real",
+        "how much longer",
+        "priceless",
+    ] {
+        assert_eq!(price_question(talk, &c), None, "{talk}");
+    }
+}
+
+/// Daniel's robe offer in the other words players used for it.
+#[test]
+fn a_robe_is_understood_by_tier_name_and_nickname() {
+    for line in [
+        "b> t10 robe 1 spd",
+        "B>ROBE T10 (1SPD)",
+        "buying magus with 1 spd @Peer",
+        "wtb robe of the shadow magus for 1 speed!!",
+        "buying t10 robe and dsphere 1 spd each",
+    ] {
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., -1, MAGUS)];
+        hear(&mut crowd, &mut society, line, 5);
+        assert_eq!(told(&crowd), [Some("nty wts 1 magus for 2 spd")], "{line}");
+        crowd[0].2.outgoing = None;
+        hear(&mut crowd, &mut society, "k 2 spd", 5);
+        assert_eq!(
+            told(&crowd),
+            [Some("brb vault 1 magus for 2 spd")],
+            "{line}"
+        );
+    }
+}

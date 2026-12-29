@@ -90,7 +90,7 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
     let state = config.state;
     tracing::info!(address=%config.bind, state=%state.display(), client=%client.display(), data=%config.data.display(), "local environment selected");
     std::fs::create_dir_all(&state)?;
-    let dialogue = bots::dialogue::Service::configured(config.bot_llm, &state, config.test_state)?;
+    let dialogue = bots::dialogue::Service::configured(config.bot_llm, config.test_state)?;
     if config.desktop {
         STATE_LOCK
             .set(state_lock::StateLock::acquire(&state)?)

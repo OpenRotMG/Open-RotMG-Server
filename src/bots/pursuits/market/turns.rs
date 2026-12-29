@@ -75,6 +75,25 @@ pub(super) fn agrees(text: &str, price: &Goods, c: &Content) -> bool {
     crate::bots::social::phrases::agrees(text) || parse_goods(bare, c).as_ref() == Some(price)
 }
 
+/// The goods in "how much for dsphere?", or "" for a "price?" about the last ad. "how much is dhide" asks what it is
+/// worth, not for a deal.
+pub(in crate::bots) fn price_question(text: &str, c: &Content) -> Option<String> {
+    let text = crate::content::item_values::plain_name(text);
+    let goods = ["how much", "hm for", "price", "wat for", "what for", "for"]
+        .iter()
+        .find_map(|ask| text.strip_prefix(ask))?;
+    let goods = goods.strip_prefix(" for").unwrap_or(goods).trim();
+    if text == "for" || ["", "what", "is it", "u want", "do u want"].contains(&goods) {
+        return Some(String::new());
+    }
+    let goods = ["the ", "ur ", "a "]
+        .iter()
+        .find_map(|word| goods.strip_prefix(word))
+        .unwrap_or(goods);
+    parse_goods(goods, c).filter(|_| !text.starts_with("for"))?;
+    Some(goods.into())
+}
+
 /// The price in "wtb ? for 1 spd", an offer whose goods nobody could tell.
 pub(super) fn open_price(text: &str, c: &Content) -> Option<Goods> {
     let text = text.trim().to_ascii_lowercase();
@@ -104,6 +123,17 @@ impl Market {
             matches!(&ad, Advertisement::Quote([pays, asks]) if agreeable(&[asks.clone(), pays.clone()], c))
                 .then_some(ad)
         })
+    }
+    /// What this player advertised in the last minute, and when.
+    pub(in crate::bots) fn advertised(&self, v: &PlayerView) -> Option<&([Goods; 2], u64)> {
+        let ad = self.last_queued_ad.as_ref();
+        ad.filter(|(_, at)| v.elapsed_ms < at + STANDBY_MS)
+    }
+    /// This player told someone its price, so a "k" from them now is a deal.
+    pub(in crate::bots) fn priced(&mut self, account: i32, v: &PlayerView) {
+        if let Some(quote) = &self.quote {
+            self.bid.0 = Some((account, quote.clone(), v.elapsed_ms + STANDBY_MS));
+        }
     }
     /// Nobody names a price and walks off before the other can answer.
     pub(super) fn awaits_answer(&self, v: &PlayerView) -> bool {

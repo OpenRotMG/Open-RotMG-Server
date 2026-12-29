@@ -51,10 +51,9 @@ fn quotes_and_fairness_share_ranges_and_native_whole_item_bounds() {
     assert!(parse_goods("t4 ring", &c).is_none() && parse_goods("t9 armor", &c).is_none());
     assert!(parse_quote("wts 1 Crystal Sword for 3 def", &c).is_some());
     assert!(parse_quote("wts 1 Crystal Sword for 1 def + 1 life", &c).is_none());
-    assert!(
-        parse_quote("wts 1 dia for 3 def", &c).is_none(),
-        "research aliases are not universal decoders"
-    );
+    // "SELLING DIA FOR 3 DEF": the price list's short names are the ones players typed.
+    let staff = parse_quote("wts t10 staff for 3 def", &c);
+    assert!(staff.is_some() && parse_quote("wts 1 dia for 3 def", &c) == staff);
 }
 
 #[tokio::test]

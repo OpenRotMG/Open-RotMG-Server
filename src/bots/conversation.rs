@@ -341,6 +341,7 @@ impl Brain {
                 .each_ref()
                 .map(|g| pursuits::market::goods_text(g, content));
             situated = Some(format!("{} for {}", give?, want?).to_lowercase());
+            self.mind.market.priced(from, v);
         } else if !allowed.contains(&intent) {
             if !matches!(intent, Intent::Follow | Intent::Wait) {
                 return Ok(None);
@@ -439,11 +440,24 @@ impl Brain {
         );
         let goods = |g| pursuits::market::goods_text(g, content).map(|text| text.to_lowercase());
         facts += &match self.mind.market.offer() {
-            Some([give, want]) => format!(
-                "You are selling {} for {1}, not less: they pay {1}. You sell nothing else.\n",
-                goods(give)?,
-                goods(want)?
-            ),
+            Some([give, want]) => {
+                let also = self.mind.market.also(v, content, self.mind.future_class)?;
+                let also = also.iter().map(goods).collect::<Result<Vec<_>>>()?;
+                let rest = if also.is_empty() {
+                    "You sell nothing else.".into()
+                } else {
+                    format!(
+                        "You sell these for {} too: {}.",
+                        goods(want)?,
+                        also.join(", ")
+                    )
+                };
+                format!(
+                    "You are selling {} for {1}, not less: they pay {1}. {rest}\n",
+                    goods(give)?,
+                    goods(want)?
+                )
+            }
             None => "You are not selling anything now.\n".into(),
         };
         let company = social::companions(v, self.group.as_ref())
@@ -848,7 +862,12 @@ impl Brain {
                             8.
                         }
             });
-        let meant = continued || approached;
+        // The trader who advertised last answers "how much?" itself.
+        let meant = if pursuits::market::price_question(&line.text, content).is_some() {
+            continued && self.mind.market.advertised(v).is_none()
+        } else {
+            continued || approached
+        };
         // Live, Dec 29 2026: "come sprite with me" to one bot was small talk by name and a call to everyone without it.
         if !named && !invited && (asked.is_none() && broadcast(&line.text) || !meant) {
             return Ok(None);

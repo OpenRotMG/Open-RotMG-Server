@@ -14,7 +14,7 @@ use incoming::Incoming;
 pub(in crate::bots) use replies::PendingTrade;
 use replies::{BoundReply, ReplyKind};
 use turns::Called;
-pub(in crate::bots) use turns::SORRY;
+pub(in crate::bots) use turns::{SORRY, price_question};
 
 pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
@@ -803,6 +803,25 @@ impl Market {
         }
         Ok(quotes)
     }
+    /// Other carried gear this seller would give for the price it asks now, to name in the same ad.
+    pub(in crate::bots) fn also(
+        &self,
+        v: &PlayerView,
+        c: &Content,
+        future: Option<u16>,
+    ) -> Result<Vec<Goods>> {
+        let Some([give, want]) = self.quote.as_ref().filter(|q| !money(c, q[0].kind)) else {
+            return Ok(vec![]);
+        };
+        let mut quotes = self.quotes(v, c, future)?;
+        quotes.retain(|q| {
+            &q[1] == want
+                && q[0].kind != give.kind
+                && !money(c, q[0].kind)
+                && Self::carries(v, &q[0])
+        });
+        Ok(quotes.into_iter().map(|[more, _]| more).collect())
+    }
     fn due(&self, v: &PlayerView) -> bool {
         self.next_deal_ms.is_some_and(|at| v.elapsed_ms >= at)
     }
@@ -1069,12 +1088,31 @@ impl Market {
             let [give, want] = agreed?.1.clone();
             Some(Advertisement::Quote([want, give]))
         });
+        let question =
+            price_question(&text, c).filter(|_| person && matches!(channel, Channel::Local));
+        let ad = ad.or_else(|| {
+            let goods = question.as_deref()?;
+            if !goods.is_empty() {
+                return Some(Advertisement::Buying(parse_goods(goods, c)?));
+            }
+            let ([give, want], _) = self.advertised(v)?;
+            Some(if money(c, give.kind) && !money(c, want.kind) {
+                Advertisement::Selling(want.clone())
+            } else {
+                Advertisement::Buying(give.clone())
+            })
+        });
         let price = turns::open_price(body, c);
         let offers = if ad.is_none() && price.is_none() && person {
             alternatives(&body.to_ascii_lowercase(), c).unwrap_or_default()
         } else {
             vec![]
         };
+        // A bot's list is for people to choose from; its trade window offers another bot the first thing on it.
+        let ad = ad.or_else(|| {
+            let list = listed(body, c).filter(|_| !person)?;
+            parse_advertisement(list.first()?, |s| parse_goods(s, c))
+        });
         if ad.is_none() && price.is_none() && offers.is_empty() {
             return Ok(false);
         }
@@ -1104,8 +1142,17 @@ impl Market {
                 }
                 _ => true,
             });
-            let near = v.position.distance(peer.position);
+            let mut near = v.position.distance(peer.position);
             let private = matches!(channel, Channel::Tell(_));
+            let (mut offers, mut text) = (offers, text);
+            if question.as_deref() == Some("")
+                && let Some((_, at)) = self.advertised(v)
+            {
+                // "how much?" is for whoever advertised last, and each time it may be about another ad.
+                near = (v.elapsed_ms - at) as f32 / 1000.;
+                offers = vec![(packet.clone(), None)];
+                text = format!("{text} {}", v.elapsed_ms / 10_000);
+            }
             self.offered.0 = Some((name.clone(), v.elapsed_ms));
             let peer = (peer.id, account, name);
             let call = Called::new(v, offers, peer, text, (near, ready, private));
@@ -1307,6 +1354,9 @@ impl Market {
             // Incoming requests inherit this quote; preparation keeps the quote it is banking for.
             if !self.preparing {
                 self.quote = Some(counter.clone());
+                if person {
+                    self.priced(account, v);
+                }
             }
             self.respond(v, (peer.id, account, name), ReplyKind::Counter(counter), c)?;
         }
@@ -2117,7 +2167,7 @@ const LIFE_GEAR_TIER: u8 = 10;
 /// Shorter names 2012 traders typed. A bot writes the first one listed for an item and reads them all.
 /// Gear and potions: 2012 chat in YTTSrb6Ydsw, NXm4dhW9IOk and 219DV88QRpI ("exa def", "deepsorc"). Every ring
 /// grade and stat was seen there, though not every pair. The holiday names, dhide and hydra come from earlier footage.
-const NICKNAMES: [(&str, &str); 65] = [
+const NICKNAMES: [(&str, &str); 74] = [
     ("Chicken Leg of Doom", "chicken leg"),
     ("Anatis Staff", "anatis"),
     ("America Ring", "usa ring"),
@@ -2158,6 +2208,9 @@ const NICKNAMES: [(&str, &str); 65] = [
     ("Drake Hide Armor", "drake hide"),
     ("Hippogriff Hide Armor", "hippo"),
     ("Hydra Skin Armor", "hydra"),
+    ("Roc Leather Armor", "roc leather"),
+    ("Desolation Armor", "deso"),
+    ("Vengeance Armor", "veng"),
     ("Vengeance Armor", "veng armor"),
     ("Abyssal Armor", "abby"),
     ("Robe of the Master", "master robe"),
@@ -2172,8 +2225,14 @@ const NICKNAMES: [(&str, &str); 65] = [
     ("Verdant Bow", "vbow"),
     ("Bow of Fey Magic", "fey"),
     ("Wand of Deep Sorcery", "deepsorc"),
+    ("Wand of Shadow", "shadow"),
     ("Staff of Horror", "horror"),
     ("Staff of Necrotic Arcana", "necrotic"),
+    ("Staff of Necrotic Arcana", "necro"),
+    ("Staff of Diabolic Secrets", "dia"),
+    ("Golden Shield", "gshield"),
+    ("Tome of Renewing", "renewing"),
+    ("Seal of the Divine", "divine seal"),
     ("Cloak of the Red Agent", "red agent"),
     ("Magesteel Quiver", "magesteel"),
     ("Essence Tap Skull", "etap"),
@@ -2343,6 +2402,11 @@ fn bounded_quote(give: &Goods, want: &Goods, c: &Content) -> Option<[Goods; 2]> 
     }
     rounded
 }
+/// "selling t7 bow", "S> t4 skull 1 speed". Nobody named a ring by its tier.
+pub(in crate::bots) fn tier_name(item: &crate::content::Object) -> Option<String> {
+    let word = (TYPE_WORDS.iter()).find(|word| slot_type(word) == Some(item.slot_type))?;
+    Some(format!("t{} {word}", item.tier?))
+}
 pub(in crate::bots) fn goods_text(g: &Goods, c: &Content) -> Result<String> {
     Ok(format!("{} {}", g.quantity, short_name(g.kind, c)?))
 }
@@ -2351,14 +2415,10 @@ pub(in crate::bots) fn short_name(kind: i32, c: &Content) -> Result<String> {
     Ok(
         if let Some((_, nick)) = NICKNAMES.iter().find(|(full, _)| *full == item.name) {
             (*nick).to_owned()
-        } else if let Some(tier) = item.tier
-            && item.name.len() > 17
-            && let Some(word) = TYPE_WORDS
-                .iter()
-                .find(|word| slot_type(word) == Some(item.slot_type))
+        } else if item.name.len() > 17
+            && let Some(tiered) = tier_name(item)
         {
-            // "selling t7 bow", "S> t4 skull 1 speed": how the December 8 sample shortened gear without a nickname.
-            format!("t{tier} {word}")
+            tiered
         } else {
             item.name.clone()
         },
@@ -2395,23 +2455,31 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
     let name = nick(name)
         .or_else(|| (pots.iter()).find_map(|end| nick(name.strip_suffix(end)?)))
         .map_or(name, |(full, _)| full);
-    // Live: "buying t4 scepter" went unanswered; 2012 players named gear by tier and type.
-    let tiered = name
-        .strip_prefix('t')
-        .and_then(|s| s.split_once(' '))
-        .and_then(|(tier, kind)| Some((tier.parse().ok()?, slot_type(kind)?)));
-    let mut items = c.objects.values().filter(|o| {
-        o.class == "Equipment"
-            && match tiered {
-                Some((tier, slot)) => o.tier == Some(tier) && o.slot_type == slot,
-                None => o.name.eq_ignore_ascii_case(name),
-            }
-    });
-    let kind = i32::from(items.next()?.kind);
-    if items.next().is_some() {
+    let kind = if let Some((tier, slot)) = tiered(name) {
+        let mut items = c
+            .objects
+            .values()
+            .filter(|o| o.class == "Equipment" && o.tier == Some(tier) && o.slot_type == slot);
+        let kind = i32::from(items.next()?.kind);
+        if items.next().is_some() {
+            return None;
+        }
+        kind
+    } else if name.contains(|ch: char| !ch.is_alphanumeric() && !" '.".contains(ch)) {
         return None;
-    }
+    } else {
+        c.item_values.named(name)?
+    };
     Some(Goods { kind, quantity })
+}
+
+/// "t10 robe", "robe t10", "tier 10 heavy armor". Live: "buying t4 scepter" went unanswered.
+fn tiered(name: &str) -> Option<(u8, i32)> {
+    let name = name.replace("tier ", "t").replace(" armor", "");
+    let (first, last) = name.split_once(' ')?;
+    [(first, last), (last, first)]
+        .into_iter()
+        .find_map(|(tier, kind)| Some((tier.strip_prefix('t')?.parse().ok()?, slot_type(kind)?)))
 }
 
 /// The item behind any name players use for it.
@@ -2481,44 +2549,81 @@ fn both_sides(text: &str) -> Option<[&str; 2]> {
     split(&SELL, &BUY).or_else(|| split(&BUY, &SELL).map(|[bought, sold]| [sold, bought]))
 }
 
-// Templates and human chat share the same shapes; the caller supplies literal slots or real goods.
-pub(in crate::bots) fn parse_advertisement(
-    text: &str,
-    parse: impl Fn(&str) -> Option<Goods>,
-) -> Option<Advertisement> {
-    let lower = text.trim().to_ascii_lowercase();
-    let text = lower.strip_suffix('!').unwrap_or(&lower).trim_end();
-    let text = if let Some((body, name)) = text.rsplit_once(" @") {
-        if name != "{name}"
-            && (name.is_empty()
-                || name.len() > 16
-                || !name.bytes().all(|b| b.is_ascii_alphanumeric()))
-        {
-            return None;
-        }
-        body
-    } else {
-        text
+/// The offer without its shouting and the name at its end: "S> SUP DEF @@@@Trader!!!".
+fn unsigned(text: &str) -> Option<&str> {
+    const SHOUT: [char; 3] = ['!', '@', ' '];
+    let text = text.trim_end_matches(SHOUT);
+    let Some((offer, name)) = text.rsplit_once('@') else {
+        return Some(text);
     };
-    if text.contains(['@', '!']) {
-        return None;
-    }
-    if let Some([sold, bought]) = both_sides(text) {
-        let q = [parse(sold)?, parse(bought)?];
-        return (q[0].kind != q[1].kind).then_some(Advertisement::Quote(q));
-    }
-    let opening = [
+    let name = name.trim_start();
+    (name.len() <= 16 && name.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| offer.trim_end_matches(SHOUT))
+        .filter(|offer| !offer.contains(['@', '!']))
+}
+fn opened(text: &str) -> Option<(&'static str, &str)> {
+    [
         "wts ", "sell ", "selling ", "s>", "trading ", "trade ", "t>", "wtb ", "buy ", "buying ",
         "b>",
     ]
     .into_iter()
-    .find_map(|prefix| {
-        text.strip_prefix(prefix).map(|body| {
-            (
-                body.trim(),
-                matches!(prefix, "wtb " | "buy " | "buying " | "b>"),
-            )
-        })
+    .find_map(|opening| Some((opening, text.strip_prefix(opening)?.trim())))
+}
+
+/// "selling magesteel and dsphere 1 spd each" as one ad for each of them. A price that covers only part of the list,
+/// or several goods together, stays unread.
+fn listed(text: &str, c: &Content) -> Option<Vec<String>> {
+    let lower = text.trim().to_ascii_lowercase().replace(" >", ">");
+    let (opening, body) = opened(unsigned(&lower)?)?;
+    let (body, each) = (body.strip_suffix(" each")).map_or((body, false), |body| (body, true));
+    let ads: Vec<_> = body
+        .split([',', '/', '&'])
+        .flat_map(|part| part.split(" and "))
+        .flat_map(|part| part.split(opening))
+        .map(str::trim)
+        .filter(|goods| !goods.is_empty())
+        .map(|goods| format!("{opening}{goods}"))
+        .collect();
+    let read = |ad: &String| parse_advertisement(ad, |s| parse_goods(s, c));
+    let priced = |ad: &String| Some(matches!(read(ad)?, Advertisement::Quote(_)));
+    let priced: Vec<_> = ads.iter().map(priced).collect::<Option<_>>()?;
+    let (last, others) = priced.split_last()?;
+    if others.is_empty() {
+        return None;
+    }
+    if !each {
+        return others.iter().all(|p| p == last).then_some(ads);
+    }
+    let Advertisement::Quote([give, want]) = read(ads.last()?)? else {
+        return None;
+    };
+    let price = if opening.starts_with(['b']) || opening == "wtb " {
+        give
+    } else {
+        want
+    };
+    let price = goods_text(&price, c).ok()?;
+    let (last, others) = ads.split_last()?;
+    let others = others.iter().map(|ad| format!("{ad} for {price}"));
+    let ads: Vec<_> = others.chain([last.clone()]).collect();
+    ads.iter()
+        .all(|ad| matches!(read(ad), Some(Advertisement::Quote(_))))
+        .then_some(ads)
+}
+
+pub(in crate::bots) fn parse_advertisement(
+    text: &str,
+    parse: impl Fn(&str) -> Option<Goods>,
+) -> Option<Advertisement> {
+    let lower = text.trim().to_ascii_lowercase().replace(" >", ">");
+    let text = unsigned(&lower)?;
+    if let Some([sold, bought]) = both_sides(text) {
+        let q = [parse(sold)?, parse(bought)?];
+        return (q[0].kind != q[1].kind).then_some(Advertisement::Quote(q));
+    }
+    let opening = opened(text).map(|(prefix, body)| {
+        let buying = matches!(prefix, "wtb " | "buy " | "buying " | "b>");
+        (body, buying)
     });
     let (body, buying) = opening.unwrap_or((text, false));
     let explicit = body
@@ -2528,25 +2633,28 @@ pub(in crate::bots) fn parse_advertisement(
         .or_else(|| {
             let priced = body.strip_suffix([')', ']'])?;
             priced.split_once(['(', '['])
-        });
+        })
+        // "buying def with 3 spd", "S> Mnova - 2 Life"
+        .or_else(|| body.split_once(" with ").filter(|_| buying))
+        .or_else(|| body.split_once(" - "));
     let mut candidates = Vec::new();
     if let Some((first, second)) = explicit {
         candidates.push([parse(first.trim())?, parse(second.trim())?]);
     } else if opening.is_some() {
+        // First as one name: "roc leather armor" is no Roc for a Leather Armor.
+        if let Some(goods) = parse(body) {
+            return Some(if buying {
+                Advertisement::Buying(goods)
+            } else {
+                Advertisement::Selling(goods)
+            });
+        }
         for (i, _) in body.char_indices().filter(|(_, ch)| *ch == ' ') {
             if let (Some(first), Some(second)) =
                 (parse(body[..i].trim()), parse(body[i + 1..].trim()))
             {
                 candidates.push([first, second]);
             }
-        }
-        if candidates.is_empty() {
-            let goods = parse(body)?;
-            return Some(if buying {
-                Advertisement::Buying(goods)
-            } else {
-                Advertisement::Selling(goods)
-            });
         }
     }
     if candidates.len() != 1 {
@@ -2570,7 +2678,7 @@ pub(in crate::bots) fn too_many_choices(text: &str) -> bool {
         .is_some()
 }
 
-/// "buy t10 or t11 robe 1 spd" as the ads it stands for. Never take just the part that parsed.
+/// "buy t10 or t11 robe 1 spd" or "selling gbow, dhide" as the ads it stands for. Never take just the part that parsed.
 pub(in crate::bots) fn alternatives(text: &str, c: &Content) -> Option<Vec<String>> {
     if too_many_choices(text) {
         return None;
@@ -2599,7 +2707,7 @@ pub(in crate::bots) fn alternatives(text: &str, c: &Content) -> Option<Vec<Strin
         })
     }
     // A short line may still admit many ways to share words around "or".
-    expand(text, c, &mut 64)
+    listed(text, c).or_else(|| expand(text, c, &mut 64))
 }
 
 pub(in crate::bots) fn parse_quote(text: &str, c: &Content) -> Option<[Goods; 2]> {
