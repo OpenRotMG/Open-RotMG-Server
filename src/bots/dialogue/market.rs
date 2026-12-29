@@ -337,11 +337,14 @@ impl Service {
         id: i32,
         text: String,
     ) {
-        let lower = text.trim().to_ascii_lowercase();
+        let text = text.trim();
+        if text.starts_with('/') {
+            return;
+        }
+        let lower = text.to_ascii_lowercase();
         let settled = self.haggle(id, &lower, &content);
         if settled.is_none()
-            && (lower.starts_with('/')
-                || parse_advertisement(&lower, |s| parse_goods(s, &content)).is_some()
+            && (parse_advertisement(&lower, |s| parse_goods(s, &content)).is_some()
                 || !TRADE_CUES.iter().any(|cue| lower.contains(cue)))
         {
             return;
@@ -426,8 +429,6 @@ impl Service {
     /// "dhide" when asked what for.
     fn haggle(&self, id: i32, line: &str, c: &Content) -> Option<String> {
         const MEMORY: Duration = Duration::from_secs(120);
-        let private = line.strip_prefix("/tell ").and_then(|l| l.split_once(' '));
-        let line = private.map_or(line, |(_, said)| said);
         let mut haggles = self.haggles.lock().expect("haggles poisoned");
         if haggles.len() >= 512 {
             haggles.clear();
@@ -801,6 +802,69 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn tells_never_enter_public_trade_translation() {
+        use crate::bots::runtime::tests::actor;
+        let (dir, app) = crate::server::test_app();
+        app.world.clock.set_paused(true);
+        let (_a, sender, _echo, _) = actor(&app, "sender", "Sender", [-1; 8]).await;
+        let (_b, peer, mut inbox, _) = actor(&app, "peer", "Peer", [-1; 8]).await;
+        let (_c, bot, mut heard, _) = actor(&app, "trader", "Trader", [-1; 8]).await;
+        let now = app.world.clock.now();
+        let peer_tell = "/tell Peer dhide";
+        let ignored = "  /T Peer s>dragonsoul b>any pot";
+        let bot_tell = "/TeLL Trader i buy for 1 spd";
+        app.world
+            .directory(move |d| {
+                let w = d.worlds.get_mut(&-2).unwrap();
+                for id in [sender, peer] {
+                    w.players.get_mut(&id).unwrap().controller = crate::world::Controller::Human;
+                }
+                w.players.get_mut(&bot).unwrap().pos = w.players[&sender].pos;
+                let account = w.players[&sender].character.account;
+                d.chat(sender, peer_tell.into(), now)?;
+                d.worlds
+                    .get_mut(&-2)
+                    .unwrap()
+                    .sync_account_lists(peer, Some([BTreeSet::new(), [account].into()]))?;
+                d.chat(sender, ignored.into(), now)?;
+                d.chat(sender, bot_tell.into(), now)
+            })
+            .await
+            .unwrap();
+        let service =
+            Arc::new(Service::new("unused", "http://127.0.0.1:1", Duration::from_secs(1)).unwrap());
+        let translate = |line: &str| {
+            service.translate_trade(app.world.clone(), app.content.clone(), sender, line.into())
+        };
+        for line in [peer_tell, ignored, bot_tell, " /guild dhide"] {
+            translate(line);
+            assert!(service.haggles.lock().unwrap().is_empty(), "{line}");
+        }
+        assert!(service.translations.lock().unwrap().is_empty());
+        assert_eq!(service.health()["daily_requests"], 0);
+        let tells = |rx: &mut tokio::sync::mpsc::Receiver<Packet>, name| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|p| {
+                    conversation::whispered(&p, name)
+                        .unwrap()
+                        .map(|(_, text)| text)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(tells(&mut inbox, "Peer"), ["dhide"]);
+        assert_eq!(tells(&mut heard, "Trader"), ["i buy for 1 spd"]);
+        translate("i buy for 1 spd");
+        let public = tokio::time::timeout(Duration::from_secs(2), heard.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(public.id, wire::TEXT);
+        assert!(String::from_utf8_lossy(&public.body).contains("wtb ? for 1 spd"));
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn an_offer_that_names_only_its_price_takes_the_item_from_the_talk_or_stays_open() {
         let c = content();
@@ -820,10 +884,7 @@ mod tests {
             hears(3, "id sell it for 2 def").as_deref(),
             Some("wts ? for 2 def")
         );
-        assert_eq!(
-            hears(3, "/tell Trader a dhide").as_deref(),
-            Some("wts dhide for 2 def")
-        );
+        assert_eq!(hears(3, "a dhide").as_deref(), Some("wts dhide for 2 def"));
         // A person in the Nexus, Dec 28 2026; nobody answered.
         for line in [
             "s>dragonsoul sword, any pot",
