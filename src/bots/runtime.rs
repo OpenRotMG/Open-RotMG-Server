@@ -288,7 +288,8 @@ async fn public_call(
         );
         brain.close_composition(app, false).await?;
     }
-    if brain.draft.is_none() {
+    // Reopening the composer for a queued remark would suppress the retreat or escape just chosen.
+    if brain.draft.is_none() && brain.activity != Activity::Survive {
         let speech = if idle {
             brain
                 .mind
@@ -319,11 +320,7 @@ async fn public_call(
                     let (line, until) = brain.remark.take()?;
                     (view.time_ms < until).then_some(line)
                 })
-                .or_else(|| {
-                    (brain.activity != Activity::Survive)
-                        .then(|| brain.holiday.line.take())
-                        .flatten()
-                })
+                .or_else(|| brain.holiday.line.take())
         };
         if let Some(text) = text {
             let _ = brain
