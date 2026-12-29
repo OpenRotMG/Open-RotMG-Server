@@ -288,7 +288,8 @@ impl Brain {
         p: &VisibleObject,
     ) -> Result<bool> {
         if !RUNS.iter().any(|r| r.0 == p.kind)
-            || !progression::ready(v, c, p.kind)
+            || !(progression::ready(v, c, p.kind)
+                || self.answering(v, p.kind) && progression::dungeon_ready(v, c, p.kind))
             || self.committed(v)
             || self.mind.market.incoming.is_some()
         {
@@ -356,6 +357,12 @@ impl Brain {
         {
             return Ok(Some("lifecycle_or_map"));
         }
+        // Asked before what passes: live, Dec 29 2026, a bot said "omw" while its teleport cooled down and never was fit to go.
+        if let Activity::Dungeon(portal) = activity
+            && progression::unfit(v, c, portal).is_some()
+        {
+            return Ok(Some("activity_readiness"));
+        }
         if v.character.items[0] < 0 || v.character.hp * 4 < v.character.stats[0] * 3 {
             return Ok(Some("health_or_weapon"));
         }
@@ -368,7 +375,9 @@ impl Brain {
         if self.committed(v) || self.mind.market.incoming.is_some() {
             return Ok(Some("ordinary_commitment"));
         }
-        if !matches!(v.map.template.as_deref(), Some("realm") | Some("nexus"))
+        let gathers = matches!(activity, Activity::Dungeon(_));
+        if !(v.map.template.as_deref() == Some("realm")
+            || !gathers && v.map.template.as_deref() == Some("nexus"))
             || matches!(self.goal, Goal::Portal(id) if v.objects.iter().any(|p| p.id == id && p.usable))
         {
             return Ok(Some("ordinary_dungeon_or_world"));
@@ -401,9 +410,7 @@ impl Brain {
                     && (v.character.level == 20 || self.ambitious())
             }
             Activity::Sphinx => v.map.template.as_deref() == Some("realm") && events::ready(v, c),
-            Activity::Dungeon(portal) => {
-                v.map.template.as_deref() == Some("realm") && progression::ready(v, c, portal)
-            }
+            Activity::Dungeon(portal) => progression::dungeon_ready(v, c, portal),
         };
         if !interested {
             return Ok(Some("activity_readiness"));
@@ -459,10 +466,8 @@ impl Brain {
             return false;
         }
         bands.teleportable(v, p)
-            || self.ambitious()
-                && self.crowd.near(v, p) >= 3
-                && (fit || bands.survivable(v, p))
-            || matches!(activity, Activity::Dungeon(portal) if progression::ready(v, c, portal))
+            || self.ambitious() && self.crowd.near(v, p) >= 3 && (fit || bands.survivable(v, p))
+            || matches!(activity, Activity::Dungeon(portal) if progression::dungeon_ready(v, c, portal))
                 && (v.character.level >= 20 || bands.survivable(v, p) && !bands::in_godlands(v, p))
     }
     /// What this player says about not coming, if it is something others would say. Only dungeons are talked about.
@@ -477,8 +482,8 @@ impl Brain {
             return Ok(None);
         };
         let name = phrases::dungeon_name(portal).context("call for an unnamed dungeon")?;
-        let level = v.character.level;
         let no = |rank, lines: &[&str]| Ok(Some(refusals::Answer::no(rank, lines)));
+        let unfit = progression::unfit(v, c, portal);
         match reason {
             "no_potion_need" => match reward(portal) {
                 Some(potion) => {
@@ -496,16 +501,9 @@ impl Brain {
             "ordinary_commitment" if self.group.is_some() || self.companion.is_some() => {
                 no(3, &["with some1 rn", "busy w some1"])
             }
-            "activity_readiness" if level < if portal == 0x718 { 14 } else { 20 } => {
-                let short = format!("im only lvl {level}");
-                no(5, &[&short, &format!("{short} lol")])
-            }
+            "activity_readiness" if unfit.is_some() => no(4, &[unfit.as_deref().expect("checked")]),
             "activity_readiness" if v.character.hp * 4 >= v.character.stats[0] * 3 => {
-                if portal != 0x718 && events::equipped(v, c) {
-                    no(3, &["no mp", "need mp first"])
-                } else {
-                    no(4, &["my gear is 2 bad", "need better gear first"])
-                }
+                no(3, &["no mp", "need mp first"])
             }
             "unsafe_realm_destination" => no(6, &["id die there", "2 scary for me"]),
             _ => Ok(None),
@@ -550,45 +548,122 @@ impl Brain {
             );
             return Ok(());
         }
-        self.weigh_call(v, c, actor, name, activity, person)?;
-        Ok(())
+        self.weigh_call(v, c, actor, name, activity, person)
     }
-    /// A person's private call: what this player answers, true to what it then does.
-    pub(super) fn private_call(
+    /// What this player says to a person who asked it, not everyone, along to a dungeon. A yes starts the outing.
+    pub(super) fn asked_along(
         &mut self,
         v: &PlayerView,
         c: &Content,
         (account, name): (i32, &str),
-        text: &str,
-    ) -> Result<Option<String>> {
-        let portal = match phrases::understand(text) {
-            Some(Meaning::Call(Activity::Dungeon(portal))) => Some(portal),
-            _ => phrases::called_dungeon(text),
-        };
-        let Some(portal) = portal else {
-            return Ok(None);
-        };
+        portal: u16,
+        society: &mut adventures::Society,
+    ) -> Result<String> {
+        let activity = Activity::Dungeon(portal);
         let marker = v.player_markers.iter().find(|m| m.account == account);
-        let lines = match marker.map(|m| m.id) {
-            Some(actor) if v.map.template.as_deref() == Some("realm") => {
-                let verdict =
-                    self.weigh_call(v, c, actor, name, Activity::Dungeon(portal), true)?;
-                // Nobody else was asked, and it is answered right here.
-                self.calls.answers.clear();
-                if let Some(o) = &mut self.calls.opportunity {
-                    o.reserve = None;
-                }
-                match verdict {
-                    Some(refusals::Answer::Coming) => vec!["omw".into(), "k omw".into()],
-                    Some(refusals::Answer::No { lines, .. }) => lines,
-                    None => vec!["nah cant rn".into(), "cant rn sry".into()],
-                }
-            }
-            _ => vec!["not in ur realm".into(), "diff realm sry".into()],
+        // Whoever has just gone in was heard a moment too late, but the door is still there.
+        let door = v.dungeon_entries.iter().find(|e| {
+            e.account == account && e.portal_kind == portal && e.expires_ms > v.elapsed_ms
+        });
+        let door = door.and_then(|e| v.objects.iter().find(|p| p.id == e.portal && p.usable));
+        let at = marker.map(|m| m.position).or(door.map(|p| p.position));
+        let room = progression::has_room(v, c, portal, self.mind.future_class, &self.mind.market)?;
+        let together = self.guest() == Some(account);
+        let afar = |at: Pos| at.distance(v.position) > 12. && !self.dares(v, c, Some(portal), at);
+        // A partner comes along whether or not there is anything in it for them.
+        let reason = if !together && self.call_motive(v, c, activity)?.is_none() {
+            Some("no_potion_need")
+        } else if !together && !room {
+            Some("no_reward_space")
+        } else if at.is_some_and(afar) {
+            Some("unsafe_realm_destination")
+        } else {
+            None
         };
-        Ok(lines.into_iter().choose(&mut self.rng))
+        let excuse = match reason {
+            Some(reason) => self.call_excuse(v, c, activity, reason)?,
+            None => None,
+        };
+        let template = v.map.template.as_deref();
+        let lines = if let Some(why) = self.bound(v, account, society) {
+            vec![why.to_owned()]
+        } else if let Some(why) = progression::unfit(v, c, portal) {
+            // Said now, so not once more when they stand at it.
+            self.escort.refuse(v, portal);
+            let wait = if together { ", ill wait here" } else { "" };
+            vec![format!("cant {why}{wait}"), format!("nah {why}{wait}")]
+        } else if let Some(refusals::Answer::No { lines, .. }) = excuse {
+            lines
+        } else {
+            let lines: &[&str] = match (template, at) {
+                (Some("nexus"), None) => &["im in nexus", "in nexus rn"],
+                (Some("vault"), _) => &["im in my vault", "in vault rn"],
+                (Some("realm"), None) => &["not in ur realm", "diff realm sry"],
+                (Some("realm" | "nexus"), Some(at)) => {
+                    let purpose = adventures::Purpose::Run { portal, item: None };
+                    let member = |account, name: &str| adventures::Member {
+                        account,
+                        name: name.into(),
+                    };
+                    let me = member(v.session.account, &self.mind.market.name);
+                    society.come_along(me, member(account, name), purpose, v.elapsed_ms);
+                    // The outing replaces an earlier "follow me".
+                    (self.agreement, self.companion) = (None, None);
+                    if v.character.hp * 4 < v.character.stats[0] * 3 {
+                        &["k need hp first", "yea 1 sec need hp", "k lemme heal 1st"]
+                    } else if !progression::dungeon_ready(v, c, portal) {
+                        &["k need mp first", "yea 1 sec no mp"]
+                    } else if at.distance(v.position) > 12. {
+                        &["omw", "k omw", "yea omw"]
+                    } else {
+                        &["k", "sure", "k lets go", "yea lets go"]
+                    }
+                }
+                _ => &["in a dungeon rn", "after this dungeon"],
+            };
+            lines.iter().map(|line| (*line).to_owned()).collect()
+        };
+        let answer = lines.into_iter().choose(&mut self.rng);
+        let answer = answer.context("no answer to a person who asked")?;
+        tracing::info!(
+            account = v.session.account,
+            person = account,
+            portal,
+            reason,
+            answer,
+            "bot asked along to a dungeon"
+        );
+        Ok(answer)
     }
-    /// Decides on a call; the answer is what it would say for it, nothing when there is nothing to say.
+    /// What keeps this player from going anywhere with this person. Other bots are left for them.
+    fn bound(
+        &self,
+        v: &PlayerView,
+        account: i32,
+        society: &adventures::Society,
+    ) -> Option<&'static str> {
+        let person = |a: i32| a != account && !society.inhabitant(a);
+        if self.profile.seated {
+            Some("nah im trading here")
+        } else if self.mind.market.engaged() || self.mind.social.gift_active() {
+            Some("cant im trading")
+        } else if self.guest().is_some_and(person)
+            || (self.offered.as_ref())
+                .is_some_and(|o| o.until > v.elapsed_ms && person(o.to.account))
+            || (self.agreement.as_ref()).is_some_and(|a| {
+                v.time_ms < self.invitation_until
+                    && !v
+                        .objects
+                        .iter()
+                        .any(|p| p.name == a.partner && p.account == Some(account))
+            })
+        {
+            Some("cant im with some1 rn")
+        } else {
+            None
+        }
+    }
+    /// Decides on a call.
     fn weigh_call(
         &mut self,
         v: &PlayerView,
@@ -597,14 +672,14 @@ impl Brain {
         name: &str,
         activity: Activity,
         person: bool,
-    ) -> Result<Option<refusals::Answer>> {
+    ) -> Result<()> {
         // The whole Realm reads the chat, and anyone can teleport to a name in it.
         let Some(peer) = v.player_markers.iter().find(|p| {
             p.id == actor && p.name == name && p.account > 0 && p.account != v.session.account
         }) else {
             self.calls
                 .record(v, actor, activity, "declined", "unbound_speaker", None);
-            return Ok(None);
+            return Ok(());
         };
         let caller = peer.account;
         self.calls.observe(v);
@@ -614,15 +689,12 @@ impl Brain {
             .iter()
             .any(|s| s.world == v.session.world && s.account == caller && s.activity == activity)
         {
-            let coming = self.calls.opportunity.as_ref();
-            let coming = coming.is_some_and(|o| o.account == caller && o.activity == activity)
-                || matches!(activity, Activity::Dungeon(portal) if self.answering(v, portal));
-            return Ok(coming.then_some(refusals::Answer::Coming));
+            return Ok(());
         }
         if self.calls.seen.len() >= 32 {
             self.calls
                 .record(v, actor, activity, "declined", "dedup_capacity", None);
-            return Ok(None);
+            return Ok(());
         }
         let until = |ms| (v.elapsed_ms.checked_add(ms)).context("public call deadline overflow");
         self.calls.seen.push_back(Seen {
@@ -659,11 +731,10 @@ impl Brain {
         if let Some(reason) = rejection.filter(|reason| *reason == "chance" || !passing) {
             self.calls
                 .record(v, actor, activity, "declined", reason, motive);
-            let excuse = self.call_excuse(v, c, activity, reason)?;
-            if person && let Some(excuse) = &excuse {
-                self.tell_others(caller, activity, excuse.clone());
+            if person && let Some(excuse) = self.call_excuse(v, c, activity, reason)? {
+                self.tell_others(caller, activity, excuse);
             }
-            return Ok(excuse);
+            return Ok(());
         }
         let reason = rejection.unwrap_or(if bond > 0 {
             "ready_for_someone_known"
@@ -695,7 +766,7 @@ impl Brain {
         };
         self.calls
             .record(v, actor, activity, status, reason, motive);
-        Ok(Some(refusals::Answer::Coming))
+        Ok(())
     }
     fn tell_others(&mut self, caller: i32, activity: Activity, answer: refusals::Answer) {
         if let Activity::Dungeon(portal) = activity

@@ -467,8 +467,8 @@ async fn stop_typing(app: &App, brain: &mut Brain) -> Result<()> {
     Ok(())
 }
 
-/// Whoever types stands still, and whoever owes an answer stays. Only the teleport to someone's call goes ahead: it is
-/// decided once, and the caller reads the answer anywhere in the Realm.
+/// Whoever types stands still, and whoever owes an answer stays. Only the teleport to someone's call or to company goes
+/// ahead: it is decided once, and they read the answer anywhere in the Realm.
 pub(super) fn hold_still(brain: &Brain, decision: &mut Decision, answering: bool) {
     let typing = brain.draft.is_some();
     if typing {
@@ -476,7 +476,9 @@ pub(super) fn hold_still(brain: &Brain, decision: &mut Decision, answering: bool
         decision.aim = None;
         decision.item = None;
     }
-    let called = brain.just_set_off() && matches!(decision.journey, Some(Journey::Regroup(_)));
+    let expected =
+        brain.just_set_off() || brain.guest().is_some() && matches!(decision.goal, Goal::Follow(_));
+    let called = expected && matches!(decision.journey, Some(Journey::Regroup(_)));
     if !called && (typing || answering && brain.activity != Activity::Survive) {
         decision.journey = None;
     }
@@ -1373,6 +1375,12 @@ pub(super) async fn launch(
                         society.set_leaving(account,brain.leaving(&view));
                     }
                     accompany_guest(&app, &mut brain, &view).await?;
+                    if ready_reply.is_none() && let Some(word) = brain.at_their_door(&view, &app.content) {
+                        tracing::info!(account, word, "bot told its partner at a dungeon");
+                        let mut request = brain.words_for(brain.guest_seen(&view).context("told a partner out of sight")?, "", &word);
+                        let reply = request.answer.take().context("words for a partner")?;
+                        ready_reply = Some((request, reply, "plain".into()));
+                    }
                     let observed_phase=brain.group.as_ref().map_or(adventures::Phase::Seeking,|g|g.phase(&view));
                     if observed_phase!=phase {tracing::info!(account,?observed_phase,"autonomous adventure phase changed");phase=observed_phase;}
                     if brain.group.as_ref().is_some_and(|g|g.met(&view,&completed)) {
@@ -1472,13 +1480,11 @@ pub(super) async fn launch(
                             && let Some(online @ (_, account, ..)) = app.world.directory({ let sender = sender.clone(); move |d| Ok(d.online(&sender)) }).await?
                             && !app.society.lock().expect("adventure registry poisoned").inhabitant(account)
                         {
-                            let friend = {
-                                let mut society = app.society.lock().expect("adventure registry poisoned");
-                                society.heard_from(account);
-                                society.friend(view.session.account, account)
-                            };
+                            let mut society = app.society.lock().expect("adventure registry poisoned");
+                            society.heard_from(account);
+                            let friend = society.friend(view.session.account, account);
                             let peer = conversation::Peer::online(&view, sender, online);
-                            Some(brain.whisper_request(&text, &peer, &view, &app.content, friend)?)
+                            Some(brain.whisper_request(&text, &peer, &view, &app.content, friend, &mut society)?)
                         } else { addressed };
                         if let Some(mut request) = addressed {
                             // A rate-limited correction must still invalidate the older promise.

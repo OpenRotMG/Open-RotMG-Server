@@ -143,3 +143,26 @@ fn another_plan_is_told_from_talk_about_a_place() {
         assert_eq!(suggestion(text), activity, "{text}");
     }
 }
+
+#[test]
+fn one_player_is_asked_along_to_a_dungeon_in_many_words() {
+    for (text, asks) in [
+        ("come sprite with me", true),
+        ("sprite?", true),
+        ("sprite", true),
+        ("wanna do sprite", true),
+        ("wanna do sprite with me?", true),
+        ("can u come sprite", true),
+        ("help me do sprite", true),
+        ("follow me to sprite world", true),
+        ("is sprite open?", false),
+        ("sprite open?", false),
+        ("no sprite", false),
+        ("dont do sprite", false),
+        ("i died in sprite", false),
+        ("whats in sprite", false),
+        ("sprite is so easy lol", false),
+    ] {
+        assert_eq!(asked_dungeon(text), asks.then_some(0x70c), "{text}");
+    }
+}

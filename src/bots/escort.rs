@@ -19,7 +19,15 @@ pub(super) struct Escort {
     limit: Option<u8>,
     told: bool,
     pub died: bool,
+    /// The dungeon portal they went through or stand at.
+    door: Option<i32>,
     next_handout: u64,
+}
+impl Escort {
+    pub(super) fn refuse(&mut self, v: &PlayerView, portal: u16) {
+        let door = v.objects.iter().find(|p| p.usable && p.kind == portal);
+        self.door = door.map(|p| p.id).or(self.door);
+    }
 }
 /// What to tell the person, and why the outing is over if it is.
 pub(super) struct Word {
@@ -150,11 +158,16 @@ impl Brain {
                 // Whoever says yes may be through the door before the answer is worded.
                 && e.observed_ms + dialogue::PATIENCE.as_millis() as u64 >= self.escort.started
                 && e.expires_ms > v.elapsed_ms
+        });
+        // Whoever heals first still knows which door they were asked through.
+        let agreed = self.group.as_ref()?.purpose.portal();
+        let door = v.objects.iter().find(|p| {
+            p.usable
+                && match entry {
+                    Some(e) => p.id == e.portal && p.kind == e.portal_kind,
+                    None => self.escort.door == Some(p.id) && agreed == Some(p.kind),
+                }
         })?;
-        let door = v
-            .objects
-            .iter()
-            .find(|p| p.id == entry.portal && p.kind == entry.portal_kind && p.usable)?;
         Some((door.id, door.position))
     }
     pub(super) fn accompany(
@@ -300,7 +313,7 @@ impl Brain {
                     Goal::Loot(_) => at.distance(v.position) < 8.,
                     _ => false,
                 }));
-        if distance > leash && !occupied && self.crowd.bands.survivable(v, at) {
+        if distance > leash && !occupied && self.dares(v, c, self.heading_for(), at) {
             // The way to a dungeon's boss scores 105 once a player is on it.
             choices.push((if dungeon { 106. } else { 96. }, goal, at));
         }
@@ -318,8 +331,38 @@ impl Brain {
     ) -> bool {
         v.elapsed_ms < self.escort.next_handout && bag.contents.contains(&HEALTH)
     }
+    /// Whether this player goes where its company is. A level 20 up to their dungeon is up to the ground they stand on.
+    pub(super) fn dares(&self, v: &PlayerView, c: &Content, portal: Option<u16>, at: Pos) -> bool {
+        self.crowd.bands.survivable(v, at)
+            || v.character.level == 20
+                && portal.is_some_and(|p| p != 0x717 && progression::unfit(v, c, p).is_none())
+    }
+    /// The dungeon the outing is for.
+    fn heading_for(&self) -> Option<u16> {
+        self.group.as_ref()?.purpose.portal()
+    }
+    /// What to say to the person who stands at a dungeon this player can't enter, or not yet, once for each door.
+    pub(super) fn at_their_door(&mut self, v: &PlayerView, c: &Content) -> Option<String> {
+        let at = self.guest_seen(v)?.position;
+        if v.map.template.as_deref() != Some("realm") {
+            return None;
+        }
+        let door = v.objects.iter().find(|p| {
+            p.usable
+                && p.position.distance(at) <= 4.
+                && crate::dungeon::DUNGEONS.iter().any(|d| d.0 == p.kind)
+        })?;
+        if self.escort.door.replace(door.id) == Some(door.id) {
+            return None;
+        }
+        progression::unfit(v, c, door.kind)
+            .map(|why| format!("cant {why}, ill wait here"))
+            .or_else(|| {
+                (v.character.hp * 4 < v.character.stats[0] * 3).then(|| "1 sec need hp".into())
+            })
+    }
     /// Too far behind to walk back to.
-    pub(super) fn guest_afar(&self, v: &PlayerView, s: &Scene) -> Option<i32> {
+    pub(super) fn guest_afar(&self, v: &PlayerView, c: &Content, s: &Scene) -> Option<i32> {
         let guest = self.guest_seen(v)?;
         (guest.position.distance(v.position) > 24.
             && v.map.allow_teleport
@@ -327,7 +370,7 @@ impl Brain {
             && v.time_ms >= self.next_teleport
             && s.health >= 0.75
             && peaceful(&s.enemies, v.position)
-            && self.crowd.bands.survivable(v, guest.position))
+            && self.dares(v, c, self.heading_for(), guest.position))
         .then_some(guest.id)
     }
 }

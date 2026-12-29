@@ -504,7 +504,15 @@ fn nexus_market_spaces_unchanged_ads_without_delaying_changed_terms() {
     let mut facts = |market: Market| {
         brain.mind.market = market;
         let peer = crate::bots::conversation::Peer::seen(&v.objects[0]).unwrap();
-        let request = (brain.whisper_request("whats ur price", &peer, &v, &c, false)).unwrap();
+        let request = (brain.whisper_request(
+            "whats ur price",
+            &peer,
+            &v,
+            &c,
+            false,
+            &mut crate::bots::adventures::Society::default(),
+        ))
+        .unwrap();
         let facts = request.payload["scene"]["messages"][0]["content"].as_str();
         let answer = request.answer.map(|a| a.reply.to_lowercase());
         (facts.unwrap().to_owned(), answer)

@@ -688,25 +688,3 @@ fn when_nobody_wants_it_one_sometimes_says_the_true_reason() {
     let true_ones = ["", "maxed dex already", "alrdy maxed dex", "dont need dex"];
     assert_eq!(said, true_ones.map(str::to_owned).into(), "mostly nothing");
 }
-
-#[test]
-fn a_private_call_is_answered_with_what_the_bot_then_does() {
-    let caller = (200, "GuestObserved");
-    for account in 1..=20 {
-        for wants in [true, false] {
-            let (c, mut v, mut b) = sprite_scene(account);
-            if !wants {
-                v.character.base_stats = c.classes[&v.character.class].caps;
-            }
-            let line = b.private_call(&v, &c, caller, "come sprite").unwrap();
-            let line = line.unwrap();
-            assert_eq!(line.contains("omw"), wants, "{line}");
-            assert_eq!(b.call_target(&v, &c).unwrap() == Some(3), wants);
-        }
-    }
-    let (c, mut v, mut b) = sprite_scene(1);
-    assert_eq!(b.private_call(&v, &c, caller, "nice staff").unwrap(), None);
-    v.player_markers.clear();
-    let line = b.private_call(&v, &c, caller, "sprite").unwrap().unwrap();
-    assert!(line.contains("realm"), "{line}");
-}

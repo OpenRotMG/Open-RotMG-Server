@@ -3047,7 +3047,11 @@ impl Brain {
                         // Whoever came along for something else is not taken into a Mad Lab.
                         (portal.kind == 0x890 && g.guest.is_none()
                             || !g.finished && g.purpose.portal() == Some(portal.kind))
-                            && progression::ready(v, content, portal.kind)
+                            && if g.guest.is_some() {
+                                progression::dungeon_ready(v, content, portal.kind)
+                            } else {
+                                progression::ready(v, content, portal.kind)
+                            }
                     } else if matches!(portal.kind, 0x717 | 0x890)
                         || portal.kind == 0x718 && !farmer
                     {
@@ -3143,7 +3147,7 @@ impl Brain {
             }
         }
         self.crowd.observe_gathering(v, &self.goal);
-        if let Some(guest) = self.guest_afar(v, s) {
+        if let Some(guest) = self.guest_afar(v, content, s) {
             tracing::info!(
                 player = v.session.player,
                 guest,

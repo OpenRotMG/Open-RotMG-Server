@@ -187,6 +187,46 @@ pub(super) fn ready(v: &PlayerView, content: &Content, portal: u16) -> bool {
     }
 }
 
+/// The level from which a player goes into a dungeon in company.
+pub(super) fn company_level(portal: u16) -> i32 {
+    match portal {
+        0x717 | 0x719 | 0x733 | 0x742 => 2,
+        0x890 | 0x730 | crate::dungeon::tomb::PORTAL => 20,
+        _ => 14,
+    }
+}
+/// Why this player can't go into a dungeon even in company, whatever its health and mana right now.
+pub(super) fn unfit(v: &PlayerView, content: &Content, portal: u16) -> Option<String> {
+    let own = &v.character;
+    let needed = company_level(portal);
+    if own.level < needed {
+        return Some(format!("im only lvl {}", own.level));
+    }
+    let Some(weapon) = u16::try_from(own.items[0]).ok().map(|k| &content.objects[&k]) else {
+        return Some("i got no weapon".into());
+    };
+    let (hp, tier) = match needed {
+        2 => return None,
+        20 => (500, 7),
+        _ => (350, 4),
+    };
+    if own.stats[0] < hp {
+        return Some("my hp is 2 low".into());
+    }
+    if weapon.tier.is_none_or(|t| t < tier) {
+        let word = pursuits::market::slot_word(weapon.slot_type).unwrap_or("weapon");
+        return Some(match weapon.tier {
+            Some(t) => format!("my {word} is t{t}"),
+            None => format!("my {word} is bad"),
+        });
+    }
+    let geared = if needed == 20 {
+        events::equipped(v, content)
+    } else {
+        dungeon_ready(v, content, portal)
+    };
+    (!geared).then(|| "my def is 2 low".into())
+}
 /// Whether this player survives following someone into any dungeon.
 pub(super) fn dungeon_ready(v: &PlayerView, content: &Content, portal: u16) -> bool {
     match portal {

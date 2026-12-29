@@ -515,13 +515,7 @@ pub(in crate::bots) fn understand(text: &str) -> Option<Meaning> {
 
 /// The dungeon a person calls or gathers company for in words of their own: "any1 wanna do sprite", "come abyss fast".
 pub(in crate::bots) fn called_dungeon(text: &str) -> Option<u16> {
-    let line = format!(" {} ", plain(text));
-    let (portal, name) = DUNGEONS
-        .iter()
-        .flat_map(|(portal, names)| names.iter().map(move |name| (*portal, *name)))
-        .filter(|(_, name)| line.contains(&format!(" {name} ")))
-        .max_by_key(|(_, name)| name.len())?;
-    let rest = line.replacen(&format!(" {name} "), " ", 1);
+    let (portal, rest) = around_dungeon(text)?;
     let known = |words: &str| {
         let mut rest = rest.split_whitespace();
         rest.all(|word| words.split(' ').any(|w| w == word))
@@ -533,6 +527,33 @@ pub(in crate::bots) fn called_dungeon(text: &str) -> Option<u16> {
     // "sprite?" and "is sprite open?" ask for one instead.
     let gathers = !text.contains('?') || asks("any1 want wanna wants who join come lets");
     (known(COMPANY) && gathers).then_some(portal)
+}
+/// The dungeon someone asks the player they are talking to along to: "come sprite with me", "sprite?", "can u help me do sprite".
+pub(in crate::bots) fn asked_dungeon(text: &str) -> Option<u16> {
+    let (portal, rest) = around_dungeon(text)?;
+    let mut words = rest.split_whitespace();
+    // "is sprite open?" is about the door.
+    let about = [
+        "is", "im", "open", "opened", "up", "theres", "popped", "dropped",
+    ];
+    let asks = words.clone().all(|w| {
+        format!("{COMPANY} {ASKING}")
+            .split_whitespace()
+            .any(|known| known == w)
+    }) && !(text.contains('?') && words.any(|w| about.contains(&w)));
+    (called_dungeon(text).is_some() || asks).then_some(portal)
+}
+const ASKING: &str =
+    "u can could would will help we our together then first lol man bro dude time follow";
+/// The dungeon a line names, and the rest of the line.
+fn around_dungeon(text: &str) -> Option<(u16, String)> {
+    let line = format!(" {} ", plain(text));
+    let (portal, name) = DUNGEONS
+        .iter()
+        .flat_map(|(portal, names)| names.iter().map(move |name| (*portal, *name)))
+        .filter(|(_, name)| line.contains(&format!(" {name} ")))
+        .max_by_key(|(_, name)| name.len())?;
+    Some((portal, line.replacen(&format!(" {name} "), " ", 1)))
 }
 /// Everything someone says around a dungeon's name when others may come along.
 const COMPANY: &str = "here tp open opened up now rn come lets go do doing any1 every1 all guys want wanna who to join \

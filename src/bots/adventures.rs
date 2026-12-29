@@ -21,9 +21,7 @@ impl Purpose {
     pub(super) fn suggested(activity: calls::Activity) -> Option<Self> {
         match activity {
             calls::Activity::Gods => Some(Self::Godlands),
-            calls::Activity::Dungeon(portal) if calls::RUNS.iter().any(|r| r.0 == portal) => {
-                Some(Self::Run { portal, item: None })
-            }
+            calls::Activity::Dungeon(portal) => Some(Self::Run { portal, item: None }),
             _ => None,
         }
     }
@@ -38,8 +36,10 @@ impl Purpose {
             Self::Run { portal, item } => {
                 let place = crate::dungeon::DUNGEONS.iter().find(|d| d.0 == portal);
                 let place = place.expect("runs lead to dungeons").2;
-                let potion = calls::RUNS.iter().find(|r| r.0 == portal);
-                let potion = &c.objects[&(potion.expect("known run").1 as u16)].name;
+                let Some(potion) = calls::reward(portal) else {
+                    return format!("do {place} together");
+                };
+                let potion = &c.objects[&(potion as u16)].name;
                 let why = item.map_or("is still missing from your stats".into(), |item| {
                     format!(
                         "helps pay for the {} you want",
@@ -54,6 +54,7 @@ impl Purpose {
         let (level, hp, tier) = match self {
             Self::Equipment => return true,
             Self::Experience => return p.level.is_some_and(|l| l < 20),
+            Self::Run { portal: 0x717, .. } => (2, 0, 0),
             Self::Run { portal: 0x718, .. } => (14, 350, 4),
             Self::Godlands | Self::Run { .. } => (20, 500, 6),
         };
@@ -243,6 +244,10 @@ impl Society {
     pub(super) fn release(&mut self, bot: i32) {
         self.talking.retain(|_, (b, _)| *b != bot);
     }
+    /// Traders at their seat are on cooldown for good.
+    pub(super) fn seated(&self, bot: i32) -> bool {
+        self.cooldown.get(&bot) == Some(&u64::MAX)
+    }
     pub(super) fn set_leaving(&mut self, bot: i32, leaving: bool) {
         if leaving {
             self.leaving.insert(bot);
@@ -386,6 +391,37 @@ impl Society {
             .filter(|p| p.portal() != offer.purpose.portal())
             .unwrap_or(offer.purpose);
         Some(offer.clone())
+    }
+    /// A person asked this bot along, which is an outing like any other from here on.
+    pub(super) fn come_along(&mut self, bot: Member, person: Member, purpose: Purpose, now: u64) {
+        let with = |t: &Adventure| t.guest == Some(person.account) && !t.finished;
+        if !(self.trips.iter())
+            .any(|t| with(t) && t.members.iter().any(|m| m.account == bot.account))
+        {
+            self.leave(bot.account);
+        }
+        tracing::info!(
+            account = bot.account,
+            peer = person.account,
+            ?purpose,
+            "autonomous adventure joined for a person who asked"
+        );
+        if let Some(trip) = self.trips.iter_mut().find(|t| with(t)) {
+            trip.purpose = purpose;
+            if !trip.members.iter().any(|m| m.account == bot.account) {
+                trip.members.push(bot);
+            }
+            return;
+        }
+        self.leave(person.account);
+        self.trips.push(Adventure {
+            host: bot.account,
+            guest: Some(person.account),
+            members: vec![bot, person],
+            purpose,
+            until: now + 3_600_000,
+            finished: false,
+        });
     }
     /// Takes an outing already under way somewhere else.
     pub(super) fn redirect(&mut self, account: i32, purpose: Purpose) {
