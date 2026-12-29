@@ -823,6 +823,23 @@ fn locker_bot_opens_the_way_to_davy_and_lights_his_lanterns() {
     assert_eq!(t.outcome, Outcome::Cleared, "{t:?}");
 }
 
+// Before Dec 29 2026 every bot read all of the minimap, so none of 48 runs through this dungeon had a wrong turn.
+#[test]
+fn a_beginner_loses_the_way_a_veteran_reads_off_the_minimap() {
+    for (persona, lost) in [("BoxxyCC", true), ("DrFlux", false)] {
+        let case = Case {
+            dungeon: "sprite-world",
+            class: WARRIOR,
+            tier: Tier::Maxed,
+            seed: 1,
+            empty: true,
+        };
+        let t = run(case, selected_profile(persona).unwrap(), 120_000);
+        assert!(t.arrived.is_some(), "{persona} never got there: {t:?}");
+        assert_eq!(!t.wrong_turns.is_empty(), lost, "{persona}: {t:?}");
+    }
+}
+
 fn listed<T: std::str::FromStr>(name: &str) -> Option<Vec<T>> {
     let value = std::env::var(name).ok()?;
     Some(
