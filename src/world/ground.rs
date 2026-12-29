@@ -22,13 +22,20 @@ impl World {
         });
         let mut informed = 0;
         for player in self.players.values_mut() {
-            let known: Vec<_> = tiles
-                .iter()
-                .filter(|(x, y, _)| player.tiles.contains(&(*x, *y)))
+            let view = player.view_tiles.get_mut();
+            let viewed = view.tiles.initialized();
+            // A bot's view knows the same tiles, and its bitmap spares a tree walk per painted tile.
+            let known: Vec<_> = (tiles.iter())
+                .filter(|(x, y, _)| {
+                    if viewed {
+                        view.tiles.contains(&(*x, *y))
+                    } else {
+                        player.tiles.contains(&(*x, *y))
+                    }
+                })
                 .copied()
                 .collect();
-            let view = player.view_tiles.get_mut();
-            if view.tiles.initialized() {
+            if viewed {
                 Arc::make_mut(&mut view.tiles).repaint(
                     geometry.as_ref().expect("player view without geometry"),
                     &known,
