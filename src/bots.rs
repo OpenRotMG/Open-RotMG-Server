@@ -45,6 +45,7 @@ pub(crate) mod pursuits;
 #[cfg(test)]
 mod quest_tests;
 mod quests;
+mod rally;
 mod refusals;
 #[cfg(test)]
 mod trial_tests;
@@ -412,6 +413,7 @@ struct Brain {
     finishing_since: Option<u64>,
     /// Last logged Realm quest and whether it was worth joining.
     quest_interest: Option<(i32, bool)>,
+    rally: rally::Rally,
     holiday: holiday::Holiday,
     last_encounter: u64,
     navigation: Option<Arc<Grid>>,
@@ -542,6 +544,7 @@ impl Brain {
             next_train_call: 0,
             finishing_since: None,
             quest_interest: None,
+            rally: rally::Rally::default(),
             holiday: holiday::Holiday::default(),
             last_encounter: view.time_ms,
             navigation: None,
@@ -1412,20 +1415,33 @@ impl Brain {
         content: &Content,
         quest: &crate::world::view::VisibleObject,
     ) -> Option<quests::Appeal> {
+        let rush = self.rally.joins(quest.id);
         (v.map.template.as_deref() == Some("realm")
             && v.character.level == 20
             && v.quest == Some(quest.id)
-            && (!self.farms_godlands(v)
+            // A boss is taken on by a party or not at all.
+            && (rush
+                || !crate::quest::EVENT_BOSSES.contains(&quest.kind)
+                || quest.position.distance(v.position) <= 40.
+                    && events::equipped(v, content)
+                    && self.party_met(v, quest))
+            && (rush
+                || !self.farms_godlands(v)
                 || bands::in_godlands(v, quest.position)
                 || quest.position.distance(v.position) <= 40.))
             .then(|| {
-                quests::appeal(
+                let appeal = quests::appeal(
                     &self.profile,
                     content,
                     quest.kind,
                     self.crowd.near(v, quest.position),
                     holiday::wanted(content, self.holiday.date, quest.kind, |k| self.owns(v, k)),
-                )
+                );
+                quests::Appeal {
+                    score: appeal.score.max(if rush { quests::RUSH } else { 0. }),
+                    rush,
+                    ..appeal
+                }
             })
     }
     fn owns(&self, v: &PlayerView, kind: u16) -> bool {
@@ -1687,9 +1703,13 @@ impl Brain {
             || (pressed || dungeon)
                 && matches!(self.goal, Goal::Recover)
                 && (hp < healthy || cellar::here(v) && mana < 0.9);
+        self.weigh_rally(v, content);
         let avoid: Vec<_> = enemies
             .iter()
-            .filter(|enemy| !retreat && progression::outmatches(v, content, enemy))
+            .filter(|enemy| {
+                !retreat
+                    && (progression::outmatches(v, content, enemy) || self.leaves_alone(v, enemy))
+            })
             // A level 20 does not route around the Realm quest it has chosen to take on.
             .filter(|enemy| {
                 !self
@@ -2343,9 +2363,13 @@ impl Brain {
     }
 
     fn committed(&self, v: &PlayerView) -> bool {
+        self.group.is_some() || self.bound(v)
+    }
+    /// Bound to one player or deal, unlike members of an outing, who may take in what they pass.
+    fn bound(&self, v: &PlayerView) -> bool {
         self.agreement.is_some()
             || self.companion.is_some()
-            || self.group.is_some()
+            || self.guest().is_some()
             || self.proposing
             || self
                 .offered
@@ -2664,6 +2688,8 @@ impl Brain {
         // Level 20s weigh whether a Realm quest is worth it; lower levels keep following their leveling quests.
         let veteran_realm = v.map.template.as_deref() == Some("realm") && v.character.level == 20;
         self.holiday.hunting = None;
+        let mut rushing_hero = false;
+        let mut worn = None;
         let realm_quest = if let Some(quest) = enemies.iter().find(|e| v.quest == Some(e.id))
             && let Some(appeal) = self.quest_appeal(v, content, quest)
         {
@@ -2678,6 +2704,7 @@ impl Brain {
                     crowd = appeal.crowd,
                     habit = ?appeal.habit,
                     wants = ?appeal.wants,
+                    rush = appeal.rush,
                     joined,
                     "autonomous realm quest appeal"
                 );
@@ -2686,24 +2713,39 @@ impl Brain {
             let target = if progression::vulnerable(quest) {
                 quest
             } else {
-                enemies
+                // Live: Pentaract towers grow back unless all five fall within 15 seconds, and bots killed 166 of them
+                // one by one in five hours; a tile of walking is worth 60 health when wearing them down evenly.
+                let worth = |e: &VisibleObject| {
+                    let distance = e.position.distance(v.position);
+                    if appeal.rush {
+                        e.hp as f32 - 60. * distance
+                    } else {
+                        -distance
+                    }
+                };
+                let guard = enemies
                     .iter()
                     .filter(|e| {
                         progression::vulnerable(e)
                             && progression::can_fight(v, content, e)
                             && e.position.distance(quest.position) < 20.
                     })
-                    .min_by(|a, b| {
-                        a.position
-                            .distance(v.position)
-                            .total_cmp(&b.position.distance(v.position))
-                    })
-                    .unwrap_or(quest)
+                    .max_by(|a, b| worth(a).total_cmp(&worth(b)));
+                worn = guard.filter(|_| appeal.rush).map(|e| (e.id, e.kind));
+                guard.unwrap_or(quest)
             };
             self.holiday.hunting = appeal.wants.filter(|_| joined);
+            rushing_hero = appeal.rush;
             joined.then(|| {
-                choices.push((appeal.score, Goal::Hunt(target.id), target.position));
-                Goal::Hunt(target.id)
+                // Going round the towers must not end at the eyes of the nearest one.
+                let score = if worn.is_some() { 120. } else { appeal.score };
+                let (goal, position) = if appeal.rush && self.rally.holding {
+                    (Goal::Gather(v.session.player), v.position)
+                } else {
+                    (Goal::Hunt(target.id), target.position)
+                };
+                choices.push((score, goal.clone(), position));
+                goal
             })
         } else {
             None
@@ -2924,7 +2966,10 @@ impl Brain {
                 continue;
             }
             let protected = !progression::vulnerable(enemy);
-            if bosses::spared(enemy.kind, enemies) {
+            if bosses::spared(enemy.kind, enemies)
+                || self.leaves_alone(v, enemy)
+                || worn.is_some_and(|(id, kind)| kind == enemy.kind && id != enemy.id)
+            {
                 continue;
             }
             // Running past what hurts brings all of it along to the next room.
@@ -3025,6 +3070,7 @@ impl Brain {
             if v.quest == Some(enemy.id)
                 && elsewhere.is_none()
                 && !veteran_realm
+                && !crate::quest::EVENT_BOSSES.contains(&enemy.kind)
                 && (!protected || Self::in_dungeon(v) && !locker::locked(v))
                 && (v.character.level >= 3 || d <= 48.)
             {
@@ -3281,6 +3327,7 @@ impl Brain {
         }
         // Players go where the people are; exploring alone is what is left when nobody suitable is on the minimap.
         if !committed
+            && !rushing_hero
             // Approaching the quest's fight is the quest logic's job, landing well outside it.
             && let Some((marker, crowd)) = self.crowd.gathering(v, &self.goal, self.ambitious(), leading, |account| self.mind.social.bond(account), |position| {
                 let quest = enemies.iter().find(|e| v.quest == Some(e.id));
@@ -3548,7 +3595,9 @@ impl Brain {
             {
                 let clear = |p: Pos| enemies.iter().all(|e| e.position.distance(p) > 3.);
                 if Some(&goal) == realm_quest.as_ref() {
-                    self.crowd.nearest_to(v, destination, clear)
+                    // Whoever waits for the same arrival must not land on it in the same instant.
+                    let turn = !rushing_hero || self.rng.gen_bool(0.1);
+                    (self.crowd.nearest_to(v, destination, clear)).filter(|_| turn)
                 } else {
                     self.crowd
                         .shortcut(v, destination)
