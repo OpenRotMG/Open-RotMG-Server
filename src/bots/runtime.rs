@@ -458,7 +458,7 @@ async fn public_call(
 
 type ReadyReply = (dialogue::Request, dialogue::Reply, String);
 
-/// A dodge only stops what can wait: a reply restarted at every shot never got out.
+/// A dodge stops what can wait; whether it stops a reply too is up to `Brain::holds`.
 async fn stop_typing(app: &App, brain: &mut Brain) -> Result<()> {
     let replying = brain.composing(composer::Source::Dialogue).is_some();
     if brain.in_danger() || brain.hands_full() && !replying {
@@ -529,7 +529,8 @@ fn outdate_reply(
 fn hold_reply(app: &App, brain: &Brain, waiting: &mut Option<ReadyReply>) -> bool {
     let given_up = |(request, _, _): &ReadyReply| {
         brain.holds(request)
-            && (request.plan.is_some() || request.created.elapsed() > dialogue::PATIENCE)
+            && (request.plan.is_some() && brain.hands_full()
+                || request.created.elapsed() > dialogue::PATIENCE)
     };
     if waiting.as_ref().is_some_and(given_up) {
         drop_reply(app, brain, waiting, "danger");
@@ -589,6 +590,9 @@ async fn answer(
                 "dodging_or_healing"
             },
         );
+        if brain.composing(composer::Source::Dialogue).is_some() {
+            brain.close_composition(app, false).await?;
+        }
         return Ok(());
     }
     if brain.composing(composer::Source::Dialogue).is_none()

@@ -429,7 +429,7 @@ async fn company_never_holds_up_a_dodge_a_potion_or_an_escape() {
             let d = d.expect("nothing social goes before a dodge");
             revision = brain.mind.revision;
             public_call(&app, &mut brain, &v, &d).await.unwrap();
-            // Restarting a reply at every shot kept it from ever getting out.
+            // A shot alone stops a remark; a reply weighs it against how long the person has waited.
             let finishes = source == Source::Dialogue && company != "alone" && !emergency;
             assert_eq!(brain.draft.is_some(), finishes, "{company} at {hp} hp");
             assert_eq!(brain.activity == Activity::Survive, emergency, "{company}");

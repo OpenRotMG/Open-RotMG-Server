@@ -674,6 +674,24 @@ async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
     assert!(messages.contains("whats that") && messages.contains("how do i heal"));
     assert_eq!(partner(&view), Some(brain.mind.account));
 
+    // Shots keep coming in: when it was asked, whether the bot is hurt, and whether it types.
+    waiting = Some(say(&mut brain, &view, "and now", 0));
+    brain.last_tick = Some(1);
+    for (asked, shots, hurt, types) in [
+        (0, true, false, false),
+        (5, true, false, true),
+        (5, true, true, false),
+        (5, false, true, true),
+    ] {
+        let (request, ..) = waiting.as_mut().unwrap();
+        request.created = std::time::Instant::now() - Duration::from_secs(asked);
+        (brain.pressed, brain.recover_until) = (shots, if hurt { 2 } else { 0 });
+        answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
+        let typing = brain.composing(Source::Dialogue).is_some();
+        assert_eq!(typing, types, "{asked} s, shots {shots}, hurt {hurt}");
+    }
+    brain.close_composition(&app, false).await.unwrap();
+
     waiting = Some(say(&mut brain, &view, "hello", 16));
     brain.activity = Activity::Survive;
     assert!(hold_reply(&app, &brain, &mut waiting));

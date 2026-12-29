@@ -128,13 +128,11 @@ impl Brain {
         let company = self.guest().is_some() || self.holding_door() || self.agreement.is_some();
         self.in_danger() || self.pressed && company
     }
-    /// Where shots never stop, waiting for a quiet moment ate the whole answer: a dodge or a potion only
-    /// delays the first letter.
+    /// Nobody can steer while the chat box is open, so a dodge or a potion comes before a reply. Where shots never stop
+    /// that ate the whole answer, so it is typed anyway once `DODGING` is over, unless this player is hurt.
     pub(super) fn holds(&self, request: &dialogue::Request) -> bool {
-        self.in_danger()
-            || self.hands_full()
-                && self.composing(composer::Source::Dialogue).is_none()
-                && request.created.elapsed() < DODGING
+        let hurt = self.last_tick.is_some_and(|tick| tick < self.recover_until);
+        self.in_danger() || self.pressed && (hurt || request.created.elapsed() < DODGING)
     }
     /// Who drops out of the outing on a "bye": the person, for all bots with them, or else just this bot.
     pub(super) fn parting(&self, v: &PlayerView, speaker: i32) -> i32 {
