@@ -292,6 +292,8 @@ struct Brain {
     escort: escort::Escort,
     /// Something is about to hit this player, or it is drinking or healing right now.
     pressed: bool,
+    /// The reply that could not be typed yet, by when it was asked for, and every reason logged so far.
+    held: Option<(std::time::Instant, Vec<&'static str>)>,
     crowd: crowds::Crowd,
     offered: Option<adventures::Offer>,
     proposing: bool,
@@ -439,6 +441,7 @@ impl Brain {
             group_lost_since: None,
             escort: escort::Escort::default(),
             pressed: false,
+            held: None,
             crowd: crowds::Crowd::new(profile.knows_minimap),
             offered: None,
             proposing: false,

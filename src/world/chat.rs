@@ -69,6 +69,9 @@ impl Player {
     }
 }
 
+/// How far plain chat carries in the Nexus; anywhere else the whole world reads it.
+pub(crate) const NEXUS_CHAT: f32 = 15.;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DialoguePeerUnavailable {
     LeftWorld,
@@ -133,7 +136,7 @@ impl World {
         if peer.account_lists[1].contains(&sender.character.account) {
             return Ok(Some(DialoguePeerUnavailable::Ignored));
         }
-        if distance > 12. {
+        if self.template_id() == Some("nexus") && distance >= NEXUS_CHAT {
             return Ok(Some(DialoguePeerUnavailable::OutOfRange));
         }
         Ok(None)
@@ -432,7 +435,7 @@ impl Directory {
             p.can_chat()
                 && !p.account_lists[1].contains(&account)
                 // Build 114 made only Nexus chat local: https://web.archive.org/web/20120509232008/http://forums.wildshadow.com/node/2587
-                && (yell || !nexus || pos.distance(p.pos) < 15.)
+                && (yell || !nexus || pos.distance(p.pos) < NEXUS_CHAT)
         }) {
             send(player, packet.id, packet.body.clone());
             recipients += 1;

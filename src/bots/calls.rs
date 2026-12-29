@@ -713,6 +713,9 @@ impl Brain {
             self.remark(v, &[&line]);
         }
     }
+    pub(super) fn just_set_off(&self) -> bool {
+        self.calls.set_off.is_some()
+    }
     pub(super) fn call_target(&mut self, v: &PlayerView, c: &Content) -> Result<Option<i32>> {
         self.calls.observe(v);
         let Some(o) = self.calls.opportunity.take_if(|o| o.reserve.is_none()) else {

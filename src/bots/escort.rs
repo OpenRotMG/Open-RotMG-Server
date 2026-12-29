@@ -7,6 +7,8 @@ const LOADING_MS: u64 = 20_000;
 const OUTING_MS: u64 = 1_200_000;
 const BESIDE: f32 = 5.;
 const HANDOUT_MS: u64 = 30_000;
+/// How long someone who asked waits while this player only dodges or drinks; the model takes up to 3 seconds of it anyway.
+const DODGING: std::time::Duration = std::time::Duration::from_secs(4);
 pub(super) const HEALTH: i32 = 0xa22;
 
 #[derive(Clone, Default)]
@@ -117,11 +119,22 @@ impl Brain {
         None
     }
 
+    pub(super) fn in_danger(&self) -> bool {
+        self.activity == Activity::Survive
+    }
     /// Typing holds a player still and its potions back. Someone minding company has more to say in a fight, so there it
     /// dodges and heals first; whoever survives never types.
     pub(super) fn hands_full(&self) -> bool {
         let company = self.guest().is_some() || self.holding_door() || self.agreement.is_some();
-        self.activity == Activity::Survive || self.pressed && company
+        self.in_danger() || self.pressed && company
+    }
+    /// Where shots never stop, waiting for a quiet moment ate the whole answer: a dodge or a potion only
+    /// delays the first letter.
+    pub(super) fn holds(&self, request: &dialogue::Request) -> bool {
+        self.in_danger()
+            || self.hands_full()
+                && self.composing(composer::Source::Dialogue).is_none()
+                && request.created.elapsed() < DODGING
     }
     /// Who drops out of the outing on a "bye": the person, for all bots with them, or else just this bot.
     pub(super) fn parting(&self, v: &PlayerView, speaker: i32) -> i32 {
@@ -136,7 +149,8 @@ impl Brain {
         let entry = v.dungeon_entries.iter().rev().find(|e| {
             e.account == guest
                 && e.source_world == v.session.world
-                && e.observed_ms >= self.escort.started
+                // Whoever says yes may be through the door before the answer is worded.
+                && e.observed_ms + dialogue::PATIENCE.as_millis() as u64 >= self.escort.started
                 && e.expires_ms > v.elapsed_ms
         })?;
         let door = v

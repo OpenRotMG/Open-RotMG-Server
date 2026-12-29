@@ -852,6 +852,23 @@ pub(super) async fn publish(
     Ok(published)
 }
 
+/// Whether plain chat reaches the person, if they are still in this world.
+fn reads_chat(request: &Request, v: &PlayerView) -> Option<bool> {
+    let person =
+        (v.player_markers.iter()).find(|m| m.id == request.speaker && m.name == request.name)?;
+    let nexus = v.map.template.as_deref() == Some("nexus");
+    Some(!nexus || person.position.distance(v.position) < crate::world::chat::NEXUS_CHAT)
+}
+/// Someone who walked on through the Nexus can still get the answer as a private message.
+pub(super) fn out_of_earshot(request: &Request, reply: &Reply, v: &PlayerView) -> bool {
+    !request.whisper
+        && request.plan.is_none()
+        && request.created.elapsed() <= PATIENCE
+        && matches!(reply.intent, Intent::Talk | Intent::Decline)
+        && !reply.wordless()
+        && reads_chat(request, v) == Some(false)
+}
+
 /// Acts on a settled intention; whether words are left to say.
 pub(super) fn act(
     society: &mut adventures::Society,
@@ -982,13 +999,24 @@ impl Brain {
                 && matches!(v.lifecycle.output, OutputState::Live),
             "dialogue controller unavailable"
         );
-        ensure!(!v.lifecycle.busy, Obsolete("controller_busy"));
+        // A yes is a yes, wherever its speaker is by now and whatever is being saved here.
+        let joins = reply.intent == Intent::Join;
+        ensure!(joins || !v.lifecycle.busy, Obsolete("controller_busy"));
+        let near = || {
+            v.objects.iter().any(|p| {
+                p.id == request.speaker
+                    && p.name == request.name
+                    && p.hp > 0
+                    && !p.equipped.is_empty()
+                    && p.position.distance(v.position) <= 12.
+            })
+        };
         ensure!(
-            v.objects.iter().any(|p| p.id == request.speaker
-                && p.name == request.name
-                && p.hp > 0
-                && !p.equipped.is_empty()
-                && (reply.intent == Intent::Join || p.position.distance(v.position) <= 12.)),
+            joins
+                || match reply.intent {
+                    Intent::Follow | Intent::Wait | Intent::Invite => near(),
+                    _ => reads_chat(request, v) == Some(true),
+                },
             Obsolete(LEFT)
         );
         if request.plan.is_some() {
