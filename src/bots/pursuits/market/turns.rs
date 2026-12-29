@@ -381,6 +381,10 @@ impl Market {
             }
             return Ok(());
         };
+        if call.private {
+            *self = next;
+            return Ok(());
+        }
         society
             .refusals
             .weigh(call.account, &call.text, (me, Answer::Coming), now);

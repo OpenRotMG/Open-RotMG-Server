@@ -1041,6 +1041,15 @@ impl Market {
             return Ok(false);
         };
         let person = self.people.contains(&peer.id);
+        if person && v.map.template.as_deref() == Some("nexus") && too_many_choices(&text) {
+            tracing::info!(
+                account = v.session.account,
+                peer = peer.account,
+                reason = "too_many_choices",
+                "market offer rejected"
+            );
+            return Ok(true);
+        }
         let body = text
             .strip_prefix(&format!("{}, ", self.name))
             .unwrap_or(&text);
@@ -1117,7 +1126,9 @@ impl Market {
         };
         if self.seat.is_some() {
             let mut mirrored = false;
-            if let (Advertisement::Quote(q), Some(account)) = (&ad, peer.account) {
+            if !matches!(channel, Channel::Tell(_))
+                && let (Advertisement::Quote(q), Some(account)) = (&ad, peer.account)
+            {
                 mirrored = self
                     .quote
                     .as_ref()
@@ -2087,7 +2098,12 @@ struct Speaker {
     account: Option<i32>,
     position: Pos,
 }
-fn text_packet(name: &str, speaker: i32, recipient: &str, text: &str) -> Packet {
+pub(in crate::bots) fn text_packet(
+    name: &str,
+    speaker: i32,
+    recipient: &str,
+    text: &str,
+) -> Packet {
     let mut out = wire::Writer::new();
     out.utf(name).i32(speaker).i32(0).u8(5).utf(recipient);
     out.utf(text).utf("");
@@ -2546,21 +2562,44 @@ pub(in crate::bots) fn parse_advertisement(
     Some(Advertisement::Quote(q))
 }
 
-/// "buy t10 or t11 robe 1 spd" as the ads it stands for, each like the bots' own; just the line itself without an "or".
+/// Each "or" can double the number of offers, even with no separator between the goods and price.
+pub(in crate::bots) fn too_many_choices(text: &str) -> bool {
+    text.split_whitespace()
+        .filter(|w| w.eq_ignore_ascii_case("or"))
+        .nth(2)
+        .is_some()
+}
+
+/// "buy t10 or t11 robe 1 spd" as the ads it stands for. Never take just the part that parsed.
 pub(in crate::bots) fn alternatives(text: &str, c: &Content) -> Option<Vec<String>> {
-    let words: Vec<_> = text.split_whitespace().collect();
-    let Some(or) = words.iter().position(|w| w.eq_ignore_ascii_case("or")) else {
-        parse_advertisement(text, |s| parse_goods(s, c))?;
-        return Some(vec![text.to_owned()]);
-    };
-    let without = |from: usize, to: usize| [&words[..from], &words[to..]].concat().join(" ");
-    (1..=4usize.min(or)).find_map(|before| {
-        (1..=4usize.min(words.len() - or - 1)).find_map(|after| {
-            let mut first = alternatives(&without(or, or + after + 1), c)?;
-            first.extend(alternatives(&without(or - before, or + 1), c)?);
-            (first.len() <= 4).then_some(first)
+    if too_many_choices(text) {
+        return None;
+    }
+    fn expand(text: &str, c: &Content, budget: &mut usize) -> Option<Vec<String>> {
+        *budget = budget.checked_sub(1)?;
+        let words: Vec<_> = text.split_whitespace().collect();
+        let Some(or) = words.iter().position(|w| w.eq_ignore_ascii_case("or")) else {
+            parse_advertisement(text, |s| parse_goods(s, c))?;
+            return Some(vec![text.to_owned()]);
+        };
+        let without = |from: usize, to: usize| [&words[..from], &words[to..]].concat().join(" ");
+        (1..=4usize.min(or)).find_map(|before| {
+            (1..=4usize.min(words.len() - or - 1)).find_map(|after| {
+                let end = or + after + 1;
+                if words[or + 1..end]
+                    .iter()
+                    .any(|w| w.eq_ignore_ascii_case("or"))
+                {
+                    return None;
+                }
+                let mut first = expand(&without(or, end), c, budget)?;
+                first.extend(expand(&without(or - before, or + 1), c, budget)?);
+                Some(first)
+            })
         })
-    })
+    }
+    // A short line may still admit many ways to share words around "or".
+    expand(text, c, &mut 64)
 }
 
 pub(in crate::bots) fn parse_quote(text: &str, c: &Content) -> Option<[Goods; 2]> {

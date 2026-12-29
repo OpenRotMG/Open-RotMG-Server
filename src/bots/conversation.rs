@@ -808,14 +808,6 @@ impl Brain {
         content: &Content,
         friend: bool,
     ) -> Result<dialogue::Request> {
-        let now = v.elapsed_ms;
-        Conversation::add(
-            &mut self.whispers,
-            (peer.account, &peer.name),
-            false,
-            text,
-            now,
-        );
         let allowed = [Intent::Talk, Intent::Decline, Intent::Silent];
         let memories = self.memories(peer.account, friend);
         let call = self.private_call(v, content, (peer.account, &peer.name), text)?;
@@ -827,14 +819,31 @@ impl Brain {
             None => self.item_answer(text, peer, (v, content), true)?,
             answer => answer,
         };
+        let offer = answer
+            .is_none()
+            .then(|| dialogue::private_offer(text, peer, v, content))
+            .flatten();
+        let payload = if let Some(offer) = offer {
+            offer
+        } else {
+            let now = v.elapsed_ms;
+            Conversation::add(
+                &mut self.whispers,
+                (peer.account, &peer.name),
+                false,
+                text,
+                now,
+            );
+            serde_json::json!({
+                "scene":self.scene(v, content, peer, &memories, &allowed, None)?,
+                "allowed_intents":allowed,"message":text})
+        };
         Ok(dialogue::Request {
             speaker: peer.id,
             name: peer.name.clone(),
             session: self.session,
             created: std::time::Instant::now(),
-            payload: serde_json::json!({
-                "scene":self.scene(v, content, peer, &memories, &allowed, None)?,
-                "allowed_intents":allowed,"message":text}),
+            payload,
             plan: None,
             answer,
             whisper: true,

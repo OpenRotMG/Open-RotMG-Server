@@ -293,6 +293,28 @@ fn a_near_match_is_offered_when_nobody_has_the_very_thing_and_repeats_do_not_res
     }
 }
 
+#[test]
+fn over_limit_choices_are_rejected_before_any_partial_deal() {
+    let (c, v, mut market) = trader(11, 1., MAGUS, -1);
+    for text in [
+        "wtb magus or dhide or hippo or hydra or dsoul for 2 spd",
+        "wtb magus or dhide for 2 spd or 2 dex or 1 att",
+        &"or ".repeat(40),
+    ] {
+        assert!(too_many_choices(text));
+        assert_eq!(alternatives(text, &c), None);
+        assert!(market.receive(&peer_said(text), &v, &c, None).unwrap());
+        assert!(market.called.0.is_none());
+    }
+    assert_eq!(
+        alternatives("wtb magus or dhide for 2 spd or 1 att", &c)
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(alternatives(ROBE, &c).unwrap().len(), 2);
+}
+
 /// Someone writes to one bot alone, from `away` tiles off and out of sight.
 fn written(line: &str, away: f32, carried: i32, stored: i32) -> [(Content, PlayerView, Market); 1] {
     let (c, mut v, mut market) = trader(11, away, carried, stored);

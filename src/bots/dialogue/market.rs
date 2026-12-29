@@ -1,7 +1,7 @@
 use super::*;
 use crate::bots::pursuits::market::{
     Advertisement, Goods, Message, SORRY, alternatives, counter_body, goods_text,
-    parse_advertisement, parse_goods, parse_quote,
+    parse_advertisement, parse_goods, parse_quote, too_many_choices,
 };
 use rand::seq::SliceRandom;
 
@@ -327,6 +327,93 @@ fn render(
     Ok(text)
 }
 
+fn translation_payload(text: &str, c: &Content) -> Value {
+    let items: Vec<&str> = c
+        .item_values
+        .kinds()
+        .filter(|k| c.item_values.quote_range(*k).is_ok())
+        .filter_map(|k| {
+            c.objects
+                .get(&u16::try_from(k).ok()?)
+                .map(|o| o.name.as_str())
+        })
+        .collect();
+    json!({"allowed_intents":[Intent::MarketTranslate, Intent::Decline],
+            "market_translation":true,"items":items,"message":text})
+}
+fn translation_result(
+    text: &str,
+    reply: Reply,
+    c: &Content,
+) -> std::result::Result<Option<String>, Failure> {
+    if reply.intent == Intent::Decline {
+        return Ok(None);
+    }
+    let canonical = reply.reply.trim().to_ascii_lowercase();
+    let known = alternatives(&canonical, c);
+    let ad = known.and_then(|k| parse_advertisement(&k[0], |s| parse_goods(s, c)));
+    // Live: "i buy for 1 spd" became "wtb 1 spd", and three bots fetched a Speed to sell.
+    let swapped = matches!((&ad, stated_price(text, c)),
+            (Some(Advertisement::Buying(g) | Advertisement::Selling(g)), Some((_, price))) if *g == price);
+    if ad.is_none() || swapped {
+        tracing::error!("provider translation is not a parseable trade");
+        return Err(Failure::Error("invalid_translation"));
+    }
+    Ok(Some(canonical))
+}
+
+/// Only the bot receiving an actual whisper gets here. Its offer stays out of shared chat and caches.
+pub(in crate::bots) fn private_offer(
+    text: &str,
+    peer: &conversation::Peer,
+    v: &PlayerView,
+    c: &Content,
+) -> Option<Value> {
+    let present = v
+        .player_markers
+        .iter()
+        .any(|m| m.id == peer.id && m.account == peer.account && m.name == peer.name);
+    let offering = text.split_whitespace().any(|word| {
+        matches!(
+            word.to_ascii_lowercase().as_str(),
+            "buy" | "buying" | "wtb" | "sell" | "selling" | "wts" | "trade" | "trading" | "paying"
+        )
+    });
+    (v.map.template.as_deref() == Some("nexus") && present && offering && !too_many_choices(text))
+        .then(|| translation_payload(text, c))
+}
+impl Request {
+    pub(in crate::bots) fn translated_offer(
+        &self,
+        reply: Reply,
+        brain: &mut Brain,
+        v: &PlayerView,
+        c: &Content,
+    ) -> Result<()> {
+        if !self.whisper
+            || self.session != brain.session
+            || self.created.elapsed() > PATIENCE
+            || !brain.mind.market.people.contains(&self.speaker)
+            || !v
+                .player_markers
+                .iter()
+                .any(|m| m.id == self.speaker && m.name == self.name)
+        {
+            return Ok(());
+        }
+        let text = self.payload["message"]
+            .as_str()
+            .context("missing private offer")?;
+        if let Ok(Some(offer)) = translation_result(text, reply, c) {
+            let market = &mut brain.mind.market;
+            let packet =
+                pursuits::market::text_packet(&self.name, self.speaker, &market.name, &offer);
+            market.receive(&packet, v, c, brain.mind.future_class)?;
+        }
+        Ok(())
+    }
+}
+
 impl Service {
     /// Live: "buying t4 scepter" went unanswered for five minutes. Free-form Nexus trade chat the
     /// parser cannot read is translated once; the program still parses, prices and settles it.
@@ -338,7 +425,7 @@ impl Service {
         text: String,
     ) {
         let text = text.trim();
-        if text.starts_with('/') {
+        if text.starts_with('/') || too_many_choices(text) {
             return;
         }
         let lower = text.to_ascii_lowercase();
@@ -458,41 +545,13 @@ impl Service {
         text: &str,
         c: &Content,
     ) -> std::result::Result<Option<String>, Failure> {
-        let items: Vec<&str> = c
-            .item_values
-            .kinds()
-            .filter(|k| c.item_values.quote_range(*k).is_ok())
-            .filter_map(|k| {
-                c.objects
-                    .get(&u16::try_from(k).ok()?)
-                    .map(|o| o.name.as_str())
-            })
-            .collect();
-        let payload = json!({"allowed_intents":[Intent::MarketTranslate, Intent::Decline],
-            "market_translation":true,"items":items,"message":text});
+        let payload = translation_payload(text, c);
         let start = Instant::now();
         let id = format!("translate-{:016x}", rand::random::<u64>());
         let reply = self.ask(&payload, &id).await;
         self.completed(&reply, start.elapsed());
         let reply = reply?;
-        if reply.intent == Intent::Decline {
-            return Ok(None);
-        }
-        let canonical = reply.reply.trim().to_ascii_lowercase();
-        let known = alternatives(&canonical, c);
-        let ad = known.and_then(|k| parse_advertisement(&k[0], |s| parse_goods(s, c)));
-        // Live: "i buy for 1 spd" became "wtb 1 spd", and three bots fetched a Speed to sell.
-        let swapped = matches!((&ad, stated_price(text, c)),
-            (Some(Advertisement::Buying(g) | Advertisement::Selling(g)), Some((_, price))) if *g == price);
-        if ad.is_none() || swapped {
-            tracing::error!(
-                request = id,
-                reply = reply.reply,
-                "provider translation is not a parseable trade"
-            );
-            return Err(Failure::Error("invalid_translation"));
-        }
-        Ok(Some(canonical))
+        translation_result(text, reply, c)
     }
     /// Deploys restart the server more often than the daily budget could teach every speaker again.
     pub(super) fn restore_voices(&mut self, path: std::path::PathBuf) -> Result<()> {
@@ -693,7 +752,7 @@ pub(in crate::bots) fn market_wording(
         bot = name,
         ?intent,
         hand_written = !learned,
-        text,
+        text = matches!(message.channel, pursuits::market::Channel::Local).then_some(&text),
         "market wording drawn"
     );
     Ok(text)
@@ -768,6 +827,115 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn private_trade_translation_belongs_only_to_the_bot_that_received_the_tell() {
+        use crate::bots::runtime::tests::actor;
+        use crate::world::Controller;
+        let (dir, app) = crate::server::test_app();
+        app.world.clock.set_paused(true);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let service = Arc::new(Service::new("unused", &endpoint, Duration::from_secs(5)).unwrap());
+        let (sent, mut recorded) = tokio::sync::mpsc::unbounded_channel();
+        let provider = axum::Router::new().route("/", axum::routing::post(move |body: String| async move {
+            sent.send(body).unwrap();
+            let call = json!({"intent":"market_translate","reply":"wtb magus for 2 spd"}).to_string();
+            axum::Json(json!({"model":MODEL,"choices":[{"finish_reason":"tool_calls","message":{
+                "provider_metadata":{"gateway":{"cost":"0","routing":{"canonicalSlug":MODEL,"finalProvider":"nvidia"}}},
+                "tool_calls":[{"type":"function","function":{"name":"reply_to_player","arguments":call}}]}}]}))
+        }));
+        tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+        let (_one, person, _sender, _) = actor(&app, "asker", "Rue", [-1; 8]).await;
+        let (_two, other, _reader, _) = actor(&app, "other", "Jo", [-1; 8]).await;
+        let (_three, trader, mut inbox, mut brain) = actor(&app, "bot", "Trader", [-1; 8]).await;
+        let (_four, _, mut nearby, _) = actor(&app, "otherbot", "Nearby", [-1; 8]).await;
+        let now = app.world.clock.now();
+        let account = app.world.player_view(person).await.unwrap().session.account;
+        app.world
+            .in_world(-2)
+            .call(move |w| {
+                for player in [person, other] {
+                    w.players.get_mut(&player).unwrap().controller = Controller::Human;
+                }
+                let mut lists = crate::store::AccountLists::default();
+                lists[1].insert(account);
+                w.sync_account_lists(trader, Some(lists))?;
+                w.updates(trader, true)
+            })
+            .await
+            .unwrap();
+        let line = "can i buy ur magus for 2 spd";
+        let send = |n, to: &'static str| {
+            let app = &app;
+            let service = service.clone();
+            async move {
+                let text = format!("{to} {line}");
+                let said = text.clone();
+                let delivered = app
+                    .world
+                    .directory(move |d| d.chat(person, said, now + Duration::from_secs(n)))
+                    .await;
+                if delivered.is_ok() {
+                    service.translate_trade(app.world.clone(), app.content.clone(), person, text);
+                }
+                delivered
+            }
+        };
+        send(1, "/tell Jo").await.unwrap();
+        send(2, " /T Trader").await.unwrap();
+        assert!(send(3, "/tell Absent").await.is_err());
+        let messages = |rx: &mut tokio::sync::mpsc::Receiver<Packet>| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|p| conversation::whispered(&p, "Trader").unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(messages(&mut inbox).is_empty());
+        assert!(recorded.try_recv().is_err());
+        assert!(service.haggles.lock().unwrap().is_empty());
+        assert!(service.translations.lock().unwrap().is_empty());
+        app.world
+            .in_world(-2)
+            .call(move |w| w.sync_account_lists(trader, Some(Default::default())))
+            .await
+            .unwrap();
+        send(4, "/t Trader").await.unwrap();
+        let [(name, text)]: [_; 1] = messages(&mut inbox).try_into().unwrap();
+        let mut v = app.world.player_view(trader).await.unwrap();
+        let peer = conversation::Peer::online(&v, name, (person, account, v.character.class, 1));
+        brain.mind.market.people.insert(person);
+        let request = brain
+            .whisper_request(&text, &peer, &v, &app.content, false)
+            .unwrap();
+        assert_eq!(request.payload["market_translation"], true);
+        let mut pending = Pending::start(service.clone(), request, brain.profile);
+        let reply = (&mut pending.task).await.unwrap().unwrap();
+        pending
+            .request
+            .translated_offer(reply, &mut brain, &v, &app.content)
+            .unwrap();
+        assert!(recorded.try_recv().unwrap().contains(line));
+        assert!(recorded.try_recv().is_err());
+        assert!(service.haggles.lock().unwrap().is_empty());
+        assert!(service.translations.lock().unwrap().is_empty());
+        assert!(brain.whispers.is_none());
+        v.elapsed_ms += 2000;
+        let mut society = adventures::Society::default();
+        brain
+            .mind
+            .market
+            .take_turn(&mut society, &v, &app.content, None)
+            .unwrap();
+        let response = brain.mind.market.outgoing.as_ref().unwrap();
+        assert_eq!(response.channel, Channel::Tell("Rue".into()));
+        assert!(society.deal_with("Rue", v.elapsed_ms).is_none());
+        assert!(
+            !std::iter::from_fn(|| nearby.try_recv().ok())
+                .any(|p| p.id == wire::TEXT && String::from_utf8_lossy(&p.body).contains("magus"))
+        );
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

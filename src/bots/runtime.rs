@@ -1400,11 +1400,11 @@ pub(super) async fn launch(
                         && let Some(service) = &app.dialogue
                     {
                         let mut society = app.society.lock().expect("adventure registry poisoned");
-                        if brain.offer_taken(&request, &society, view.elapsed_ms) {
+                        if !request.whisper && brain.offer_taken(&request, &society, view.elapsed_ms) {
                             dialogue::skipped(&request, None, "offer_taken");
                             brain.give_up(&request, &mut society);
                         } else {
-                            brain.learn_deal(&mut request, &society, view.elapsed_ms)?;
+                            if !request.whisper { brain.learn_deal(&mut request, &society, view.elapsed_ms)?; }
                             drop(society);
                             last_dialogue = Some(std::time::Instant::now());
                             pending = Some(dialogue::Pending::start(service.clone(), request, profile));
@@ -1438,6 +1438,9 @@ pub(super) async fn launch(
                         };
                         if result.is_err() { brain.give_up(&completed.request, &mut app.society.lock().expect("adventure registry poisoned")); }
                         match result {
+                            Ok(reply) if completed.request.payload["market_translation"] == true => {
+                                completed.request.translated_offer(reply, &mut brain, &view, &app.content)?;
+                            }
                             Ok(reply) => {
                                 ready_reply = Some((completed.request.clone(), reply, completed.id.clone()));
                             }
