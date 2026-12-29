@@ -188,13 +188,10 @@ impl World {
             return Ok(EventAdmission::Waiting);
         };
         let event = self.event_reserves.remove(index);
-        let previous_site = match self.swap_event_site(&event.site) {
-            Ok(previous) => previous,
-            Err(error) => {
-                self.event_reserves.insert(index, event);
-                return Err(error.context("event site refused; original reserve retained"));
-            }
-        };
+        if let Err(error) = self.swap_event_site(&event.site) {
+            self.event_reserves.insert(index, event);
+            return Err(error.context("event site refused; original reserve retained"));
+        }
         let (id, kind, pos) = (event.root.id, event.root.kind, event.root.pos);
         for entity in std::iter::once(event.root).chain(event.children) {
             let id = entity.id;
@@ -205,28 +202,6 @@ impl World {
             self.index_actor(id);
             self.xml_admit(id)
                 .expect("preflighted reserved event admission");
-        }
-        let tiles: Vec<_> = event
-            .site
-            .cells
-            .iter()
-            .zip(&previous_site.cells)
-            .filter(|((_, next), (_, previous))| next.ground != previous.ground)
-            .map(|((index, cell), _)| {
-                (
-                    (*index % self.map.width as usize) as i16,
-                    (*index / self.map.width as usize) as i16,
-                    cell.ground,
-                )
-            })
-            .collect();
-        for player in self.players.values_mut() {
-            let known = tiles
-                .iter()
-                .filter(|(x, y, _)| player.tiles.contains(&(*x, *y)))
-                .copied()
-                .collect::<Vec<_>>();
-            player.tile_updates.extend(known);
         }
         self.event_waiting = None;
         self.event_choice = None;
@@ -726,6 +701,89 @@ mod tests {
                 reachable.contains(&cell),
                 "{name} PlaceMap actor {stamp_actor:#x} stranded"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn event_ground_updates_navigation_like_a_full_rebuild() -> Result<()> {
+        use crate::navigation::{Geometry, Scratch, Tiles, Walkable};
+        let content = Arc::new(crate::world::test_content());
+        let map = inland_realm_test_map();
+        let known = |tiles: &Arc<Tiles>| -> Vec<_> {
+            let open = Walkable::new(tiles.clone(), Scratch::new(tiles.dimensions()));
+            tiles
+                .iter()
+                .map(|t| (t.x, t.y, t.ground, open.contains(&(t.x, t.y))))
+                .collect()
+        };
+        for rule in &content.game.as_ref().unwrap().realm.as_ref().unwrap().sites {
+            if rule.role != SiteRole::Event {
+                continue;
+            }
+            let name = &content.objects[&rule.kind].name;
+            let mut world = World::in_domain(content.clone(), map.clone(), WorldDomain::Realm)?;
+            world.allocate_site(rule)?;
+            world.reserve_realm_events()?;
+            let center = world.event_reserves[0].root.pos;
+            let away = Pos { x: 8.5, y: 8.5 };
+            let mut ids = vec![];
+            // Only the first explored the site before its event.
+            for seen in [center, away] {
+                let mut ch = Character::fresh(content.get(crate::content::WIZARD)?)?;
+                ch.id = ids.len() as i32 + 1;
+                ch.account = ch.id;
+                let id = world.enter(ch, None)?;
+                world.players.get_mut(&id).unwrap().pos = seen;
+                world.updates(id, true)?;
+                world.players.get_mut(&id).unwrap().pos = away;
+                world.updates(id, false)?;
+                ids.push(id);
+            }
+            let check = |world: &World, id: i32| -> Result<Arc<Tiles>> {
+                let tiles = world.player_view(1, id, 0)?.tiles;
+                let rebuilt = Tiles::new(
+                    Geometry::new(
+                        (world.map.width, world.map.height),
+                        world.map.cells.iter().map(|c| c.ground).collect(),
+                        &content.grounds,
+                    ),
+                    world.players[&id].tiles.iter().copied(),
+                );
+                assert!(
+                    known(&tiles) == known(&Arc::new(rebuilt)),
+                    "{name}: player {id} navigates by stale ground"
+                );
+                Ok(tiles)
+            };
+            let before = check(&world, ids[0])?;
+            let old = known(&before);
+            check(&world, ids[1])?;
+            world.event_waiting = Some(1);
+            world.event_choice = Some(rule.kind);
+            let EventAdmission::Spawned(_) = world.earn_realm_event(1)? else {
+                bail!("{name} did not summon");
+            };
+            let after = check(&world, ids[0])?;
+            assert!(known(&before) == old, "{name} repainted a held snapshot");
+            // A new identity is what makes a bot reread hazards on ground it had already explored.
+            assert_eq!(before.version() == after.version(), old == known(&after));
+            check(&world, ids[1])?;
+            for id in &ids {
+                world.players.get_mut(id).unwrap().pos = center;
+            }
+            // Long enough for the PlaceMap arenas that bosses lay after they appear.
+            for _ in 0..60 {
+                world.now += 50;
+                world.xml_step()?;
+                for &id in &ids {
+                    world.updates(id, false)?;
+                    check(&world, id)?;
+                }
+            }
+            for id in ids {
+                assert_eq!(world.players[&id].view_tiles.borrow().rebuilds, 1, "{name}");
+            }
         }
         Ok(())
     }
