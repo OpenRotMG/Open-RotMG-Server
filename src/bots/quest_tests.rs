@@ -2716,3 +2716,137 @@ fn a_seated_trader_stays_in_the_nexus_and_changes_an_offer_nobody_takes() {
     });
     assert!(left, "an adventurer takes the same Realm portal");
 }
+
+fn thing(c: &Content, id: i32, kind: u16, (x, y): (f32, f32)) -> VisibleObject {
+    let hp = c.objects[&kind].hp;
+    VisibleObject {
+        id,
+        account: None,
+        kind,
+        name: c.objects[&kind].name.clone(),
+        position: Pos { x, y },
+        hp,
+        max_hp: hp,
+        level: None,
+        equipped: vec![],
+        contents: vec![],
+        blocks: false,
+        usable: false,
+        condition_mask: Some(0),
+    }
+}
+/// Level 9 beside an Ogre Warrior on the Highlands, who came past Hobbits 35 tiles west and has nothing to heal with.
+fn beginner_on_the_highlands() -> (Content, PlayerView, Brain) {
+    let (c, mut v) = fixture();
+    v.character.level = 9;
+    v.position = Pos { x: 55.5, y: 60.5 };
+    v.objects = vec![
+        thing(&c, 2, 0x643, (60.5, 60.5)),
+        thing(&c, 3, 0x617, (20.5, 60.5)),
+    ];
+    v.quest = Some(2);
+    let brain = Brain::new(ARCHETYPES[0], &v);
+    (c, v, brain)
+}
+fn look(brain: &mut Brain, v: &PlayerView, c: &Content) {
+    (brain.crowd.bands).observe(v, c, &mut brain.mind.godlands, false, "Tester");
+}
+
+#[test]
+fn a_beginner_alone_without_a_health_potion_leaves_the_highlands() {
+    for (level, potion, guest, called, goal) in [
+        (9, false, None, false, Goal::Venture),
+        (9, true, None, false, Goal::Fight(2)),
+        (10, false, None, false, Goal::Fight(2)),
+        // Company is not left behind without a word.
+        (9, false, Some(50), false, Goal::Fight(2)),
+        (9, false, None, true, Goal::Fight(2)),
+    ] {
+        let (c, mut v, mut brain) = beginner_on_the_highlands();
+        v.character.level = level;
+        if potion {
+            v.character.items[4] = 0xa22;
+        }
+        brain.group = guest.map(|_| adventures::Adventure {
+            members: vec![],
+            purpose: adventures::Purpose::Experience,
+            until: u64::MAX,
+            finished: false,
+            guest,
+            host: 1,
+        });
+        brain.calls.answering = called.then_some((v.session.world, 0x717, u64::MAX));
+        // Hurt is when it matters most.
+        v.character.hp = 300;
+        look(&mut brain, &v, &c);
+        let d = adventure(&mut brain, &v, &c);
+        assert_eq!(
+            d.goal, goal,
+            "level {level} potion {potion} guest {guest:?} called {called}"
+        );
+        if goal == Goal::Venture {
+            assert!(d.movement.is_some_and(|p| p.x < v.position.x));
+            assert!(d.aim.is_some(), "shoots on the way out");
+        }
+    }
+}
+
+#[test]
+fn a_beginner_who_turned_back_does_not_step_to_and_fro_at_the_edge() {
+    for friend in [false, true] {
+        let (c, mut v, mut brain) = beginner_on_the_highlands();
+        if friend {
+            // Another bot it was adventuring with stays up there.
+            let mut mate = thing(&c, 4, v.character.class, (57.5, 64.5));
+            (mate.account, mate.hp) = (Some(4), 500);
+            v.objects.insert(0, mate);
+            brain.companion = Some(4);
+        }
+        let (mut heading, mut turns, mut edge, mut up) = (0., 0, 0, true);
+        for _ in 0..360 {
+            look(&mut brain, &v, &c);
+            let steep = brain.crowd.bands.steep(v.position);
+            edge += u32::from(steep != up);
+            up = steep;
+            let d = adventure(&mut brain, &v, &c);
+            if let Some(to) = d.movement {
+                let part = (1.25 / v.position.distance(to)).min(1.);
+                let dx = (to.x - v.position.x) * part;
+                // Around the Hobbits it fights, and dances as in any fight.
+                if v.position.x > 32. && dx.abs() > 0.05 {
+                    turns += u32::from(dx * heading < 0.);
+                    heading = dx;
+                }
+                v.position.x += dx;
+                v.position.y += (to.y - v.position.y) * part;
+            }
+            brain.goal = d.goal;
+            v.tick += 5;
+            v.time_ms += 250;
+            v.elapsed_ms += 250;
+        }
+        assert_eq!((edge, turns), (1, 0), "friend {friend} at {:?}", v.position);
+        assert_eq!(brain.goal, Goal::Fight(3));
+    }
+}
+
+#[test]
+fn an_empty_belt_makes_a_health_potion_worth_a_detour() {
+    for (held, danger, goal) in [
+        (-1, false, Goal::Loot(9)),
+        (0xa22, false, Goal::Hunt(2)),
+        (-1, true, Goal::Fight(3)),
+    ] {
+        let (c, mut v) = fixture();
+        v.character.items[4] = held;
+        let mut bag = thing(&c, 9, 0x500, (18.5, 10.5));
+        bag.contents = vec![0xa22];
+        v.objects.push(bag);
+        if danger {
+            v.objects.push(thing(&c, 3, 0x617, (10.5, 14.5)));
+        }
+        let mut brain = Brain::new(ARCHETYPES[1], &v);
+        let d = adventure(&mut brain, &v, &c);
+        assert_eq!(d.goal, goal, "held {held} danger {danger}");
+    }
+}

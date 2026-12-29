@@ -2563,6 +2563,17 @@ impl Brain {
                 && progression::vulnerable(enemy)
         }));
         let seeking = self.seeking(v);
+        // Nobody walks out on company without a word.
+        let frail = self.crowd.bands.frail && self.guest().is_none() && self.called_to(v).is_none();
+        let turning_back = frail && self.crowd.bands.steep(v.position);
+        if turning_back
+            && self
+                .travel
+                .as_ref()
+                .is_some_and(|t| t.0 != Goal::Venture || self.crowd.bands.steep(t.2))
+        {
+            self.travel = None;
+        }
         // Level 20s weigh whether a Realm quest is worth it; lower levels keep following their leveling quests.
         let veteran_realm = v.map.template.as_deref() == Some("realm") && v.character.level == 20;
         self.holiday.hunting = None;
@@ -2637,7 +2648,7 @@ impl Brain {
         if v.map.template.as_deref() == Some("realm")
             && realm_quest.is_none()
             && !fringe_fight
-            && health >= (self.profile.recovery + 0.1).max(0.75)
+            && (turning_back || health >= (self.profile.recovery + 0.1).max(0.75))
         {
             // Touching a fringe tile can stop offering Venture before the bot reaches its destination.
             let kept_godlands = self.travel.as_ref().and_then(|(kept, _, to)| {
@@ -2653,7 +2664,12 @@ impl Brain {
                 .or_else(|| self.crowd.bands.venture(v))
                 .or(leg.filter(|_| restless))
             {
-                choices.push((60. + self.profile.resources, Goal::Venture, ground));
+                let score = if turning_back {
+                    97.
+                } else {
+                    60. + self.profile.resources
+                };
+                choices.push((score, Goal::Venture, ground));
             }
         }
         // Live: level 20s heading for the Godlands or their arrow stopped for every enemy in range until the trip timed out.
@@ -2946,6 +2962,7 @@ impl Brain {
         {
             let needs_mana = v.character.items[1] >= 0
                 && v.character.mp / 2 < content.get(v.character.items[1] as u16)?.mana_cost;
+            let needs_health = combat::health_potion(v, content).is_none();
             for bag in v
                 .objects
                 .iter()
@@ -2968,14 +2985,16 @@ impl Brain {
                     )?
                     .is_some()
                 {
-                    // A distant objective must not outrank replenishing an exhausted ability.
-                    let replenishing = needs_mana
-                        && peaceful(enemies, v.position)
-                        && bag
-                            .contents
-                            .iter()
-                            .filter(|kind| **kind >= 0)
-                            .any(|kind| content.objects[&(*kind as u16)].activate == "Magic");
+                    // A distant objective must not outrank replenishing an exhausted ability or the last health potion.
+                    let replenishing =
+                        peaceful(enemies, v.position)
+                            && bag.contents.iter().filter(|kind| **kind >= 0).any(|kind| {
+                                match content.objects[&(*kind as u16)].activate.as_str() {
+                                    "Magic" => needs_mana,
+                                    "Heal" => needs_health,
+                                    _ => false,
+                                }
+                            });
                     let score = if replenishing {
                         98.
                     } else if bag
@@ -3189,6 +3208,7 @@ impl Brain {
                     // A train walks onto Godlands it has not fought on yet.
                     || bands::in_godlands(v, position);
                 !self.blocked.contains_key(&tile(position))
+                    && (!frail || !self.crowd.bands.steep(position))
                     && quest.is_none_or(|q| q.position.distance(position) >= 20.)
                     && (!farmer || realm_quest.is_some() || bands::in_godlands(v, position))
                     && veteran_ground
@@ -3239,6 +3259,12 @@ impl Brain {
             } else {
                 self.hunting = None;
             }
+        }
+        // What stands up there would only draw it back over the edge.
+        if frail {
+            choices.retain(|(_, goal, p)| {
+                matches!(goal, Goal::Loot(_) | Goal::Portal(_)) || !self.crowd.bands.steep(*p)
+            });
         }
         let intentions = self.mind.intentions.as_ref().expect("observed intentions");
         for (score, goal, _) in &mut choices {
@@ -3782,6 +3808,20 @@ impl Brain {
                     target = id,
                     world = v.session.world,
                     "autonomous follow selected"
+                );
+            }
+            if turning_back
+                && goal == Goal::Venture
+                && self.travel.as_ref().is_none_or(|t| t.0 != goal)
+            {
+                tracing::info!(
+                    account = v.session.account,
+                    level = v.character.level,
+                    hp = v.character.hp,
+                    world = v.session.world,
+                    from = ?tile(v.position),
+                    to = ?tile(destination),
+                    "autonomous beginner without a health potion turned back"
                 );
             }
             if goal == Goal::Venture

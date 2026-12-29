@@ -11,6 +11,8 @@ pub(super) struct Bands {
     world: Option<i32>,
     regions: BTreeMap<TilePoint, (u8, Pos)>,
     pub limit: u8,
+    /// A beginner with nothing to heal itself, who should not stay where Highland monsters or gods were seen.
+    pub frail: bool,
     /// The most dangerous ground the person this player is out with can take.
     pub guest: Option<u8>,
     /// The dungeon looked for, and where an enemy that can open it was last seen.
@@ -163,6 +165,11 @@ impl Bands {
             }
         }
         self.limit = suitable(v.character.level, identity).min(self.guest.unwrap_or(4));
+        // Paired runs, Dec 29 2026: levels 1-9 without a health potion had 17 of 46 deaths below level 20 up there.
+        self.frail = v.character.level < 10 && combat::health_potion(v, c).is_none();
+        if self.frail {
+            self.limit = self.limit.min(2);
+        }
         if v.map.template.as_deref() != Some("realm") {
             return false;
         }
@@ -224,6 +231,10 @@ impl Bands {
     /// Walking may enter unobserved ground; `None` orders below every band.
     pub fn survivable(&self, v: &PlayerView, p: Pos) -> bool {
         v.map.template.as_deref() != Some("realm") || self.known(p) <= Some(self.limit)
+    }
+    /// Highland monsters or gods were seen here.
+    pub fn steep(&self, p: Pos) -> bool {
+        self.known(p) >= Some(3)
     }
     /// Ground at most one band below this character's own still pays; unobserved ground may.
     pub fn worthwhile(&self, p: Pos) -> bool {

@@ -79,7 +79,7 @@ struct Opportunity {
 pub(super) struct Calls {
     seen: VecDeque<Seen>,
     opportunity: Option<Opportunity>,
-    answering: Option<(i32, u16, u64)>,
+    pub(super) answering: Option<(i32, u16, u64)>,
     /// The person this caller holds the door for.
     pub(super) guest: Option<i32>,
     /// The world where someone called the train, and until when that is enough.
@@ -267,9 +267,11 @@ impl Brain {
     }
 
     pub(super) fn answering(&self, v: &PlayerView, portal: u16) -> bool {
-        self.calls.answering.is_some_and(|(world, kind, until)| {
-            world == v.session.world && kind == portal && v.elapsed_ms < until
-        })
+        self.called_to(v) == Some(portal)
+    }
+    pub(super) fn called_to(&self, v: &PlayerView) -> Option<u16> {
+        let (world, portal, until) = self.calls.answering?;
+        (world == v.session.world && v.elapsed_ms < until).then_some(portal)
     }
 
     pub(super) fn potion_run(
