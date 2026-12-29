@@ -903,10 +903,10 @@ impl Brain {
         let allowed = [dialogue::Intent::Invite];
         let memories = self.memories(peer.account, friend);
         let peer_now = conversation::Peer::seen(actor)?;
-        let scene = self.scene(v, content, &peer_now, &memories, &allowed, Some(format!(
+        let scene = self.scene(v, content, &peer_now, &memories, &allowed, conversation::Audience::Public(Some(format!(
             "You want to {} and {} is right here. You have not asked yet, so nothing is agreed.\n",
             purpose.describe(content), peer.name
-        )))?;
+        ))))?;
         let payload = serde_json::json!({"scene":scene,"speaker":{"name":peer.name},"allowed_intents":allowed,"automatic":true,"message":""});
         Ok(dialogue::Request {
             speaker: actor.id,

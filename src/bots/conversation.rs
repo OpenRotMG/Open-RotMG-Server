@@ -68,6 +68,11 @@ pub(super) struct Conversation {
     remembered: bool,
 }
 
+pub(super) enum Audience {
+    Public(Option<String>),
+    Private,
+}
+
 pub(super) type Carried = (plan::Plan, escort::Escort, Option<Conversation>);
 
 impl Conversation {
@@ -400,7 +405,7 @@ impl Brain {
         peer: &Peer,
         memories: &[&'static str],
         allowed: &[Intent],
-        extra: Option<String>,
+        audience: Audience,
     ) -> Result<serde_json::Value> {
         let c = &v.character;
         let class = |kind: u16| -> Result<&str> { Ok(content.get(kind)?.name.as_str()) };
@@ -472,13 +477,14 @@ impl Brain {
             };
             facts += &format!("Agreed: you are {what} {}.\n", a.partner);
         }
-        let (talk, private) = [(&self.conversation, false), (&self.whispers, true)]
-            .into_iter()
-            .filter_map(|(talk, private)| talk.as_ref().map(|t| (t, private)))
-            .filter(|(t, _)| t.account == peer.account && t.until > v.elapsed_ms)
-            .max_by_key(|(t, _)| t.until)
-            .unzip();
-        let private = private == Some(true);
+        // A private turn can be newer than the last public one, or share its tick.
+        let (talk, private, extra) = match audience {
+            Audience::Public(extra) => (&self.conversation, false, extra),
+            Audience::Private => (&self.whispers, true, None),
+        };
+        let talk = talk
+            .as_ref()
+            .filter(|t| t.account == peer.account && t.until > v.elapsed_ms);
         facts += &format!(
             "{}: level {} {}{}{}. {}.\n",
             peer.name,
@@ -858,7 +864,14 @@ impl Brain {
                 plain => plain,
             }
         };
-        let scene = self.scene(v, content, &seen, &memories, &allowed, extra)?;
+        let scene = self.scene(
+            v,
+            content,
+            &seen,
+            &memories,
+            &allowed,
+            Audience::Public(extra),
+        )?;
         Ok(Some(dialogue::Request {
             speaker: peer.id,
             name: peer.name.clone(),
@@ -912,7 +925,7 @@ impl Brain {
                 now,
             );
             serde_json::json!({
-                "scene":self.scene(v, content, peer, &memories, &allowed, None)?,
+                "scene":self.scene(v, content, peer, &memories, &allowed, Audience::Private)?,
                 "allowed_intents":allowed,"message":text})
         };
         Ok(dialogue::Request {
@@ -1236,7 +1249,9 @@ mod tests {
             let mut brain = Brain::new(ARCHETYPES[0], v);
             change(&mut brain);
             let peer = Peer::seen(&v.objects[0]).unwrap();
-            let scene = brain.scene(v, &c, &peer, &[], &[], None).unwrap();
+            let scene = brain
+                .scene(v, &c, &peer, &[], &[], Audience::Public(None))
+                .unwrap();
             let free = brain
                 .dialogue_allowed(v, "Rue")
                 .contains(&dialogue::Intent::Follow);
@@ -1324,6 +1339,20 @@ mod tests {
             assert_eq!(facts.contains("somewhere else"), !near, "{facts}");
             assert_eq!(chat(&request).last().unwrap().1, "Rue: where r u");
             assert!(brain.conversation.is_none(), "private words stay private");
+            let public = brain
+                .scene(
+                    &v,
+                    &c,
+                    &peer,
+                    &[],
+                    &[Intent::Invite],
+                    Audience::Public(None),
+                )
+                .unwrap();
+            assert!(
+                !public.to_string().contains("where r u"),
+                "an invitation must not quote a tell"
+            );
         }
     }
 
@@ -1403,7 +1432,14 @@ mod tests {
             let memories = brain.memories(50, false);
             let peer = Peer::seen(&v.objects[0]).unwrap();
             let scene = brain
-                .scene(&v, &c, &peer, &memories, &[Intent::Talk], None)
+                .scene(
+                    &v,
+                    &c,
+                    &peer,
+                    &memories,
+                    &[Intent::Talk],
+                    Audience::Public(None),
+                )
                 .unwrap();
             let around = (&v, &c, (50, "Rue"));
             let answer = brain.plain_answer("do i know u", around, &[Intent::Talk], &memories);
