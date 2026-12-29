@@ -4769,9 +4769,11 @@ impl World {
             }
             if !tiles.is_empty() {
                 let adding = crate::performance::Measure::start();
-                p.view_tiles
-                    .borrow_mut()
-                    .discover(self.navigation_geometry.get(), &tiles, p.tiles.len());
+                p.view_tiles.borrow_mut().discover(
+                    self.navigation_geometry.get(),
+                    &tiles,
+                    p.tiles.len(),
+                );
                 self.performance.borrow_mut().work("terrain_update", adding);
             }
             for (x, y, ground) in std::mem::take(&mut p.tile_updates) {

@@ -245,8 +245,7 @@ impl World {
         let population_terrain = self.population_origin(&self.entities[&owner.actor]);
         let width = self.map.width;
         self.paint_ground(
-            (stamp.changes.iter())
-                .filter_map(|c| Some(((c.y * width + c.x) as usize, c.ground?))),
+            (stamp.changes.iter()).filter_map(|c| Some(((c.y * width + c.x) as usize, c.ground?))),
         );
         for c in stamp.changes {
             let object_changed = c.object.is_some() || c.clear_object;
