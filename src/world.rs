@@ -928,7 +928,7 @@ pub struct World {
     xml: xml::Runtime,
     pub content: Arc<Content>,
     pub map: Arc<Map>,
-    navigation_geometry: Box<std::cell::RefCell<view::GeometryCache>>,
+    navigation_geometry: std::cell::OnceCell<Arc<crate::navigation::Geometry>>,
     pub(crate) realm_layout: Option<String>,
     /// Where this Realm map's Godlands lie, as a veteran who played it before remembers.
     pub(crate) godlands: Arc<Vec<Pos>>,
@@ -1691,6 +1691,8 @@ impl Directory {
                 world.populate_realm_population()?;
                 world.populate_named_sites(&sites, SitePhase::AfterPopulation)?;
                 world.reserve_realm_events()?;
+                // Built here because the first bot's arrival would otherwise read the whole Realm during play.
+                world.navigation_geometry();
                 let godland_cells = godland_cells(&world.map, &world.content);
                 let spots = godland_spots(&godland_cells);
                 world.godlands = Arc::new(godlands(&spots, &world.map.spawns));
@@ -3433,7 +3435,7 @@ impl World {
             xml,
             content,
             map,
-            navigation_geometry: Box::default(),
+            navigation_geometry: std::cell::OnceCell::new(),
             realm_layout: None,
             godlands: Arc::default(),
             godland_route: Arc::default(),
@@ -4767,9 +4769,11 @@ impl World {
             }
             if !tiles.is_empty() {
                 let adding = crate::performance::Measure::start();
-                p.view_tiles
-                    .borrow_mut()
-                    .discover(&self.map, &self.content, &tiles, p.tiles.len());
+                p.view_tiles.borrow_mut().discover(
+                    self.navigation_geometry.get(),
+                    &tiles,
+                    p.tiles.len(),
+                );
                 self.performance.borrow_mut().work("terrain_update", adding);
             }
             for (x, y, ground) in std::mem::take(&mut p.tile_updates) {

@@ -76,9 +76,7 @@ async fn decide_before_social(
         &app.content,
     );
     let surviving = brain.activity == Activity::Survive;
-    if brain.hands_full() {
-        brain.close_composition(app, false).await?;
-    }
+    stop_typing(app, brain).await?;
     if surviving
         && (brain.mind.social.gift_active()
             || brain.mind.market.trade.is_some()
@@ -460,6 +458,45 @@ async fn public_call(
 
 type ReadyReply = (dialogue::Request, dialogue::Reply, String);
 
+/// A dodge stops what can wait; whether it stops a reply too is up to `Brain::holds`.
+async fn stop_typing(app: &App, brain: &mut Brain) -> Result<()> {
+    let replying = brain.composing(composer::Source::Dialogue).is_some();
+    if brain.in_danger() || brain.hands_full() && !replying {
+        brain.close_composition(app, false).await?;
+    }
+    Ok(())
+}
+
+/// Whoever types stands still, and whoever owes an answer stays. Only the teleport to someone's call goes ahead: it is
+/// decided once, and the caller reads the answer anywhere in the Realm.
+pub(super) fn hold_still(brain: &Brain, decision: &mut Decision, answering: bool) {
+    let typing = brain.draft.is_some();
+    if typing {
+        decision.movement = None;
+        decision.aim = None;
+        decision.item = None;
+    }
+    let called = brain.just_set_off() && matches!(decision.journey, Some(Journey::Regroup(_)));
+    if !called && (typing || answering && brain.activity != Activity::Survive) {
+        decision.journey = None;
+    }
+}
+
+/// Says once per reply and reason why it is not typed yet: an expired reply left no trace of what had held it.
+fn note_held(brain: &mut Brain, waiting: &Option<ReadyReply>, reason: &'static str) {
+    let Some((request, _, id)) = waiting else {
+        return;
+    };
+    if (brain.held.as_ref()).is_none_or(|(created, _)| *created != request.created) {
+        brain.held = Some((request.created, vec![]));
+    }
+    let (_, reasons) = brain.held.as_mut().expect("held reply just noted");
+    if !reasons.contains(&reason) {
+        reasons.push(reason);
+        tracing::info!(request=%id, player=brain.session.1, speaker=request.speaker, reason, "bot reply held");
+    }
+}
+
 /// Drops an answer that cannot be given any more, so another bot can give one.
 fn drop_reply(app: &App, brain: &Brain, reply: &mut Option<ReadyReply>, reason: &'static str) {
     if let Some((request, _, id)) = reply.take() {
@@ -490,14 +527,15 @@ fn outdate_reply(
 
 /// Danger comes before typing, but in a Realm it is over in seconds and the person still waits for the answer.
 fn hold_reply(app: &App, brain: &Brain, waiting: &mut Option<ReadyReply>) -> bool {
-    let danger = brain.hands_full();
     let given_up = |(request, _, _): &ReadyReply| {
-        request.plan.is_some() || request.created.elapsed() > dialogue::PATIENCE
+        brain.holds(request)
+            && (request.plan.is_some() && brain.hands_full()
+                || request.created.elapsed() > dialogue::PATIENCE)
     };
-    if danger && waiting.as_ref().is_some_and(given_up) {
+    if waiting.as_ref().is_some_and(given_up) {
         drop_reply(app, brain, waiting, "danger");
     }
-    danger
+    brain.hands_full()
 }
 
 /// True while bots nearby still weigh the offer this answers. Once one took it up, any other comment could mock it.
@@ -525,6 +563,9 @@ async fn hold_comment(
             brain.close_composition(app, false).await?;
         }
     }
+    if open {
+        note_held(brain, waiting, "offer_open");
+    }
     Ok(open)
 }
 
@@ -535,8 +576,30 @@ async fn answer(
     view: &PlayerView,
     waiting: &mut Option<ReadyReply>,
 ) -> Result<()> {
-    if brain.hands_full() {
+    let Some((request, reply, _)) = waiting else {
         return Ok(());
+    };
+    if brain.holds(request) {
+        let danger = brain.in_danger();
+        note_held(
+            brain,
+            waiting,
+            if danger {
+                "danger"
+            } else {
+                "dodging_or_healing"
+            },
+        );
+        if brain.composing(composer::Source::Dialogue).is_some() {
+            brain.close_composition(app, false).await?;
+        }
+        return Ok(());
+    }
+    if brain.composing(composer::Source::Dialogue).is_none()
+        && dialogue::out_of_earshot(request, reply, view)
+    {
+        request.whisper = true;
+        note_held(brain, waiting, "out_of_earshot");
     }
     let id = view.session.player;
     if let Some((request, reply, request_id)) = waiting.take_if(|(request, reply, _)| {
@@ -573,7 +636,18 @@ async fn answer(
                     .compose(app, view, composer::Source::Dialogue, &reply.reply)
                     .await?
         {
+            let reason = match &brain.draft {
+                _ if apart => Some("person_gone"),
+                None => Some("composer_refused"),
+                Some(_) if brain.composing(composer::Source::Dialogue).is_none() => {
+                    Some("other_draft_open")
+                }
+                Some(_) => None,
+            };
             *waiting = Some((request, reply, request_id));
+            if let Some(reason) = reason {
+                note_held(brain, waiting, reason);
+            }
         } else {
             let result = match validation {
                 Ok(()) => dialogue::publish(app, brain, &request, &reply, view).await,
@@ -1527,12 +1601,13 @@ pub(super) async fn launch(
                         if profile.seated { tracing::info!(account, name = name.as_str(), sold_out, "trader leaving its Nexus seat"); }
                         break;
                     }
-                    if view.lifecycle.busy { continue; }
+                    if view.lifecycle.busy { note_held(&mut brain, &ready_reply, "busy"); continue; }
                     if view.tick < brain.next_decision { continue; }
                     let Some(mut decision) = decide_before_social(&app, &mut brain, &view).await? else {
                         stop_inputs(&app, id).await?;
                         // An open trade window holds the body, not the tongue: replies waited 35 seconds and expired.
-                        if !hold_reply(&app, &brain, &mut ready_reply) && !hold_comment(&app, &mut brain, &view, &mut ready_reply).await? {
+                        hold_reply(&app, &brain, &mut ready_reply);
+                        if !hold_comment(&app, &mut brain, &view, &mut ready_reply).await? {
                             answer(&app, &mut brain, &view, &mut ready_reply).await?;
                         }
                         continue;
@@ -1566,11 +1641,7 @@ pub(super) async fn launch(
                     let answering = heard.is_some() || pending.is_some() || ready_reply.is_some();
                     let free = !answering && !brain.chatting(view.elapsed_ms) && !brain.hands_full();
                     chatter::perform(&app, &mut brain, &view, &decision, free).await?;
-                    if brain.draft.is_some() {
-                        decision.movement = None; decision.aim = None; decision.item = None; decision.journey = None;
-                    } else if answering && brain.activity != Activity::Survive {
-                        decision.journey = None;
-                    }
+                    hold_still(&brain, &mut decision, answering);
                     if !brain.decision_logged || decision.goal != brain.goal {
                         tracing::info!(account,character=view.session.character,world=view.session.world,player=id,name=name.as_str(),tick=view.tick,hp=view.character.hp,
                             experience=view.character.experience,x=view.position.x,y=view.position.y,

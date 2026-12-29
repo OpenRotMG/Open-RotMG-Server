@@ -360,7 +360,11 @@ async fn company_never_holds_up_a_dodge_a_potion_or_an_escape() {
     // Health, and whether that is an emergency: escape, back off with a potion, or just step aside.
     for (hp, emergency) in [(200, true), (260, true), (500, false)] {
         let mut alone = None;
-        for company in ["alone", "with", "waiting", "door", "follow", "hurt"] {
+        let company = ["alone", "with", "waiting", "door", "follow", "hurt"];
+        for (company, source) in company
+            .into_iter()
+            .flat_map(|c| [(c, Source::Call), (c, Source::Dialogue)])
+        {
             let (_, mut v) = quest_tests::second_volley();
             (v.session.player, v.session.account) = (id, live.session.account);
             v.session.character = live.session.character;
@@ -418,14 +422,16 @@ async fn company_never_holds_up_a_dodge_a_potion_or_an_escape() {
             }
             if company != "alone" {
                 brain.remark = Some(("over here".into(), v.time_ms + 5000));
-                (brain.compose(&app, &v, Source::Call, "this one").await).unwrap();
+                (brain.compose(&app, &v, source, "this one").await).unwrap();
                 assert!(brain.draft.is_some());
             }
             let d = decide_before_social(&app, &mut brain, &v).await.unwrap();
             let d = d.expect("nothing social goes before a dodge");
             revision = brain.mind.revision;
             public_call(&app, &mut brain, &v, &d).await.unwrap();
-            assert!(brain.draft.is_none(), "{company} at {hp} hp keeps typing");
+            // A shot alone stops a remark; a reply weighs it against how long the person has waited.
+            let finishes = source == Source::Dialogue && company != "alone" && !emergency;
+            assert_eq!(brain.draft.is_some(), finishes, "{company} at {hp} hp");
             assert_eq!(brain.activity == Activity::Survive, emergency, "{company}");
             assert!(
                 company == "alone" || brain.hands_full() && hold_reply(&app, &brain, &mut None)

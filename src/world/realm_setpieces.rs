@@ -900,6 +900,7 @@ impl World {
         for id in retiring {
             self.remove_entity(id);
         }
+        self.paint_ground(incoming.cells.iter().map(|(i, cell)| (*i, cell.ground)));
         for (index, cell) in &incoming.cells {
             Arc::make_mut(&mut self.map).cells[*index] = cell.clone();
         }

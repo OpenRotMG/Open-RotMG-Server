@@ -17,9 +17,11 @@ fn identity() -> u64 {
     id
 }
 
+#[derive(Clone)]
 pub(crate) struct Geometry {
     dimensions: (i32, i32),
-    ground: Vec<u8>,
+    // Painting one arena copies only its pages, however many bots still hold the previous geometry.
+    ground: Vec<Arc<[u8; SIDE * SIDE]>>,
     speed: [f32; 256],
 }
 impl Geometry {
@@ -48,14 +50,40 @@ impl Geometry {
             ground.iter().all(|&g| speed[g as usize].is_finite()),
             "navigation geometry has unknown ground"
         );
+        let (width, height) = (dimensions.0 as usize, dimensions.1 as usize);
+        let mut pages = vec![[0; SIDE * SIDE]; width.div_ceil(SIDE) * height.div_ceil(SIDE)];
+        for (y, row) in ground.chunks(width).enumerate() {
+            for (x, &ground) in row.iter().enumerate() {
+                let (page, offset) = Self::address(dimensions, (x as i16, y as i16));
+                pages[page][offset] = ground;
+            }
+        }
         Arc::new(Self {
             dimensions,
-            ground,
+            ground: pages.into_iter().map(Arc::new).collect(),
             speed,
         })
     }
+    fn address(dimensions: (i32, i32), (x, y): Point) -> (usize, usize) {
+        let (x, y) = (x as usize, y as usize);
+        (
+            y / SIDE * (dimensions.0 as usize).div_ceil(SIDE) + x / SIDE,
+            y % SIDE * SIDE + x % SIDE,
+        )
+    }
+    pub(crate) fn paint(&mut self, tiles: &[(i16, i16, u8)]) {
+        for &(x, y, ground) in tiles {
+            assert!(
+                self.speed[ground as usize].is_finite(),
+                "painted unknown ground {ground:#x} at {x},{y}"
+            );
+            let (page, offset) = Self::address(self.dimensions, (x, y));
+            Arc::make_mut(&mut self.ground[page])[offset] = ground;
+        }
+    }
     fn tile(&self, (x, y): Point) -> Tile {
-        let ground = self.ground[y as usize * self.dimensions.0 as usize + x as usize];
+        let (page, offset) = Self::address(self.dimensions, (x, y));
+        let ground = self.ground[page][offset];
         Tile {
             x,
             y,
@@ -295,6 +323,25 @@ impl Tiles {
             .revision
             .checked_add(1)
             .expect("navigation revision exhausted");
+    }
+    /// Moves this knowledge onto repainted `geometry`; `known` are the painted tiles already discovered.
+    pub(crate) fn repaint(&mut self, geometry: &Arc<Geometry>, known: &[(i16, i16, u8)]) {
+        for &(x, y, _) in known {
+            assert!(self.contains(&(x, y)), "painted navigation tile unknown");
+            if geometry.tile((x, y)).ground_speed > 0. {
+                self.walkable.insert((x, y));
+            } else {
+                self.walkable.remove(&(x, y));
+            }
+        }
+        self.geometry = Some(geometry.clone());
+        if !known.is_empty() {
+            // Bots reread only new tiles of a version they know, which would miss fresh lava on old ones.
+            self.id = identity();
+        }
+    }
+    pub(crate) fn initialized(&self) -> bool {
+        self.geometry.is_some()
     }
     pub(crate) fn version(&self) -> (u64, u64) {
         (self.id, self.revision)

@@ -243,22 +243,16 @@ impl World {
         );
         let mut ids = self.xml_reserve_ids(stamp.births)?.into_iter();
         let population_terrain = self.population_origin(&self.entities[&owner.actor]);
+        let width = self.map.width;
+        self.paint_ground(
+            (stamp.changes.iter()).filter_map(|c| Some(((c.y * width + c.x) as usize, c.ground?))),
+        );
         for c in stamp.changes {
             let object_changed = c.object.is_some() || c.clear_object;
             for id in c.remove {
                 self.remove_entity(id);
             }
             let i = (c.y * self.map.width + c.x) as usize;
-            if let Some(ground) = c.ground {
-                Arc::make_mut(&mut self.map).cells[i].ground = ground;
-                for p in self
-                    .players
-                    .values_mut()
-                    .filter(|p| p.tiles.contains(&(c.x as i16, c.y as i16)))
-                {
-                    p.tile_updates.push((c.x as i16, c.y as i16, ground));
-                }
-            }
             if object_changed {
                 let cell = &mut Arc::make_mut(&mut self.map).cells[i];
                 cell.object = c.object;

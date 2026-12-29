@@ -547,6 +547,28 @@ fn a_person_is_not_turned_down_over_a_fight_that_ends_in_time() {
     assert_eq!(b.call_target(&v, &c).unwrap(), Some(3));
 }
 
+#[test]
+fn an_answer_still_owed_does_not_cancel_setting_off_for_a_call() {
+    for called in [true, false] {
+        let (c, v, mut b) = sprite_scene(1);
+        if called {
+            decided(&mut b, &v, &c, "sprite").unwrap();
+            b.calls.opportunity.as_mut().unwrap().reserve = None;
+            assert_eq!(b.call_target(&v, &c).unwrap(), Some(3));
+        }
+        let mut d = Decision {
+            goal: Goal::Follow(3),
+            movement: None,
+            aim: None,
+            item: None,
+            journey: Some(Journey::Regroup(3)),
+            chat: None,
+        };
+        runtime::hold_still(&b, &mut d, true);
+        assert_eq!(d.journey.is_some(), called);
+    }
+}
+
 /// Everyone in `crowd` hears "sprite" and has `seconds` to act; returns who set off and what was said.
 fn called(
     crowd: &mut [(Content, PlayerView, Brain)],

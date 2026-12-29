@@ -1480,15 +1480,7 @@ impl behavior::World for World {
                 let pos = self.xml_scope(step.token.scope)?.pos;
                 let i = pos.y as usize * self.map.width as usize + pos.x as usize;
                 let ground = *grounds.first().context("empty ground list")?;
-                Arc::make_mut(&mut self.map).cells[i].ground = ground;
-                let tile = (pos.x.floor() as i16, pos.y.floor() as i16);
-                for p in self
-                    .players
-                    .values_mut()
-                    .filter(|p| p.tiles.contains(&tile))
-                {
-                    p.tile_updates.push((tile.0, tile.1, ground));
-                }
+                self.paint_ground([(i, ground)]);
                 self.invalidate_sight();
             }
             Service::Delete => {
