@@ -5,7 +5,7 @@ use serde::{Deserialize, de::IntoDeserializer};
 use std::sync::LazyLock;
 
 /// A line this long after what it answers no longer reads as an answer.
-const STALE_MS: u64 = 12_000;
+const STALE_MS: u64 = 20_000;
 const HOUR_MS: u64 = 60 * 60_000;
 /// Silence after an exchange before anyone in earshot starts another.
 const GAP_MS: std::ops::Range<u64> = 60_000..180_000;
@@ -828,7 +828,9 @@ impl Stage {
         self.end_where("stale", now, |p| now >= p.expires);
         if !calm {
             // Its line can wait for a safe moment until it is stale: ending here left 5 of 6 openers in Realms unanswered.
-            return Ok(None);
+            return Ok(self
+                .speaking(account)
+                .and_then(|i| self.playing[i].line.clone()));
         }
         if let Some(i) = self.speaking(account) {
             if let Err(reason) = self.check(&self.playing[i], v) {
@@ -1103,7 +1105,9 @@ pub(super) async fn perform(
         .lock()
         .expect("adventure registry poisoned")
         .chatter
-        .next(v, &app.content, &me, calm)?;
+        .next(v, &app.content, &me, calm)?
+        // Whoever turns to a person, saves itself or leaves stops typing; a mere enemy only holds up the end of the line.
+        .filter(|_| free && brain.activity != Activity::Survive && decision.journey.is_none());
     if brain
         .composing(Source::Chatter)
         .is_some_and(|draft| line.as_deref() != Some(draft))
@@ -1113,6 +1117,9 @@ pub(super) async fn perform(
     let Some(text) = line else {
         return Ok(());
     };
+    if !calm {
+        return brain.let_go(app).await;
+    }
     if !brain.compose(app, v, Source::Chatter, &text).await? {
         return Ok(());
     }

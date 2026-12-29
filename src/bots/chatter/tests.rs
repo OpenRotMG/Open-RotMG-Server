@@ -456,7 +456,7 @@ fn an_exchange_ends_when_its_fact_or_company_is_gone_or_a_person_speaks() {
 
 #[test]
 fn a_fight_delays_a_line_only_until_it_would_be_stale() {
-    for (seconds, lines) in [(6, 1), (14, 0)] {
+    for (seconds, lines) in [(6, 1), (22, 0)] {
         let mut crowd = Crowd::new(2);
         crowd.play(r#"[{"id":"loot","on":"loot","turns":[{"by":"opener","say":["{item}"]}]}]"#);
         crowd.loot(0, ATT);
@@ -470,7 +470,7 @@ fn a_fight_delays_a_line_only_until_it_would_be_stale() {
 
 #[test]
 fn a_fight_delays_an_answer_only_until_it_would_be_stale() {
-    for (seconds, lines) in [(6, 1), (14, 0)] {
+    for (seconds, lines) in [(6, 1), (22, 0)] {
         let mut crowd = Crowd::new(2);
         crowd.play(
             r#"[{"id":"loot","on":"loot","turns":[{"by":"opener","say":["{item}"]},{"by":"other","say":["gz"]}]}]"#,
@@ -549,7 +549,7 @@ async fn two_bots_type_and_send_an_exchange_a_nearby_player_reads() {
         chat: None,
     };
     let mut lines = Vec::new();
-    for tick in 0..400 {
+    for tick in 0..900 {
         let views = app
             .world
             .directory(move |d| {

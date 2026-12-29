@@ -152,7 +152,7 @@ impl Scene {
         }
     }
     async fn publish(&mut self) {
-        for _ in 0..128 {
+        for _ in 0..800 {
             let v = self.view().await;
             self.brain.advance_composition(&self.app, &v).await.unwrap();
             life(&self.app, &mut self.brain, &v).await.unwrap();
@@ -715,7 +715,7 @@ async fn a_bot_out_of_potions_asks_a_friend_and_really_gets_one() {
         50,
     );
     s.app.world.clock.set_paused(false);
-    for _ in 0..600 {
+    for _ in 0..1200 {
         s.both_live().await;
         if s.brain.mind.social.known(asker.session.account)
             && s.peer_brain.mind.social.gift.is_none()

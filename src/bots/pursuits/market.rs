@@ -1700,9 +1700,6 @@ impl Market {
             }));
         }
         let errand = self.errand_current(v, c, future)?;
-        if !errand && self.awaits_answer(v) {
-            return Ok(Some(errand::waiting()));
-        }
         if errand
             && v.map.template.as_deref() == Some("nexus")
             && let Some(d) = self.nexus_errand(v, grid)

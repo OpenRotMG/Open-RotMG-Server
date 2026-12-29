@@ -152,6 +152,15 @@ impl Life {
     fn speaking(&self) -> bool {
         self.line.is_some() || self.outgoing.is_some()
     }
+    /// A line of this player's just appeared; whatever it asked for may be answered until then.
+    pub(in crate::bots) fn appeared(&mut self, until: u64) {
+        if let Some((_, open)) = &mut self.asked {
+            *open = until;
+        }
+        if let Some(gift) = self.gift.as_mut().filter(|g| !g.requested) {
+            gift.until = gift.until.max(until);
+        }
+    }
     fn hush(&mut self) {
         self.line = None;
         self.outgoing = None;
@@ -993,7 +1002,7 @@ pub(in crate::bots) async fn life(
         && let Some(text) = brain.mind.social.outgoing.clone()
     {
         if !brain.compose(app, v, composer::Source::Gift, &text).await? {
-            return Ok(brain.composing(composer::Source::Gift).is_some());
+            return Ok(brain.typing());
         }
         let id = v.session.player;
         let revision = v.character.inventory_revision;

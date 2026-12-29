@@ -97,6 +97,9 @@ impl Conversation {
             talk.turns.pop_front();
         }
     }
+    pub(super) fn partner(&self) -> (i32, String) {
+        (self.account, self.name.clone())
+    }
     /// Who this was with, once both have said at least two things.
     pub(super) fn settled(&mut self) -> Option<(i32, String)> {
         let own = self.turns.iter().filter(|(own, _)| *own).count();
@@ -224,15 +227,10 @@ fn typing(profile: &Profile) -> String {
     if habits.slips {
         style += ", typos";
     }
-    if habits.terse {
+    if habits.terse || composer::slow(profile.identity) {
         style += ", one to three words";
     }
     style
-}
-
-/// A private answer takes as long as it takes to read the message and type this.
-pub(super) fn typing_time(reply: &str) -> std::time::Duration {
-    std::time::Duration::from_millis((1000 + 60 * reply.chars().count() as u64).min(2500))
 }
 
 /// The usual answers where wording must not change what is meant.
@@ -396,7 +394,11 @@ impl Brain {
             let mut turns = talk.into_iter().flat_map(|t| &t.turns);
             !turns.any(|(own, said)| *own && said.eq_ignore_ascii_case(line))
         });
-        let line = lines.into_iter().choose(&mut self.rng);
+        let line = if composer::slow(self.profile.identity) {
+            lines.into_iter().min_by_key(String::len)
+        } else {
+            lines.into_iter().choose(&mut self.rng)
+        };
         Ok(line.map(|line| self.typed(Intent::Talk, &line)))
     }
 
@@ -632,6 +634,17 @@ impl Brain {
             .as_ref()
             .is_some_and(|t| t.until > now + LULL - ATTENTION)
     }
+    pub(super) fn still_talking_to(&self, name: &str) -> bool {
+        self.conversation
+            .as_ref()
+            .is_some_and(|talk| talk.name == name)
+    }
+    /// Even when typing outlasts ATTENTION, the bot must hear its own line as part of this exchange.
+    pub(super) fn replied(&mut self, now: u64) {
+        if let Some(talk) = &mut self.conversation {
+            talk.until = now + LULL;
+        }
+    }
     /// Something else needs doing now; the exchange can still be picked up on the way.
     pub(super) fn stop_chatting(&mut self, now: u64) {
         if let Some(talk) = &mut self.conversation {
@@ -713,7 +726,7 @@ impl Brain {
 
     /// A line for someone in this world that no model needs to word.
     pub(super) fn words_for(
-        &self,
+        &mut self,
         person: &crate::world::view::PlayerMarker,
         heard: &str,
         line: &str,
@@ -727,6 +740,7 @@ impl Brain {
             plan: None,
             answer: Some(self.typed(Intent::Talk, line)),
             whisper: false,
+            heard: self.reads(heard),
         }
     }
     /// Chat reaches the whole Realm, so a person may name this player, or be out with it, and ask it along from anywhere.
@@ -1074,6 +1088,7 @@ impl Brain {
             name: peer.name.clone(),
             session: self.session,
             created: std::time::Instant::now(),
+            heard: self.reads(&line.text),
             payload: serde_json::json!({"scene":scene,"allowed_intents":allowed,"message":line.text}),
             plan: offered.map(adventures::Plan::Answer),
             answer,
@@ -1128,6 +1143,7 @@ impl Brain {
             name: peer.name.clone(),
             session: self.session,
             created: std::time::Instant::now(),
+            heard: self.reads(text),
             payload,
             plan: None,
             answer,
@@ -1140,12 +1156,20 @@ impl Brain {
         app: &crate::server::App,
         v: &PlayerView,
         to: &str,
+        expected: Option<i32>,
         text: String,
     ) -> Result<()> {
         let (id, received) = (v.session.player, app.world.clock.now());
         let line = format!("/tell {to} {text}");
+        let recipient = to.to_owned();
         app.world
-            .directory(move |d| d.chat(id, line, received))
+            .directory(move |d| {
+                ensure!(
+                    expected.is_none_or(|peer| d.online(&recipient).is_some_and(|p| p.0 == peer)),
+                    dialogue::Obsolete(dialogue::LEFT)
+                );
+                d.chat(id, line, received)
+            })
             .await?;
         if let Some(talk) = self.whispers.as_ref().filter(|t| t.name == to) {
             let with = (talk.account, talk.name.clone());

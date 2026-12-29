@@ -191,8 +191,21 @@ impl Market {
             self.bid.0 = Some((account, quote.clone(), v.elapsed_ms + STANDBY_MS));
         }
     }
+    /// The person it is writing to right now.
+    pub(in crate::bots) fn telling(&self) -> Option<(i32, String)> {
+        let reply = self.reply.as_ref()?;
+        let current = self.outgoing.as_ref() == Some(&reply.message);
+        let (player, account, name) = &reply.peer;
+        (current && self.people.contains(player)).then(|| (*account, name.clone()))
+    }
+    /// The price told to `account` can be read now, so a "k" and the wait for it count from here.
+    pub(in crate::bots) fn price_read(&mut self, account: i32, now: u64) {
+        if let Some((_, _, until)) = self.bid.0.as_mut().filter(|bid| bid.0 == account) {
+            *until = now + STANDBY_MS;
+        }
+    }
     /// Nobody names a price and walks off before the other can answer.
-    pub(super) fn awaits_answer(&self, v: &PlayerView) -> bool {
+    pub(in crate::bots) fn awaits_answer(&self, v: &PlayerView) -> bool {
         const PATIENCE_MS: u64 = 20_000;
         let bid = self.bid.0.as_ref();
         // Its turn may come late: the first word is for whoever has the very thing.
@@ -202,6 +215,7 @@ impl Market {
         self.seat.is_none()
             && v.map.template.as_deref() == Some("nexus")
             && (holding
+                || self.telling().is_some()
                 || bid.is_some_and(|(account, _, until)| {
                     v.elapsed_ms + STANDBY_MS < *until + PATIENCE_MS
                         && v.player_markers.iter().any(|m| m.account == *account)
