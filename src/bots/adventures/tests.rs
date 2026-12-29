@@ -428,7 +428,8 @@ fn a_trade_or_a_vault_visit_is_waited_for_two_minutes_with_one_word() {
         enter(&mut v, &mut brain, NEXUS, "nexus");
         portal(&mut v, 7, 0x712, 11.5);
         v.objects[1].name = "Medusa (3/85)".into();
-        v.position.x = 5.5;
+        v.position = Pos { x: 11.5, y: 18.5 };
+        stand(&mut v, Pos { x: 12.5, y: 25.5 });
         if gone {
             v.objects.remove(0);
             v.player_markers.clear();
@@ -460,11 +461,17 @@ fn private_trading_and_unseen_world_changes_make_no_difference_to_the_escort() {
     let mut d =
         crate::world::Directory::test_with_seed(std::path::Path::new("data"), c.clone(), 8, 7)
             .unwrap();
+    let (packets, _receiver) = tokio::sync::mpsc::channel(1024);
+    let (lost, _) = tokio::sync::watch::channel(None);
     let mut join = |account, name: &str| {
         let mut ch =
             crate::store::Character::fresh(c.get(crate::content::WIZARD).unwrap()).unwrap();
         (ch.account, ch.id, ch.name) = (account, account, name.into());
-        d.worlds.get_mut(&NEXUS).unwrap().enter(ch, None).unwrap()
+        let output = (account == 1).then(|| crate::world::Output {
+            packets: packets.clone(),
+            lost: lost.clone(),
+        });
+        d.worlds.get_mut(&NEXUS).unwrap().enter(ch, output).unwrap()
     };
     let (me, rue, jo) = (join(1, "Moss"), join(RUE, "Rue"), join(60, "Jo"));
     d.worlds.get_mut(&NEXUS).unwrap().updates(me, true).unwrap();
