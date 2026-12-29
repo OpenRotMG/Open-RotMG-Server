@@ -77,7 +77,6 @@ pub(crate) use chat::{chat_error, chat_info, chat_private, validate as validate_
 pub use endgame::ForcedTransfer;
 
 mod cooperative;
-pub(crate) use cooperative::Whereabouts;
 mod evidence;
 
 mod mechanics;

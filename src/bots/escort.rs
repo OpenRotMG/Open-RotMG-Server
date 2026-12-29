@@ -1,28 +1,22 @@
 //! A person who said yes is waited for, followed through portals and let go only with a word.
 use super::*;
-use crate::world::Whereabouts;
 
 /// How long a trade, the Vault or dawdling may hold up an outing.
 pub(super) const PATIENCE_MS: u64 = 120_000;
-/// People load the next world in seconds; whoever takes longer stayed behind.
 const LOADING_MS: u64 = 20_000;
 const OUTING_MS: u64 = 1_200_000;
-/// Close enough in the Nexus to be walking together.
 const BESIDE: f32 = 5.;
 const HANDOUT_MS: u64 = 30_000;
 pub(super) const HEALTH: i32 = 0xa22;
 
-/// What this player knows about the person it is out with; survives changing worlds.
 #[derive(Clone, Default)]
 pub(super) struct Escort {
-    pub at: Option<Whereabouts>,
-    pub next_look: u64,
-    character: Option<i32>,
-    started: Option<u64>,
-    /// Since when the two are not under way together.
-    since: Option<u64>,
+    guest: Option<i32>,
+    started: u64,
+    stalled: Option<(u64, Option<Pos>)>,
+    limit: Option<u8>,
     told: bool,
-    called: bool,
+    pub died: bool,
     next_handout: u64,
 }
 /// What to tell the person, and why the outing is over if it is.
@@ -43,63 +37,80 @@ fn band(level: i32) -> u8 {
 }
 
 impl Brain {
-    /// Looks where the person is and whether the two still go together.
-    pub(super) fn escort(&mut self, v: &PlayerView, at: Option<Whereabouts>) -> Option<Word> {
-        let Some(guest) = self.guest() else {
-            self.escort = Escort::default();
-            self.crowd.bands.guest = None;
-            return None;
-        };
+    pub(super) fn escort(&mut self, v: &PlayerView) -> Option<Word> {
         let now = v.elapsed_ms;
-        let marker = self.guest_seen(v).map(|m| m.position.distance(v.position));
-        let spokesman = (self.group.as_ref()).is_some_and(|g| g.host == v.session.account);
+        let guest = self.guest();
+        if guest != self.escort.guest {
+            if self.escort.guest.is_some() {
+                self.calls.guest = None;
+                self.portal = None;
+            }
+            self.escort = Escort {
+                guest,
+                started: now,
+                ..Escort::default()
+            };
+        }
+        self.crowd.bands.guest = self.escort.limit;
+        let guest = guest?;
+        let seen = self.guest_seen(v).map(|m| m.position);
         let escort = &mut self.escort;
-        let started = *escort.started.get_or_insert(now);
-        // One of them decides and speaks for all.
-        let over = |over, lines| {
-            spokesman.then_some(Word {
+        if let Some(p) = v.objects.iter().find(|o| o.account == Some(guest)) {
+            if let Some(level) = p.level {
+                escort.limit = Some(band(level));
+                self.crowd.bands.guest = escort.limit;
+            }
+            escort.died |= p.hp <= 0;
+        }
+        let nexus = v.map.template.as_deref() == Some("nexus");
+        // A trade window is private. A partner standing still or gone from sight
+        // gets the same grace whether trading, banking or just typing.
+        if nexus || seen.is_none() {
+            let (since, last) = escort.stalled.get_or_insert((now, seen));
+            if seen.is_some_and(|p| last.is_none_or(|q| p.distance(q) > 1.)) {
+                *since = now;
+            }
+            *last = match (*last, seen) {
+                (Some(q), Some(p)) if p.distance(q) <= 1. => Some(q),
+                _ => seen,
+            };
+        } else {
+            escort.stalled = None;
+        }
+        if self
+            .group
+            .as_ref()
+            .is_none_or(|g| g.host != v.session.account)
+        {
+            return None;
+        }
+        let over = |reason, lines| {
+            Some(Word {
                 lines,
-                over: Some(over),
+                over: Some(reason),
             })
         };
-        if let Some(at) = &at {
-            self.crowd.bands.guest = Some(band(at.level));
-            if !at.alive || *escort.character.get_or_insert(at.character) != at.character {
-                return over("person_died", &["rip", "noo rip", "aw rip"]);
-            }
+        if escort.died {
+            return over("person_died", &["rip", "noo rip", "aw rip"]);
         }
-        let busy = at.as_ref().is_some_and(|at| at.busy);
-        let together = at.as_ref().is_some_and(|at| at.world == v.session.world)
-            && marker.is_some_and(|d| v.map.template.as_deref() != Some("nexus") || d <= BESIDE);
-        let since = if together && !busy {
-            escort.since = None;
-            now
-        } else {
-            *escort.since.get_or_insert(now)
-        };
-        escort.at = at;
-        if now - since > PATIENCE_MS {
-            tracing::info!(player = v.session.player, guest, at = ?escort.at, "outing partner went elsewhere");
+        if now - escort.started > OUTING_MS && !Self::in_dungeon(v) {
+            return over("outing_over", &["gtg gg", "gg gtg", "k gtg was fun"]);
+        }
+        let (since, _) = escort.stalled?;
+        if now - since >= PATIENCE_MS {
             return over(
                 "person_elsewhere",
                 &["k im goin cya", "nvm gtg cya", "ima go cya"],
             );
         }
-        if now - started > OUTING_MS && !Self::in_dungeon(v) {
-            return over("outing_over", &["gtg gg", "gg gtg", "k gtg was fun"]);
-        }
-        let slow = !busy && now - since > 3000 && marker.is_some_and(|d| d < 12.);
-        if slow && spokesman && !escort.called && v.map.template.as_deref() == Some("nexus") {
-            escort.called = true;
-            return Some(Word {
-                lines: &["cmon", "this way", "come"],
-                over: None,
-            });
-        }
-        if busy && spokesman && !escort.told {
+        if !escort.told && now - since >= if nexus { 3000 } else { LOADING_MS } {
             escort.told = true;
             return Some(Word {
-                lines: &["k ill wait", "np ill wait", "ill wait here"],
+                lines: if nexus {
+                    &["k ill wait", "np ill wait", "ill wait here"]
+                } else {
+                    &["where r u", "u coming?"]
+                },
                 over: None,
             });
         }
@@ -113,19 +124,21 @@ impl Brain {
         });
         guest.unwrap_or(v.session.account)
     }
-    /// Whether the person needs a moment to follow, or is not coming by themselves.
-    fn left_behind(&self, v: &PlayerView) -> bool {
-        (self.escort.since).is_some_and(|since| v.elapsed_ms - since > LOADING_MS)
+    /// A disappearance alone can't identify an entrance, especially between adjacent Realm portals.
+    fn guest_door(&self, v: &PlayerView) -> Option<(i32, Pos)> {
+        let guest = self.guest()?;
+        let entry = v.dungeon_entries.iter().rev().find(|e| {
+            e.account == guest
+                && e.source_world == v.session.world
+                && e.observed_ms >= self.escort.started
+                && e.expires_ms > v.elapsed_ms
+        })?;
+        let door = v
+            .objects
+            .iter()
+            .find(|p| p.id == entry.portal && p.kind == entry.portal_kind && p.usable)?;
+        Some((door.id, door.position))
     }
-    /// The portal here that leads to the person.
-    pub(super) fn guest_door(&self, v: &PlayerView) -> Option<(i32, Pos)> {
-        self.guest()?;
-        let doors = &self.escort.at.as_ref()?.doors;
-        (doors.iter())
-            .find(|(world, ..)| *world == v.session.world)
-            .map(|(_, portal, at)| (*portal, *at))
-    }
-    /// Waits for the person, or goes to the world they are in; nothing while the two are free to go on.
     pub(super) fn accompany(
         &self,
         v: &PlayerView,
@@ -144,34 +157,38 @@ impl Brain {
             journey: None,
             chat: None,
         };
-        let at = self.escort.at.as_ref();
-        let here =
-            (self.guest_seen(v)).filter(|_| at.is_some_and(|at| at.world == v.session.world));
         match v.map.template.as_deref() {
             Some("vault") => d.journey = Some(Journey::Nexus),
-            Some("nexus") => match here {
-                Some(guest) if at.is_some_and(|at| at.busy) => {
-                    d.goal = Goal::Follow(guest.id);
-                    if guest.position.distance(v.position) > crowds::FOLLOW_REACH {
-                        d.movement = s.grid.next(v.position, guest.position);
-                    }
-                }
+            Some("nexus") => match self.guest_seen(v) {
                 Some(guest) => {
-                    let ahead = |id| {
-                        let portal = v.objects.iter().find(|p| p.id == id);
-                        portal.is_some_and(|p| {
-                            let own = p.position.distance(v.position);
-                            own > 3. && own < p.position.distance(guest.position)
+                    let distance = guest.position.distance(v.position);
+                    let on_way = v.objects.iter().any(|p| {
+                        p.kind == 0x712
+                            && p.usable
+                            && p.position.distance(guest.position) < p.position.distance(v.position)
+                    });
+                    if (on_way || guest.position.y + 3. < v.position.y) && distance > BESIDE {
+                        d.goal = Goal::Follow(guest.id);
+                        d.movement = s.grid.towards(v.position, guest.position);
+                    } else if distance
+                        <= if matches!(self.goal, Goal::Gather(_)) {
+                            BESIDE
+                        } else {
+                            6.
+                        }
+                        || v.objects.iter().any(|p| {
+                            p.kind == 0x712 && p.usable && p.position.distance(v.position) <= 2.
                         })
-                    };
-                    // Waiting at the portal itself has its own rules.
-                    let leash = match self.goal {
-                        Goal::Portal(id) if ahead(id) => 9.,
-                        Goal::Gather(_) => 6.,
-                        _ => return None,
-                    };
-                    if guest.position.distance(v.position) <= leash {
-                        return None;
+                    {
+                        if v.objects.iter().any(|p| p.kind == 0x712 && p.usable) {
+                            return None;
+                        }
+                        // The Realm entrances are north of the courtyard, often just off the minimap.
+                        let north = Pos {
+                            x: v.position.x,
+                            y: v.position.y - 4.,
+                        };
+                        d.movement = s.grid.towards(v.position, north);
                     }
                 }
                 None => {
@@ -185,19 +202,7 @@ impl Brain {
                     }
                 }
             },
-            _ => {
-                let at = at.filter(|_| here.is_none() && self.guest_door(v).is_none())?;
-                let other_realm = v.map.template.as_deref() == Some("realm")
-                    && at.realm.is_some_and(|realm| realm != v.session.world);
-                if at.busy || !(other_realm || self.left_behind(v) && at.world != v.session.world) {
-                    return None;
-                }
-                // Inside a dungeon of this Realm they come back out here.
-                if at.realm == Some(v.session.world) {
-                    return None;
-                }
-                d.journey = Some(Journey::Nexus);
-            }
+            _ => return None,
         }
         Some(d)
     }
@@ -219,6 +224,8 @@ impl Brain {
             !matches!(goal, Goal::Hunt(_) | Goal::Venture) || self.crowd.bands.survivable(v, *at)
         });
         let Some(guest) = self.guest_seen(v) else {
+            // Stay at the arrival point while they load instead of taking a second portal.
+            choices.retain(|(_, goal, _)| !matches!(goal, Goal::Portal(_)));
             choices.push(match self.guest_door(v) {
                 Some((portal, at))
                     if v.objects.iter().any(|o| {
@@ -226,10 +233,6 @@ impl Brain {
                     }) =>
                 {
                     (104., Goal::Portal(portal), at)
-                }
-                Some((_, at)) if at.distance(v.position) > 3. => {
-                    let (x, y) = tile(at);
-                    (96., Goal::Survey(x, y), at)
                 }
                 // They are on their way in, or back out of a dungeon this player cannot enter.
                 _ => (96., Goal::Gather(v.session.player), v.position),

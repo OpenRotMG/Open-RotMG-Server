@@ -304,12 +304,12 @@ fn a_yes_on_an_old_outing_gets_the_full_wait_and_a_bye_at_the_door_ends_it() {
 
 #[test]
 fn partners_walk_to_the_portal_together() {
-    let (c, mut v, mut brain, at) = out_with_rue(NEXUS);
+    let (c, mut v, mut brain) = out_with_rue();
     enter(&mut v, &mut brain, NEXUS, "nexus");
     portal(&mut v, 7, 0x712, 11.5);
     v.objects.last_mut().unwrap().name = "NexusPortal.Djinn (60/85)".into();
     brain.nexus_until = u64::MAX;
-    assert!(brain.escort(&v, Some(at)).is_none());
+    assert!(brain.escort(&v).is_none());
     v.position = Pos { x: 25.5, y: 14.5 };
     for (behind, goal) in [
         (3., Goal::Portal(7)),
@@ -317,7 +317,7 @@ fn partners_walk_to_the_portal_together() {
         (7., Goal::Gather(1)),
         (5., Goal::Portal(7)),
         // Whoever is ahead is not waited for.
-        (-13., Goal::Portal(7)),
+        (-13., Goal::Follow(2)),
     ] {
         let x = v.position.x + behind;
         stand(&mut v, Pos { x, y: 14.5 });
@@ -395,8 +395,7 @@ fn partners_stay_together_and_the_outing_ends() {
     assert!(society.trips.is_empty(), "Rue alone is not an outing");
 }
 
-/// Rue is somewhere, and an outing with her has just been agreed on.
-fn out_with_rue(world: i32) -> (Content, PlayerView, Brain, crate::world::Whereabouts) {
+fn out_with_rue() -> (Content, PlayerView, Brain) {
     let (c, v, mut brain, mut society) = scene();
     let offer = Offer {
         from: member(1),
@@ -408,16 +407,7 @@ fn out_with_rue(world: i32) -> (Content, PlayerView, Brain, crate::world::Wherea
     society.apply(member(1), Plan::Answer(offer), true, v.elapsed_ms);
     brain.group = society.group(1, v.elapsed_ms);
     brain.nexus_until = 0;
-    let at = crate::world::Whereabouts {
-        world,
-        character: 7,
-        level: 20,
-        alive: true,
-        busy: false,
-        realm: None,
-        doors: vec![],
-    };
-    (c, v, brain, at)
+    (c, v, brain)
 }
 const NEXUS: i32 = -2;
 fn decide(brain: &mut Brain, v: &mut PlayerView, c: &Content) -> Decision {
@@ -433,104 +423,133 @@ fn enter(v: &mut PlayerView, brain: &mut Brain, world: i32, template: &str) {
 
 #[test]
 fn a_trade_or_a_vault_visit_is_waited_for_two_minutes_with_one_word() {
-    for vault in [false, true] {
-        let (c, mut v, mut brain, mut at) = out_with_rue(NEXUS);
+    for gone in [false, true] {
+        let (c, mut v, mut brain) = out_with_rue();
         enter(&mut v, &mut brain, NEXUS, "nexus");
-        portal(&mut v, 7, 0x712, 14.5);
+        portal(&mut v, 7, 0x712, 11.5);
         v.objects[1].name = "Medusa (3/85)".into();
-        at.busy = true;
-        if vault {
-            at.world = 900;
+        v.position.x = 5.5;
+        if gone {
             v.objects.remove(0);
             v.player_markers.clear();
         }
-        let word = brain.escort(&v, Some(at.clone())).unwrap();
-        assert!(word.over.is_none() && word.lines.contains(&"k ill wait"));
-        for _ in 0..11 {
+        assert!(brain.escort(&v).is_none());
+        for n in 1..=11 {
             v.elapsed_ms += 10_000;
-            v.time_ms += 10_000;
-            v.tick += 200;
-            assert!(brain.escort(&v, Some(at.clone())).is_none(), "said it once");
+            let word = brain.escort(&v);
+            if n == 1 {
+                assert!(word.unwrap().lines.contains(&"k ill wait"));
+            } else {
+                assert!(word.is_none(), "said it once");
+            }
             let d = decide(&mut brain, &mut v, &c);
-            assert!(
-                d.journey.is_none() && !matches!(d.goal, Goal::Portal(_)),
-                "{:?}",
-                d.goal
-            );
+            assert!(d.journey.is_none() && d.movement.is_none(), "{:?}", d.goal);
         }
-        let mut done = (at.clone(), brain.escort.clone());
-        done.0.busy = false;
-        if !vault {
-            assert!(brain.escort(&v, Some(done.0)).is_none());
-            assert_eq!(
-                decide(&mut brain, &mut v, &c).goal,
-                Goal::Portal(7),
-                "off they go"
-            );
-        }
-        brain.escort = done.1;
         v.elapsed_ms += 11_000;
         brain.group.as_mut().unwrap().host = 9;
-        assert!(
-            brain.escort(&v, Some(at.clone())).is_none(),
-            "one bot speaks"
-        );
+        assert!(brain.escort(&v).is_none(), "one bot speaks");
         brain.group.as_mut().unwrap().host = 1;
-        let word = brain.escort(&v, Some(at)).unwrap();
-        assert_eq!(word.over, Some("person_elsewhere"));
+        assert_eq!(brain.escort(&v).unwrap().over, Some("person_elsewhere"));
     }
 }
 
 #[test]
-fn a_bot_goes_through_whichever_door_its_partner_took() {
-    // Where the bot is, where Rue is, the Realm that belongs to, the doors there, and what the bot then does.
-    let door = Pos { x: 14.5, y: 14.5 };
-    let go = |own: (i32, &str), world, realm, doors: &[(i32, i32, Pos)], waited: u64| {
-        let (c, mut v, mut brain, mut at) = out_with_rue(world);
-        enter(&mut v, &mut brain, own.0, own.1);
-        for (id, kind) in [(7, 0x712), (8, 0x712), (9, 0x71b)] {
-            portal(&mut v, id, kind, 14.5);
+fn private_trading_and_unseen_world_changes_make_no_difference_to_the_escort() {
+    let (c, _, brain) = out_with_rue();
+    let c = Arc::new(c);
+    let mut d =
+        crate::world::Directory::test_with_seed(std::path::Path::new("data"), c.clone(), 8, 7)
+            .unwrap();
+    let mut join = |account, name: &str| {
+        let mut ch =
+            crate::store::Character::fresh(c.get(crate::content::WIZARD).unwrap()).unwrap();
+        (ch.account, ch.id, ch.name) = (account, account, name.into());
+        d.worlds.get_mut(&NEXUS).unwrap().enter(ch, None).unwrap()
+    };
+    let (me, rue, jo) = (join(1, "Moss"), join(RUE, "Rue"), join(60, "Jo"));
+    d.worlds.get_mut(&NEXUS).unwrap().updates(me, true).unwrap();
+    let observe = |d: &crate::world::Directory| {
+        let mut v = d.player_view(me).unwrap();
+        let mut b = Brain::new(ARCHETYPES[0], &v);
+        b.group = brain.group.clone();
+        assert!(b.escort(&v).is_none());
+        v.elapsed_ms += 4000;
+        let words = b.escort(&v).map(|w| w.lines);
+        let action = decide(&mut b, &mut v, &c);
+        (
+            words,
+            action.goal,
+            action.movement.map(tile),
+            action.journey.is_some(),
+        )
+    };
+    let beside = observe(&d);
+    let w = d.worlds.get_mut(&NEXUS).unwrap();
+    w.request_trade(rue, "Jo".into()).unwrap();
+    w.request_trade(jo, "Rue".into()).unwrap();
+    assert!(w.has_active_trade(rue));
+    assert_eq!(observe(&d), beside);
+    let ch = d.worlds.get_mut(&NEXUS).unwrap().leave(rue).unwrap();
+    let away = observe(&d);
+    let vault = d.instance("vault", Some(RUE), None).unwrap();
+    for world in [vault, -3, 1] {
+        let player = d
+            .worlds
+            .get_mut(&world)
+            .unwrap()
+            .enter(ch.clone(), None)
+            .unwrap();
+        assert_eq!(observe(&d), away);
+        d.worlds.get_mut(&world).unwrap().leave(player).unwrap();
+    }
+}
+
+#[test]
+fn only_a_witnessed_entry_picks_a_door_for_a_missing_partner() {
+    use crate::world::view::ObservedDungeonEntry;
+    for (world, template, kind) in [(NEXUS, "nexus", 0x712), (1, "realm", 0x71b)] {
+        let (c, mut v, mut brain) = out_with_rue();
+        enter(&mut v, &mut brain, world, template);
+        assert!(brain.escort(&v).is_none());
+        for id in [7, 8] {
+            portal(&mut v, id, kind, 11.5 + (id - 7) as f32 * 3.);
             v.objects.last_mut().unwrap().name = "Medusa (3/85)".into();
         }
         v.objects.remove(0);
         v.player_markers.clear();
-        (at.realm, at.doors) = (realm, doors.to_vec());
-        assert!(brain.escort(&v, Some(at.clone())).is_none());
-        v.elapsed_ms += waited;
-        assert!(brain.escort(&v, Some(at)).is_none());
-        let far = decide(&mut brain, &mut v, &c);
-        v.position = door;
+        v.dungeon_entries.push(ObservedDungeonEntry {
+            source_world: world,
+            sequence: 2,
+            entrant: 2,
+            account: 99,
+            name: "Other".into(),
+            portal: 8,
+            portal_kind: kind,
+            observed_ms: v.elapsed_ms,
+            expires_ms: v.elapsed_ms + 10_000,
+        });
+        assert!(brain.escort(&v).is_none());
+        let unknown = decide(&mut brain, &mut v, &c);
+        assert!(matches!(unknown.goal, Goal::Gather(_)) && unknown.journey.is_none());
+        let e = &mut v.dungeon_entries[0];
+        (e.account, e.name) = (RUE, "Rue".into());
+        assert_eq!(decide(&mut brain, &mut v, &c).goal, Goal::Portal(8));
+        v.position = Pos { x: 14.5, y: 14.5 };
         let near = decide(&mut brain, &mut v, &c);
-        (far.goal, near.journey)
-    };
-    let nexus = (NEXUS, "nexus");
-    let to_realm = [(NEXUS, 8, door)];
-    let (goal, journey) = go(nexus, 2, Some(2), &to_realm, 0);
-    assert_eq!(goal, Goal::Portal(8));
-    assert!(matches!(journey, Some(Journey::Portal(8))), "{journey:?}");
-    // In the dungeon's Realm, that dungeon's portal; from another Realm, back out first.
-    let into_dungeon = [(1, 9, door), (NEXUS, 7, door)];
-    let (goal, journey) = go((1, "realm"), 900, Some(1), &into_dungeon, 0);
-    assert_eq!(goal, Goal::Portal(9));
-    assert!(matches!(journey, Some(Journey::Portal(9))), "{journey:?}");
-    let (_, journey) = go((2, "realm"), 900, Some(1), &into_dungeon, 0);
-    assert!(matches!(journey, Some(Journey::Nexus)), "{journey:?}");
-    // Someone still in the Nexus is on the way in at first, and then not.
-    for (waited, back) in [(5_000, false), (21_000, true)] {
-        let (_, journey) = go((1, "realm"), NEXUS, None, &[], waited);
-        assert_eq!(matches!(journey, Some(Journey::Nexus)), back, "{waited}");
+        assert!(
+            matches!(near.journey, Some(Journey::Portal(8))),
+            "{:?}",
+            near.journey
+        );
+        v.elapsed_ms += 11_000;
+        let expired = decide(&mut brain, &mut v, &c);
+        assert!(matches!(expired.goal, Goal::Gather(_)) && expired.journey.is_none());
     }
-    // Once its portal is gone, people come back out of a dungeon in the same Realm.
-    let (goal, journey) = go((1, "realm"), 900, Some(1), &to_realm, 60_000);
-    assert!(
-        matches!(goal, Goal::Gather(_)) && journey.is_none(),
-        "{goal:?}"
-    );
 }
 
 #[test]
 fn an_outing_keeps_to_ground_the_weaker_partner_survives_and_ends_with_their_death() {
-    let (c, mut v, mut brain, mut at) = out_with_rue(1);
+    let (c, mut v, mut brain) = out_with_rue();
     v.session.world = 1;
     let mut god = quest_tests::fixture().1.objects.remove(0);
     let kind = |tier| {
@@ -542,24 +561,24 @@ fn an_outing_keeps_to_ground_the_weaker_partner_survives_and_ends_with_their_dea
     god.position = Pos { x: 60.5, y: 10.5 };
     v.objects.push(god);
     for (level, limit) in [(20, 4), (12, 2), (3, 0)] {
-        at.level = level;
-        assert!(brain.escort(&v, Some(at.clone())).is_none());
+        v.objects[0].level = Some(level);
+        assert!(brain.escort(&v).is_none());
         observe(&mut brain, &v, &c);
         assert_eq!(brain.crowd.bands.limit, limit);
         let goal = quest_tests::adventure(&mut brain, &v, &c).goal;
         let climbs = matches!(goal, Goal::Venture | Goal::Hunt(30));
         assert_eq!(climbs, level == 20, "{goal:?}");
     }
-    at.character = 8;
-    let word = brain.escort(&v, Some(at)).unwrap();
+    v.objects[0].hp = 0;
+    let word = brain.escort(&v).unwrap();
     assert_eq!((word.over, word.lines[0]), (Some("person_died"), "rip"));
 }
 
 #[test]
 fn a_hurt_partner_gets_a_potion_and_the_enemy_at_their_heels_shot() {
-    let (c, mut v, mut brain, at) = out_with_rue(1);
+    let (c, mut v, mut brain) = out_with_rue();
     v.session.world = 1;
-    assert!(brain.escort(&v, Some(at)).is_none());
+    assert!(brain.escort(&v).is_none());
     v.character.items[5] = 0xa22;
     v.character.items[6] = 0xa22;
     let mut foes = [3., -5.].map(|dx| {

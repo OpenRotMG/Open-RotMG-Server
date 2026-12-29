@@ -547,6 +547,15 @@ impl Brain {
             && let Some((victim, _)) = text.split_once(" died at level ")
         {
             self.bonds.mourn(victim, view.elapsed_ms);
+            if let Some(guest) = self.guest()
+                && self.group.as_ref().is_some_and(|g| {
+                    g.members
+                        .iter()
+                        .any(|m| m.account == guest && m.name == victim)
+                })
+            {
+                self.escort.died = true;
+            }
         }
         self.receive_call(view, content, actor, &name, &recipient, &text)?;
         if actor != self.session.1 && recipient.is_empty() {

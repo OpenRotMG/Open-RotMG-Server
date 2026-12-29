@@ -608,15 +608,7 @@ async fn answer(
 
 /// Follows the person this bot is out with, and tells them when it waits or gives up.
 async fn accompany_guest(app: &App, brain: &mut Brain, view: &PlayerView) -> Result<()> {
-    let at = match brain.guest() {
-        Some(_) if view.elapsed_ms < brain.escort.next_look => brain.escort.at.clone(),
-        Some(guest) => {
-            brain.escort.next_look = view.elapsed_ms + 200;
-            (app.world.directory(move |d| Ok(d.whereabouts(guest)))).await?
-        }
-        None => None,
-    };
-    let Some(word) = brain.escort(view, at) else {
+    let Some(word) = brain.escort(view) else {
         return Ok(());
     };
     let group = brain.group.as_ref().expect("words for an outing's guest");
@@ -633,7 +625,13 @@ async fn accompany_guest(app: &App, brain: &mut Brain, view: &PlayerView) -> Res
             reason,
             "outing with a person ended"
         );
-        (app.society.lock().expect("adventure registry poisoned")).leave(guest);
+        let mut society = app.society.lock().expect("adventure registry poisoned");
+        society.leave(guest);
+        brain.group = society.group(view.session.account, view.elapsed_ms);
+        brain.escort = escort::Escort::default();
+        brain.crowd.bands.guest = None;
+        brain.calls.guest = None;
+        brain.portal = None;
     }
     let near = |o: &crate::world::view::VisibleObject| {
         o.account == Some(guest) && o.position.distance(view.position) <= 12.

@@ -33,51 +33,7 @@ pub(super) fn effect(kind: u8, target: i32, position: Pos) -> Vec<u8> {
     out.0
 }
 
-/// Where someone is, for a bot that agreed to go along with them.
-#[derive(Clone, Debug)]
-pub(crate) struct Whereabouts {
-    pub world: i32,
-    pub character: i32,
-    pub level: i32,
-    pub alive: bool,
-    /// Trading or in their Vault.
-    pub busy: bool,
-    /// The Realm they are in, or that their dungeon leads back to.
-    pub realm: Option<i32>,
-    /// Open portals on the way there, each as world, portal and position.
-    pub doors: Vec<(i32, i32, Pos)>,
-}
 impl Directory {
-    pub(crate) fn whereabouts(&self, account: i32) -> Option<Whereabouts> {
-        let (world, player) = self.worlds.summaries().find_map(|(world, w)| {
-            let (player, _) = w.players.iter().find(|(_, p)| p.account == account)?;
-            Some((*world, *player))
-        })?;
-        let w = &self.worlds[&world];
-        let p = &w.players[&player];
-        let realm = match w.return_route {
-            Some(DungeonReturn::Realm { origin, .. }) => Some(origin),
-            _ => self.endgame.realms.contains_key(&world).then_some(world),
-        };
-        let dungeon = (self.portals.iter())
-            .find(|(_, portal)| portal.destination == Some(world))
-            .map(|(id, portal)| (portal.origin, *id));
-        let entrance = realm.and_then(|realm| self.endgame.realms.get(&realm)?.portal);
-        let doors = dungeon.into_iter().chain(entrance.map(|id| (-2, id)));
-        let doors = doors.filter_map(|(at, id)| {
-            let portal = self.worlds.get(&at)?.entities.get(&id)?;
-            portal.published.then_some((at, id, portal.pos))
-        });
-        Some(Whereabouts {
-            world,
-            character: p.character.id,
-            level: p.character.level,
-            alive: p.character.alive && p.character.hp > 0 && !p.death_pending,
-            busy: w.has_active_trade(player) || w.template_id() == Some("vault"),
-            realm,
-            doors: doors.collect(),
-        })
-    }
     pub fn teleport(&mut self, id: i32, target: i32, received: Instant) -> Result<TeleportReceipt> {
         let scope = self.location(id)?;
         let world = self.resolve(Target::Player(id))?;
