@@ -564,6 +564,46 @@ fn only_a_witnessed_entry_picks_a_door_for_a_missing_partner() {
 }
 
 #[test]
+fn a_yes_counts_from_someone_already_through_the_door() {
+    use crate::world::view::ObservedDungeonEntry;
+    let (c, mut v, mut brain, mut society) = scene();
+    v.character.base_stats[5] = 10;
+    let plan = invitation(&brain, &v, &c, &mut society).unwrap();
+    society.apply(member(1), plan, false, v.elapsed_ms);
+    brain.offered = society.outgoing(1, v.elapsed_ms);
+    enter(&mut v, &mut brain, NEXUS, "nexus");
+    let mut request = hear(&mut brain, &v, &c, &mut society, "aight bet");
+    portal(&mut v, 8, 0x712, 12.5);
+    v.objects.last_mut().unwrap().name = "Medusa (3/85)".into();
+    v.dungeon_entries.push(ObservedDungeonEntry {
+        source_world: NEXUS,
+        sequence: 2,
+        entrant: 2,
+        account: RUE,
+        name: "Rue".into(),
+        portal: 8,
+        portal_kind: 0x712,
+        observed_ms: v.elapsed_ms,
+        expires_ms: v.elapsed_ms + 10_000,
+    });
+    v.objects.remove(0);
+    v.player_markers.clear();
+    v.elapsed_ms += 2000;
+    // The bot's own bags were being saved just then.
+    v.lifecycle.busy = true;
+    let mut yes = dialogue::Reply {
+        intent: Intent::Join,
+        reply: "k".into(),
+    };
+    dialogue::act(&mut society, &mut brain, &mut request, &mut yes, &v).unwrap();
+    v.lifecycle.busy = false;
+    brain.group = society.group(1, v.elapsed_ms);
+    brain.nexus_until = 0;
+    brain.escort(&v);
+    assert_eq!(decide(&mut brain, &mut v, &c).goal, Goal::Portal(8));
+}
+
+#[test]
 fn an_outing_keeps_to_ground_the_weaker_partner_survives_and_ends_with_their_death() {
     let (c, mut v, mut brain) = out_with_rue();
     v.session.world = 1;

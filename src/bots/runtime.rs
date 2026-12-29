@@ -76,9 +76,7 @@ async fn decide_before_social(
         &app.content,
     );
     let surviving = brain.activity == Activity::Survive;
-    if brain.hands_full() {
-        brain.close_composition(app, false).await?;
-    }
+    stop_typing(app, brain).await?;
     if surviving
         && (brain.mind.social.gift_active()
             || brain.mind.market.trade.is_some()
@@ -459,6 +457,25 @@ async fn public_call(
 }
 
 type ReadyReply = (dialogue::Request, dialogue::Reply, String);
+
+async fn stop_typing(app: &App, brain: &mut Brain) -> Result<()> {
+    if brain.hands_full() {
+        brain.close_composition(app, false).await?;
+    }
+    Ok(())
+}
+
+/// Whoever types stands still, and whoever owes an answer stays.
+pub(super) fn hold_still(brain: &Brain, decision: &mut Decision, answering: bool) {
+    if brain.draft.is_some() {
+        decision.movement = None;
+        decision.aim = None;
+        decision.item = None;
+        decision.journey = None;
+    } else if answering && brain.activity != Activity::Survive {
+        decision.journey = None;
+    }
+}
 
 /// Drops an answer that cannot be given any more, so another bot can give one.
 fn drop_reply(app: &App, brain: &Brain, reply: &mut Option<ReadyReply>, reason: &'static str) {
@@ -1566,11 +1583,7 @@ pub(super) async fn launch(
                     let answering = heard.is_some() || pending.is_some() || ready_reply.is_some();
                     let free = !answering && !brain.chatting(view.elapsed_ms) && !brain.hands_full();
                     chatter::perform(&app, &mut brain, &view, &decision, free).await?;
-                    if brain.draft.is_some() {
-                        decision.movement = None; decision.aim = None; decision.item = None; decision.journey = None;
-                    } else if answering && brain.activity != Activity::Survive {
-                        decision.journey = None;
-                    }
+                    hold_still(&brain, &mut decision, answering);
                     if !brain.decision_logged || decision.goal != brain.goal {
                         tracing::info!(account,character=view.session.character,world=view.session.world,player=id,name=name.as_str(),tick=view.tick,hp=view.character.hp,
                             experience=view.character.experience,x=view.position.x,y=view.position.y,

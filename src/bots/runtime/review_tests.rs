@@ -654,10 +654,11 @@ async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
     assert!(waiting.is_some() && brain.draft.is_none(), "danger first");
     brain.activity = Activity::Adventure;
     assert!(!hold_reply(&app, &brain, &mut waiting));
-    view.position.x += 20.;
+    view.objects.clear();
+    view.player_markers.clear();
     answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
     view = step(&app, id).await;
-    assert!(waiting.is_some() && brain.draft.is_none(), "out of earshot");
+    assert!(waiting.is_some() && brain.draft.is_none(), "out of sight");
     for _ in 0..40 {
         answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
         view = step(&app, id).await;
@@ -681,6 +682,81 @@ async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
     drop(_logs);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Live, Dec 29 2026: three of ten answers were ready within 3 seconds and expired 12 seconds later.
+#[tokio::test]
+async fn an_answer_gets_out_under_fire_and_after_the_person_walks_off() {
+    // The world, whether shots keep coming in, how far the person walks: Realm, Sprite World, Nexus.
+    let mut answered = vec![];
+    for (world, fight, walked) in [(-3, true, 0.), (-3, false, 30.), (-2, false, 20.)] {
+        let (dir, app) = server::test_app();
+        app.world.clock.set_paused(true);
+        let (_owner, id, mut output, mut brain) =
+            tests::actor_in(&app, "fighter", "Trader", [-1; 8], world).await;
+        let (_peer_owner, peer, mut heard, _) =
+            tests::actor_in(&app, "asker", "Peer", [-1; 8], world).await;
+        let mut view = step(&app, id).await;
+        brain.holiday.humans = [peer].into();
+        let mut out = wire::Writer::new();
+        out.utf("Peer").i32(peer).i32(0).u8(5).utf("");
+        out.utf("Trader u ok").utf("");
+        let packet = Packet {
+            id: wire::TEXT,
+            body: out.0,
+        };
+        let request = {
+            let mut society = app.society.lock().unwrap();
+            brain.dialogue_request(&packet, &view, &app.content, &mut society)
+        };
+        let mut request = request.unwrap().expect("addressed by name");
+        request.created -= Duration::from_secs(5);
+        let reply = dialogue::Reply {
+            intent: dialogue::Intent::Talk,
+            reply: "medusa".into(),
+        };
+        let mut waiting = Some((request, reply, "late".into()));
+        if fight {
+            brain.agreement = Some(dialogue::Agreement {
+                partner: "Peer".into(),
+                player: peer,
+                waiting: None,
+            });
+        }
+        app.world
+            .for_player(peer)
+            .call(move |w| {
+                let middle = w.map.width as f32 / 2.;
+                let at = &mut w.players.get_mut(&peer).unwrap().pos;
+                at.x += if at.x < middle { walked } else { -walked };
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (mut aloud, mut private) = (false, false);
+        for _ in 0..60 {
+            view = step(&app, id).await;
+            brain.advance_composition(&app, &view).await.unwrap();
+            (brain.activity, brain.pressed) = (Activity::Adventure, fight);
+            stop_typing(&app, &mut brain).await.unwrap();
+            hold_reply(&app, &brain, &mut waiting);
+            answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
+            while output.try_recv().is_ok() {}
+            while let Ok(packet) = heard.try_recv() {
+                if packet.id == wire::TEXT {
+                    let told = conversation::whispered(&packet, "Peer").unwrap();
+                    private |= told == Some(("Trader".into(), "medusa".into()));
+                    let mut r = Reader::new(&packet.body);
+                    aloud |= r.utf().unwrap() == "Trader" && r.i32().unwrap() == id;
+                }
+            }
+        }
+        answered.push((aloud, private));
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    // Out loud wherever the person can read that, else as a private message.
+    assert_eq!(answered, [(true, false), (true, false), (false, true)]);
 }
 
 #[tokio::test]
