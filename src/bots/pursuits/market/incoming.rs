@@ -51,15 +51,23 @@ impl Market {
                 && !p.equipped.is_empty()
                 && v.position.distance(p.position) < 2.
         }) {
+            let account = p.account.unwrap();
+            let bid = (self.bid.0.as_ref())
+                .filter(|(to, _, until)| *to == account && v.elapsed_ms < *until)
+                .map(|(_, offer, _)| offer.clone());
+            // Opening a trade takes the price just named; the goods may still be in the Vault.
+            if let Some(offer) = bid.as_ref().filter(|offer| !Self::carries(v, &offer[0])) {
+                self.begin_errand(v, account, offer.clone());
+                return;
+            }
             self.incoming = Some(Incoming {
                 session: [v.session.world, v.session.player, v.session.character],
                 player: p.id,
-                account: p.account.unwrap(),
+                account,
                 name,
                 // A buyer back from its Vault answers the last ad, even after the session that posted it.
-                quote: self
-                    .quote
-                    .clone()
+                quote: bid
+                    .or_else(|| self.quote.clone())
                     .or_else(|| Some(self.last_queued_ad.as_ref()?.0.clone())),
                 until: v.elapsed_ms + 20_000,
                 requested: false,

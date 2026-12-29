@@ -55,6 +55,7 @@ fn pending(b: &mut Brain, v: &PlayerView) {
         name: "GuestObserved".into(),
         activity: SNAKE,
         until: v.elapsed_ms + 30_000,
+        reserve: None,
     });
 }
 
@@ -169,7 +170,7 @@ fn answers_of_32(known: bool) -> i32 {
         assert_eq!(b.call_rejection(&v, &c, SNAKE, 200).unwrap(), None);
         b.receive_call(&v, &c, 3, "GuestObserved", "", "snake here")
             .unwrap();
-        if b.calls.opportunity.is_some() {
+        if (b.calls.opportunity.take_if(|o| o.reserve.is_some())).is_none() {
             assert_eq!(b.calls.opportunity.as_ref().unwrap().name, "GuestObserved");
             assert_eq!(b.call_target(&v, &c).unwrap(), Some(3));
             assert_eq!(b.calls.last.as_ref().unwrap()["motive"], "max_stat");
@@ -225,14 +226,15 @@ fn own_readiness_and_existing_commitments_decline_without_changing_goals() {
     );
     pending(&mut b, &v);
     assert_eq!(b.call_target(&v, &c).unwrap(), None);
-    assert_eq!(b.calls.last.as_ref().unwrap()["reason"], "health_or_weapon");
+    assert!(b.calls.opportunity.take().is_some(), "it may heal in time");
     v.character.hp = 500;
-    v.character.items[4] = -1;
+    v.character.items[4..].fill(0xa5c);
     assert_eq!(
         b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
-        Some("no_health_reserve")
+        None,
+        "a plain robe is left for a Speed"
     );
-    v.character.items[4..].fill(0xa22);
+    v.character.items[4..].fill(0xae9);
     assert_eq!(
         b.call_rejection(&v, &c, SNAKE, 200).unwrap(),
         Some("no_reward_space")
@@ -415,4 +417,212 @@ fn a_caller_holds_the_door_for_whoever_is_coming_and_goes_in_without_them_otherw
             "{lines:?} at {x}"
         );
     }
+}
+
+/// A level 20 in good gear, short on dexterity, and a person far off in the Godlands who calls a Sprite World.
+fn sprite_scene(account: i32) -> (Content, PlayerView, Brain) {
+    let (c, mut v, _) = fixture();
+    v.character.level = 20;
+    v.character.stats[..4].copy_from_slice(&[600, 300, 50, 25]);
+    (v.character.hp, v.character.mp) = (600, 300);
+    v.character.items[0] = 0xb0a;
+    v.session.account = account;
+    v.map.godland_tiles = Arc::new(BTreeSet::from([tile(v.objects[0].position)]));
+    v.map.godlands = Arc::new(vec![v.objects[0].position]);
+    v.map.layout = Some("layout".into());
+    // Out of sight: only the chat and the minimap show this person.
+    v.objects.clear();
+    let mut b = Brain::new(ARCHETYPES[0], &v);
+    (b.mind.intentions.as_mut().unwrap())
+        .observe(&v, &c, b.profile.identity)
+        .unwrap();
+    b.mind.market.people = [3].into();
+    b.crowd
+        .bands
+        .observe(&v, &c, &mut b.mind.godlands, true, b.profile.identity);
+    (c, v, b)
+}
+/// The status and reason of the decision on `text`, if it was heard as a call.
+fn decided(b: &mut Brain, v: &PlayerView, c: &Content, text: &str) -> Option<(String, String)> {
+    b.receive_call(v, c, 3, "GuestObserved", "", text).unwrap();
+    let last = b.calls.last.take()?;
+    let field = |name: &str| last[name].as_str().unwrap().to_owned();
+    Some((field("status"), field("reason")))
+}
+
+#[test]
+fn anyone_fit_for_the_dungeon_can_find_a_far_caller_and_everyone_else_says_no_for_a_reason() {
+    let reasons = |change: &dyn Fn(&mut PlayerView, &mut Brain, &Content)| {
+        (1..=40)
+            .filter_map(|account| {
+                let (c, mut v, mut b) = sprite_scene(account);
+                change(&mut v, &mut b, &c);
+                Some(decided(&mut b, &v, &c, "sprite")?.1)
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let only = |reason: &str| BTreeSet::from([reason.to_owned()]);
+    // Live, Dec 28 2026: 13 of 56 could not tell who called, and three level 20s found the Godlands unsafe.
+    let newbie_who_farms_elsewhere = |_: &mut PlayerView, b: &mut Brain, _: &Content| {
+        b.crowd.knows_minimap = false;
+        b.crowd.bands.limit = 3;
+    };
+    assert_eq!(
+        reasons(&newbie_who_farms_elsewhere),
+        only("ready_interested")
+    );
+    assert_eq!(
+        reasons(&|v, _, c| v.character.base_stats = c.classes[&v.character.class].caps),
+        only("no_potion_need")
+    );
+    assert_eq!(
+        reasons(&|v, _, _| v.character.level = 12),
+        only("activity_readiness")
+    );
+    assert_eq!(
+        reasons(&|v, _, _| v.character.items[5..].fill(0xae9)),
+        only("no_reward_space")
+    );
+    let (c, mut v, mut b) = sprite_scene(1);
+    v.character.level = 16;
+    b.crowd.bands.limit = 3;
+    let far = v.player_markers[0].position;
+    let snake = Activity::Dungeon(0x718);
+    assert!(progression::ready(&v, &c, 0x718));
+    assert!(
+        !b.reachable(&v, &c, snake, far),
+        "a snake call from the Godlands"
+    );
+    v.map.godland_tiles = Arc::default();
+    b.crowd.bands = bands::Bands::default();
+    b.crowd.bands.limit = 3;
+    assert!(b.reachable(&v, &c, snake, far), "or from where snakes live");
+}
+
+#[test]
+fn people_call_dungeons_in_their_own_words_and_bots_do_not() {
+    for (text, call) in [
+        ("sprite", true),
+        ("lets do sprite", true),
+        ("any1 wanna do sprite?", true),
+        ("sprite world open come fast", true),
+        ("come sprite guys", true),
+        ("sprite?", false),
+        ("is sprite open?", false),
+        ("i died in sprite", false),
+        ("no sprite", false),
+        ("sprite is so easy lol", false),
+        ("buy dex", false),
+    ] {
+        let (c, v, mut b) = sprite_scene(1);
+        assert_eq!(decided(&mut b, &v, &c, text).is_some(), call, "{text}");
+        b.mind.market.people.clear();
+        let (c, v, mut b) = sprite_scene(1);
+        b.mind.market.people.clear();
+        let by_bot = decided(&mut b, &v, &c, text).is_some();
+        assert_eq!(by_bot, text == "sprite", "{text}");
+    }
+}
+
+#[test]
+fn a_person_is_not_turned_down_over_a_fight_that_ends_in_time() {
+    let (c, mut v, mut b) = sprite_scene(1);
+    b.next_teleport = v.time_ms + 5000;
+    let (_, reason) = decided(&mut b, &v, &c, "sprite").unwrap();
+    assert_eq!(reason, "cooldown_or_recovering");
+    b.calls.opportunity.as_mut().unwrap().reserve = None;
+    assert_eq!(b.call_target(&v, &c).unwrap(), None, "still busy");
+    v.time_ms += 5000;
+    v.elapsed_ms += 5000;
+    assert_eq!(b.call_target(&v, &c).unwrap(), Some(3));
+
+    // Shot on the way out: it heals first instead of finding the caller's ground unsafe.
+    let (c, mut v, mut b) = sprite_scene(1);
+    b.crowd.bands.limit = 3;
+    decided(&mut b, &v, &c, "sprite").unwrap();
+    b.calls.opportunity.as_mut().unwrap().reserve = None;
+    v.character.hp /= 2;
+    assert_eq!(b.call_target(&v, &c).unwrap(), None);
+    v.character.hp *= 2;
+    assert_eq!(b.call_target(&v, &c).unwrap(), Some(3));
+}
+
+/// Everyone in `crowd` hears "sprite" and has `seconds` to act; returns who set off and what was said.
+fn called(
+    crowd: &mut [(Content, PlayerView, Brain)],
+    seconds: u64,
+) -> (BTreeSet<i32>, Vec<String>) {
+    let mut society = adventures::Society::default();
+    let (mut gone, mut said) = (BTreeSet::new(), vec![]);
+    for (c, v, b) in &mut *crowd {
+        b.receive_call(v, c, 3, "GuestObserved", "", "sprite")
+            .unwrap();
+    }
+    for _ in 0..seconds * 5 {
+        for (c, v, b) in &mut *crowd {
+            v.elapsed_ms += 200;
+            v.time_ms += 200;
+            if b.call_target(v, c).unwrap().is_some() {
+                gone.insert(v.session.account);
+            }
+            b.own_up(v, &mut society);
+            said.extend(b.remark.take().map(|(line, _)| line.to_lowercase()));
+        }
+    }
+    (gone, said)
+}
+
+#[test]
+fn a_persons_call_draws_two_when_it_suits_two_and_the_first_says_so() {
+    for first in 1..=30 {
+        for suited in [1, 2, 8] {
+            let mut crowd: Vec<_> = (0..suited).map(|n| sprite_scene(first + n)).collect();
+            let (gone, said) = called(&mut crowd, 6);
+            let enough = suited.min(2) as usize;
+            assert!(gone.len() >= enough, "{} of {suited}", gone.len());
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(["omw", "coming", "k omw"].contains(&said[0].as_str()));
+        }
+    }
+}
+
+#[test]
+fn when_nobody_wants_it_one_sometimes_says_the_true_reason() {
+    let mut said = BTreeSet::new();
+    for first in 1..=60 {
+        let mut crowd: Vec<_> = (0..4).map(|n| sprite_scene(first + n)).collect();
+        for (n, (c, v, _)) in crowd.iter_mut().enumerate() {
+            match n {
+                0 => v.character.level = 12,
+                _ => v.character.base_stats = c.classes[&v.character.class].caps,
+            }
+        }
+        let (gone, lines) = called(&mut crowd, 6);
+        assert!(gone.is_empty() && lines.len() <= 1, "{lines:?}");
+        said.insert(lines.first().cloned().unwrap_or_default());
+    }
+    let true_ones = ["", "maxed dex already", "alrdy maxed dex", "dont need dex"];
+    assert_eq!(said, true_ones.map(str::to_owned).into(), "mostly nothing");
+}
+
+#[test]
+fn a_private_call_is_answered_with_what_the_bot_then_does() {
+    let caller = (200, "GuestObserved");
+    for account in 1..=20 {
+        for wants in [true, false] {
+            let (c, mut v, mut b) = sprite_scene(account);
+            if !wants {
+                v.character.base_stats = c.classes[&v.character.class].caps;
+            }
+            let line = b.private_call(&v, &c, caller, "come sprite").unwrap();
+            let line = line.unwrap();
+            assert_eq!(line.contains("omw"), wants, "{line}");
+            assert_eq!(b.call_target(&v, &c).unwrap() == Some(3), wants);
+        }
+    }
+    let (c, mut v, mut b) = sprite_scene(1);
+    assert_eq!(b.private_call(&v, &c, caller, "nice staff").unwrap(), None);
+    v.player_markers.clear();
+    let line = b.private_call(&v, &c, caller, "sprite").unwrap().unwrap();
+    assert!(line.contains("realm"), "{line}");
 }

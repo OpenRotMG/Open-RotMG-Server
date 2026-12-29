@@ -89,6 +89,12 @@ struct Request {
     willingness: f32,
     due: u64,
 }
+/// Asking for health: from when again, whom already, and when each of them was last around.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::bots) struct Pleas {
+    next: u64,
+    begged: BTreeMap<i32, u64>,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Life {
     pub episodes: VecDeque<Episode>,
@@ -117,12 +123,8 @@ pub(crate) struct Life {
     heal_origin: Option<(f32, f32)>,
     #[serde(skip)]
     next_request: u64,
-    /// From when this player asks anyone for health again.
     #[serde(skip)]
-    next_plea: u64,
-    /// Everyone it asked for health, and when they were last around.
-    #[serde(skip)]
-    begged: BTreeMap<i32, u64>,
+    pleas: Pleas,
     #[serde(skip)]
     waiting: Option<(i32, u64)>,
     #[serde(skip)]
@@ -222,8 +224,7 @@ impl Life {
         *self = Self {
             episodes: std::mem::take(&mut self.episodes),
             voice: std::mem::take(&mut self.voice),
-            next_plea: self.next_plea,
-            begged: std::mem::take(&mut self.begged),
+            pleas: std::mem::take(&mut self.pleas),
             ..Self::default()
         };
     }
@@ -624,6 +625,15 @@ impl Life {
         self.heard = Some(request);
         Ok(true)
     }
+    /// Every world builds this anew; what `kept` knows outlives it. Live, Dec 28 2026: 29 repeats within 20 minutes.
+    pub(in crate::bots) fn keep_pleas(&mut self, kept: &mut Pleas) {
+        match self.pleas.next.cmp(&kept.next) {
+            std::cmp::Ordering::Less => self.pleas = kept.clone(),
+            std::cmp::Ordering::Greater => *kept = self.pleas.clone(),
+            // Who is still around changes without another plea.
+            std::cmp::Ordering::Equal => kept.begged.clone_from(&self.pleas.begged),
+        }
+    }
     pub(in crate::bots) fn trying_loadout(&mut self, v: &PlayerView) -> bool {
         if v.character.items[0] < 0 {
             return false;
@@ -645,7 +655,7 @@ impl Life {
         v: &PlayerView,
         people: &BTreeSet<i32>,
     ) -> Option<Decision> {
-        self.begged.retain(|account, seen| {
+        self.pleas.begged.retain(|account, seen| {
             if v.objects.iter().any(|p| p.account == Some(*account)) {
                 *seen = v.elapsed_ms;
             }
@@ -661,13 +671,13 @@ impl Life {
             return Some(idle());
         }
         // Owner, Nov 2026: bots asked each other for heals and potions in the Nexus, where players did not.
-        if v.elapsed_ms >= self.next_request.max(self.next_plea)
+        if v.elapsed_ms >= self.next_request.max(self.pleas.next)
             && !self.speaking()
             && v.map.template.as_deref() != Some("nexus")
             && let Some(p) = v.objects.iter().find(|p| {
                 p.hp > 0
                     && p.account
-                        .is_some_and(|a| self.helped(a) && !self.begged.contains_key(&a))
+                        .is_some_and(|a| self.helped(a) && !self.pleas.begged.contains_key(&a))
                     && v.position.distance(p.position) < reach(people, p.id)
             })
             && let Some(meaning) = if v.character.hp * 2 < v.character.stats[0] && p.kind == PRIEST
@@ -679,9 +689,9 @@ impl Life {
         {
             self.speak(v, meaning, &p.name, !one_in(v, p.id, 3));
             self.asked = (meaning == AskHealth).then_some((p.id, v.elapsed_ms + 20_000));
-            self.next_plea = v.elapsed_ms + ASK_AGAIN_MS;
+            self.pleas.next = v.elapsed_ms + ASK_AGAIN_MS;
             let account = p.account.expect("asked an acquaintance");
-            self.begged.insert(account, v.elapsed_ms);
+            self.pleas.begged.insert(account, v.elapsed_ms);
         }
         // Once per real encounter: bots greeting each other pushed the trade ads out of the chat window.
         if !self.speaking()
@@ -1272,19 +1282,23 @@ mod tests {
         let mut v = neighbours();
         v.map.template = Some("realm".into());
         v.character.items[4..].fill(-1);
-        let mut life = Life::default();
-        life.remember(&v, 2, "Friend".into(), Interaction::HealedBy, 50);
+        let mut kept = Pleas::default();
         let (start, mut asked) = (v.elapsed_ms, vec![]);
         for minute in 0..120 {
             v.elapsed_ms = start + minute * 60_000;
             // Together for 50 minutes, apart for 10, together for 10, apart for 25.
             let together = matches!(minute, 0..50 | 60..70 | 95..);
             v.objects[0].account = together.then_some(2);
+            // Another world every minute.
+            let mut life = Life::default();
+            life.remember(&v, 2, "Friend".into(), Interaction::HealedBy, 50);
             life.bind();
+            life.keep_pleas(&mut kept);
             life.decide(&v, &BTreeSet::new());
             if meaning(&life) == Some(AskHealth) {
                 asked.push(minute);
             }
+            life.keep_pleas(&mut kept);
         }
         assert_eq!(asked, [0, 95]);
     }

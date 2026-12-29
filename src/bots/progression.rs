@@ -82,13 +82,14 @@ pub(super) fn consume(
     Ok(None)
 }
 
-pub(super) fn pickup(
+/// The backpack slot this would go into and what is gained, dropping something worth less when the bag is full.
+fn place(
     v: &PlayerView,
     content: &Content,
-    bag: &crate::world::view::VisibleObject,
+    kind: i32,
     future: Option<u16>,
     market: Option<&pursuits::market::Market>,
-) -> Result<Option<Action>> {
+) -> Result<Option<(i32, usize)>> {
     let score = |kind, held| -> Result<i32> {
         let value = priority(v, content, kind, held, future)?;
         // Market stock doesn't gain value just by moving from the backpack to a bag.
@@ -100,37 +101,69 @@ pub(super) fn pickup(
             },
         )
     };
+    let value = score(kind, false)?;
+    // Owner, 2012: a poor player takes nearly anything; a rich one only what it needs or the best bags.
+    if value == 0
+        || value < 60 && market.is_some_and(|m| m.beneath(v, content, kind))
+        || junk(v, content, kind, future)?
+    {
+        return Ok(None);
+    }
+    // A needed potion scores above any held one, but nobody leaves a Life for a Dexterity.
+    let price = |kind| content.item_values.quote_range(kind).map_or(0, |r| r.min);
+    let potion = potion_index(content, kind)?.is_some();
     let mut best = None;
-    for (slot, kind) in bag.contents.iter().enumerate().filter(|(_, k)| **k >= 0) {
-        let value = score(*kind, false)?;
-        // Owner, 2012: a poor player takes nearly anything; a rich one only what it needs or the best bags.
-        if value == 0
-            || value < 60 && market.is_some_and(|m| m.beneath(v, content, *kind))
-            || junk(v, content, *kind, future)?
+    for to in 4..v.character.items.len() {
+        if potion && price(v.character.items[to]) > price(kind) {
+            continue;
+        }
+        if v.character.items[to] >= 0
+            && let Some(market) = market
+            && !market.can_use(v, content, future, v.character.items[to])?
         {
             continue;
         }
-        for to in 4..v.character.items.len() {
-            if v.character.items[to] >= 0
-                && let Some(market) = market
-                && !market.can_use(v, content, future, v.character.items[to])?
-            {
-                continue;
-            }
-            let held = score(v.character.items[to], true)?;
-            if value > held && best.as_ref().is_none_or(|(gain, _)| value - held > *gain) {
-                best = Some((
-                    value - held,
-                    Action::Swap {
-                        from: Slot {
-                            object: bag.id,
-                            slot,
-                            kind: *kind,
-                        },
-                        to: own(v, to),
-                    },
-                ));
-            }
+        let gain = value - score(v.character.items[to], true)?;
+        if gain > 0 && best.is_none_or(|(most, _)| gain > most) {
+            best = Some((gain, to));
+        }
+    }
+    Ok(best)
+}
+/// Whether a dungeon's reward could be taken along: there is room, or something worth less to leave for it.
+pub(super) fn has_room(
+    v: &PlayerView,
+    content: &Content,
+    portal: u16,
+    future: Option<u16>,
+    market: &pursuits::market::Market,
+) -> Result<bool> {
+    Ok(v.character.items[4..].contains(&-1)
+        || match calls::reward(portal) {
+            Some(potion) => place(v, content, potion, future, Some(market))?.is_some(),
+            None => false,
+        })
+}
+
+pub(super) fn pickup(
+    v: &PlayerView,
+    content: &Content,
+    bag: &crate::world::view::VisibleObject,
+    future: Option<u16>,
+    market: Option<&pursuits::market::Market>,
+) -> Result<Option<Action>> {
+    let mut best = None;
+    for (slot, kind) in bag.contents.iter().enumerate().filter(|(_, k)| **k >= 0) {
+        if let Some((gain, to)) = place(v, content, *kind, future, market)?
+            && best.as_ref().is_none_or(|(most, _)| gain > *most)
+        {
+            let from = Slot {
+                object: bag.id,
+                slot,
+                kind: *kind,
+            };
+            let to = own(v, to);
+            best = Some((gain, Action::Swap { from, to }));
         }
     }
     Ok(best.map(|(_, action)| action))

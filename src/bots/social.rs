@@ -12,6 +12,7 @@ mod tests;
 pub(super) use bonds::Bonds;
 #[cfg(test)]
 pub(super) use life::Episode;
+pub(super) use life::Pleas;
 pub(crate) use life::{Interaction, Life};
 pub(super) use life::{cancel_gift as interrupt_gift, life, receive_life};
 
@@ -333,7 +334,7 @@ pub(super) async fn market(
                             brain.mind.market.next_message_ms = v.elapsed_ms + 1500;
                             tracing::info!(
                                 account = v.session.account,
-                                text = generated.text,
+                                text = public.then_some(&generated.text),
                                 "generated inventory-bound market speech published"
                             );
                         }
@@ -345,7 +346,7 @@ pub(super) async fn market(
                 }
                 Err(error) => {
                     brain.mind.market.outgoing = None;
-                    tracing::error!(account=v.session.account, text=message.text, %error, "market line has no wording");
+                    tracing::error!(account=v.session.account, %error, "market line has no wording");
                 }
             }
         }

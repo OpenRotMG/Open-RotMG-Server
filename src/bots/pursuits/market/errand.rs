@@ -21,14 +21,18 @@ impl Market {
         // If the peer leaves first, the goods are offered to everyone else.
         self.sought = true;
         self.session_used = false;
-        let person = v
+        let visible = v
             .objects
             .iter()
-            .find(|p| p.account == Some(account) && self.people.contains(&p.id));
+            .map(|p| (p.id, p.account.unwrap_or(0), &p.name));
+        let markers = v.player_markers.iter().map(|m| (m.id, m.account, &m.name));
+        let person = visible
+            .chain(markers)
+            .find(|p| p.1 == account && self.people.contains(&p.0));
         self.errand = Some(Errand {
             account,
             quote,
-            person: person.map(|p| p.name.clone()),
+            person: person.map(|p| p.2.clone()),
             until: v.elapsed_ms + 180_000,
         });
     }

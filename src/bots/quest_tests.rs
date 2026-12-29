@@ -1483,8 +1483,7 @@ fn bot_escapes_a_volley_that_would_kill_it_before_its_health_looks_low() {
     );
 }
 
-#[test]
-fn bots_escape_before_a_second_volley_when_a_potion_cannot_cover_it() {
+pub(super) fn second_volley() -> (Content, PlayerView) {
     let (c, mut v) = fixture();
     v.quest = None;
     v.objects[0].position = Pos { x: 16.5, y: 10.5 };
@@ -1507,6 +1506,12 @@ fn bots_escape_before_a_second_volley_when_a_potion_cannot_cover_it() {
             ..Default::default()
         },
     });
+    (c, v)
+}
+
+#[test]
+fn bots_escape_before_a_second_volley_when_a_potion_cannot_cover_it() {
+    let (c, mut v) = second_volley();
     for (world, template, level, enemy) in [
         ("Realm", "realm", 8, 0x650),
         ("Snake Pit", "snake-pit", 14, 0x225),

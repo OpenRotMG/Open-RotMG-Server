@@ -9,7 +9,7 @@ use std::{
 use tokio::sync::Semaphore;
 
 mod market;
-pub(super) use market::market_wording;
+pub(super) use market::{market_wording, private_offer};
 
 // Room-wide publication throttling is not evidence of what a particular bot heard.
 #[derive(Default)]
@@ -703,6 +703,9 @@ impl Pending {
                 reply.reply = reply.reply.to_uppercase();
             }
             service.completed(&result, start.elapsed());
+            if payload["market_translation"] == true {
+                return result;
+            }
             if let Ok(reply) = &mut result
                 && copied(&payload, reply)
             {

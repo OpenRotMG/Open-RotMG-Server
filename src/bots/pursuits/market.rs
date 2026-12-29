@@ -147,6 +147,9 @@ pub(crate) struct Market {
     heard: Unsaved<VecDeque<(i32, [Goods; 2], u64)>>,
     #[serde(skip)]
     called: Unsaved<Option<Called>>,
+    /// The price this player named to someone, and until when a "k" takes it.
+    #[serde(skip)]
+    bid: Unsaved<Option<(i32, [Goods; 2], u64)>>,
     /// The person who last offered something here, and when.
     #[serde(skip)]
     offered: Unsaved<Option<(String, u64)>>,
@@ -293,6 +296,7 @@ impl Market {
         self.heard.clone_from(&previous.heard);
         self.next_deal_ms = previous.next_deal_ms;
         self.errand.clone_from(&previous.errand);
+        self.bid.clone_from(&previous.bid);
         // Binding the item goal cleared the errand's quote.
         if let Some(e) = &self.errand {
             self.quote = Some(e.quote.clone());
@@ -1012,15 +1016,40 @@ impl Market {
         if speaker < 0 && matches!(channel, Channel::Local) {
             return Ok(false);
         }
-        let peer = observed_objects.iter().find(|p| {
+        let seen = observed_objects.iter().find(|p| {
             p.hp > 0
                 && !p.equipped.is_empty()
                 && p.name == name
                 && (speaker == -1 || p.id == speaker)
         });
-        let Some(peer) = peer else {
+        // A private message reaches its reader from anywhere in the Nexus.
+        let marker = v.player_markers.iter().find(|m| {
+            matches!(channel, Channel::Tell(_)) && m.name == name && self.people.contains(&m.id)
+        });
+        let Some(peer) = (seen.map(|p| Speaker {
+            id: p.id,
+            account: p.account,
+            position: p.position,
+        }))
+        .or_else(|| {
+            marker.map(|m| Speaker {
+                id: m.id,
+                account: Some(m.account),
+                position: m.position,
+            })
+        }) else {
             return Ok(false);
         };
+        let person = self.people.contains(&peer.id);
+        if person && v.map.template.as_deref() == Some("nexus") && too_many_choices(&text) {
+            tracing::info!(
+                account = v.session.account,
+                peer = peer.account,
+                reason = "too_many_choices",
+                "market offer rejected"
+            );
+            return Ok(true);
+        }
         let body = text
             .strip_prefix(&format!("{}, ", self.name))
             .unwrap_or(&text);
@@ -1031,8 +1060,22 @@ impl Market {
             parse_advertisement(body, |s| parse_goods(s, c))
         };
         let ad = ad.or_else(|| self.any_pot(body, v, c));
+        let agreed =
+            self.bid.0.as_ref().filter(|(account, _, until)| {
+                peer.account == Some(*account) && v.elapsed_ms < *until
+            });
+        let agreed = agreed.filter(|(_, [_, price], _)| turns::agrees(body, price, c));
+        let ad = ad.or_else(|| {
+            let [give, want] = agreed?.1.clone();
+            Some(Advertisement::Quote([want, give]))
+        });
         let price = turns::open_price(body, c);
-        if ad.is_none() && price.is_none() {
+        let offers = if ad.is_none() && price.is_none() && person {
+            alternatives(&body.to_ascii_lowercase(), c).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        if ad.is_none() && price.is_none() && offers.is_empty() {
             return Ok(false);
         }
         if v.map.template.as_deref() != Some("nexus")
@@ -1042,20 +1085,34 @@ impl Market {
         {
             return Ok(true);
         }
-        let person = self.people.contains(&peer.id);
         if person
             && !called
             && let Some(account) = peer.account
         {
-            let ready = match &ad {
+            let several = offers.iter().filter_map(|offer| {
+                let ad = parse_advertisement(offer, |s| parse_goods(s, c))?;
+                Some((text_packet(&name, speaker, &recipient, offer), Some(ad)))
+            });
+            let offers: Vec<_> = if offers.is_empty() {
+                vec![(packet.clone(), ad)]
+            } else {
+                several.collect()
+            };
+            let ready = offers.iter().any(|(_, ad)| match ad {
                 Some(Advertisement::Quote([_, asked]) | Advertisement::Buying(asked)) => {
                     Self::carries(v, asked)
                 }
                 _ => true,
-            };
+            });
             let near = v.position.distance(peer.position);
+            let private = matches!(channel, Channel::Tell(_));
             self.offered.0 = Some((name.clone(), v.elapsed_ms));
-            self.called.0 = Some(Called::new(v, packet, (account, name), text, near, ready));
+            let peer = (peer.id, account, name);
+            let call = Called::new(v, offers, peer, text, (near, ready, private));
+            // Live, Dec 28 2026: every repeat of an offer started the wait for an answer again.
+            if self.called.0.as_ref().is_none_or(|old| !old.repeats(&call)) {
+                self.called.0 = Some(call);
+            }
             return Ok(true);
         }
         if self.locked() || self.promised().is_some_and(|a| Some(a) != peer.account) {
@@ -1069,7 +1126,9 @@ impl Market {
         };
         if self.seat.is_some() {
             let mut mirrored = false;
-            if let (Advertisement::Quote(q), Some(account)) = (&ad, peer.account) {
+            if !matches!(channel, Channel::Tell(_))
+                && let (Advertisement::Quote(q), Some(account)) = (&ad, peer.account)
+            {
                 mirrored = self
                     .quote
                     .as_ref()
@@ -1114,6 +1173,14 @@ impl Market {
                     reason = "outside_shared_value_policy",
                     "market advertised exchange refused"
                 );
+                if person
+                    && free
+                    && let Some(account) = peer.account
+                    && let Some(offer) = self.asking(v, c, future, q)?
+                {
+                    self.bid.0 = Some((account, offer.clone(), v.elapsed_ms + turns::STANDBY_MS));
+                    self.respond(v, (peer.id, account, name), ReplyKind::Price(offer), c)?;
+                }
                 return Ok(true);
             }
             // Ads are invitations to inspect a WINDOW, never evidence of consent or payment.
@@ -1125,6 +1192,14 @@ impl Market {
                 }
                 self.end_errand(v, "counterparty_matched");
                 let terms = [q[1].clone(), q[0].clone()];
+                if person && peer.position.distance(v.position) >= 12. {
+                    // They wrote from across the Nexus: the goods are walked over to them.
+                    self.begin_errand(v, account, terms.clone());
+                    if free {
+                        self.respond(v, (peer.id, account, name), ReplyKind::Deal(terms), c)?;
+                    }
+                    return Ok(true);
+                }
                 self.incoming = Some(Incoming::outbound(
                     v,
                     peer.id,
@@ -1143,6 +1218,23 @@ impl Market {
                 );
                 return Ok(true);
             }
+        }
+        // The same terms are as good for goods in the Vault as for carried ones.
+        if let Advertisement::Quote([pays, asked]) = &ad
+            && person
+            && self.errand.is_none()
+            && !self.preparing
+            && !Self::carries(v, asked)
+            && self.spare(v, c, future, asked.kind)? >= asked.quantity
+            && self.welcome(v, c, future, pays, asked)?
+            && let Some(account) = peer.account
+        {
+            let terms = [asked.clone(), pays.clone()];
+            self.begin_errand(v, account, terms.clone());
+            if free {
+                self.respond(v, (peer.id, account, name), ReplyKind::Fetch(terms), c)?;
+            }
+            return Ok(true);
         }
         // Owner, 2012: a player takes saved potions out of the Vault to buy what it wants, and answers with
         // the potions it has: "nty 3 spd".
@@ -1542,6 +1634,9 @@ impl Market {
             }));
         }
         let errand = self.errand_current(v, c, future)?;
+        if !errand && self.awaits_answer(v) {
+            return Ok(Some(errand::waiting()));
+        }
         if errand
             && v.map.template.as_deref() == Some("nexus")
             && let Some(d) = self.nexus_errand(v, grid)
@@ -1997,6 +2092,26 @@ impl Market {
         Ok(true)
     }
 }
+/// Whoever an ad came from, in sight or not.
+struct Speaker {
+    id: i32,
+    account: Option<i32>,
+    position: Pos,
+}
+pub(in crate::bots) fn text_packet(
+    name: &str,
+    speaker: i32,
+    recipient: &str,
+    text: &str,
+) -> Packet {
+    let mut out = wire::Writer::new();
+    out.utf(name).i32(speaker).i32(0).u8(5).utf(recipient);
+    out.utf(text).utf("");
+    Packet {
+        id: wire::TEXT,
+        body: out.0,
+    }
+}
 pub(in crate::bots) const SPEED: i32 = 0xa21;
 const LIFE_GEAR_TIER: u8 = 10;
 /// Shorter names 2012 traders typed. A bot writes the first one listed for an item and reads them all.
@@ -2249,7 +2364,7 @@ pub(in crate::bots) fn short_name(kind: i32, c: &Content) -> Result<String> {
         },
     )
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::bots) enum Advertisement {
     Quote([Goods; 2]),
     Buying(Goods),
@@ -2258,6 +2373,11 @@ pub(in crate::bots) enum Advertisement {
 
 pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
     let s = s.trim();
+    // "1def", "3dex pots"
+    let (digits, rest) =
+        s.split_at(s.len() - s.trim_start_matches(|ch: char| ch.is_ascii_digit()).len());
+    let spaced = format!("{digits} {}", rest.trim_start());
+    let s = if digits.is_empty() { s } else { &spaced };
     let (quantity, name) = if let Some((n, rest)) = s.split_once(' ') {
         if let Ok(n) = n.parse::<u8>() {
             (n, rest)
@@ -2270,9 +2390,10 @@ pub(in crate::bots) fn parse_goods(s: &str, c: &Content) -> Option<Goods> {
     if !(1..=8).contains(&quantity) {
         return None;
     }
-    let name = NICKNAMES
-        .iter()
-        .find(|(_, nick)| *nick == name)
+    let nick = |name: &str| NICKNAMES.iter().find(|(_, nick)| *nick == name);
+    let pots = ["s", " pot", " pots", " potion", " potions"];
+    let name = nick(name)
+        .or_else(|| (pots.iter()).find_map(|end| nick(name.strip_suffix(end)?)))
         .map_or(name, |(full, _)| full);
     // Live: "buying t4 scepter" went unanswered; 2012 players named gear by tier and type.
     let tiered = name
@@ -2346,6 +2467,20 @@ pub(in crate::bots) fn counter_body(text: &str) -> Option<&str> {
         .find_map(|p| text.strip_prefix(p))
 }
 
+/// "s>3 dex b>1def" or "buying def selling 3 dex" as what is sold and what is bought.
+fn both_sides(text: &str) -> Option<[&str; 2]> {
+    const SELL: [&str; 5] = ["s>", "wts ", "selling ", "sell ", "t>"];
+    const BUY: [&str; 4] = ["b>", "wtb ", "buying ", "buy "];
+    let split = |first: &[&str], second: &[&str]| {
+        let rest = first.iter().find_map(|word| text.strip_prefix(word))?;
+        second.iter().find_map(|word| {
+            let (first, second) = rest.split_once(&format!(" {word}"))?;
+            Some([first, second].map(|side| side.trim_matches([' ', ',', '/', '-'])))
+        })
+    };
+    split(&SELL, &BUY).or_else(|| split(&BUY, &SELL).map(|[bought, sold]| [sold, bought]))
+}
+
 // Templates and human chat share the same shapes; the caller supplies literal slots or real goods.
 pub(in crate::bots) fn parse_advertisement(
     text: &str,
@@ -2367,6 +2502,10 @@ pub(in crate::bots) fn parse_advertisement(
     };
     if text.contains(['@', '!']) {
         return None;
+    }
+    if let Some([sold, bought]) = both_sides(text) {
+        let q = [parse(sold)?, parse(bought)?];
+        return (q[0].kind != q[1].kind).then_some(Advertisement::Quote(q));
     }
     let opening = [
         "wts ", "sell ", "selling ", "s>", "trading ", "trade ", "t>", "wtb ", "buy ", "buying ",
@@ -2421,6 +2560,46 @@ pub(in crate::bots) fn parse_advertisement(
         q.swap(0, 1);
     }
     Some(Advertisement::Quote(q))
+}
+
+/// Each "or" can double the number of offers, even with no separator between the goods and price.
+pub(in crate::bots) fn too_many_choices(text: &str) -> bool {
+    text.split_whitespace()
+        .filter(|w| w.eq_ignore_ascii_case("or"))
+        .nth(2)
+        .is_some()
+}
+
+/// "buy t10 or t11 robe 1 spd" as the ads it stands for. Never take just the part that parsed.
+pub(in crate::bots) fn alternatives(text: &str, c: &Content) -> Option<Vec<String>> {
+    if too_many_choices(text) {
+        return None;
+    }
+    fn expand(text: &str, c: &Content, budget: &mut usize) -> Option<Vec<String>> {
+        *budget = budget.checked_sub(1)?;
+        let words: Vec<_> = text.split_whitespace().collect();
+        let Some(or) = words.iter().position(|w| w.eq_ignore_ascii_case("or")) else {
+            parse_advertisement(text, |s| parse_goods(s, c))?;
+            return Some(vec![text.to_owned()]);
+        };
+        let without = |from: usize, to: usize| [&words[..from], &words[to..]].concat().join(" ");
+        (1..=4usize.min(or)).find_map(|before| {
+            (1..=4usize.min(words.len() - or - 1)).find_map(|after| {
+                let end = or + after + 1;
+                if words[or + 1..end]
+                    .iter()
+                    .any(|w| w.eq_ignore_ascii_case("or"))
+                {
+                    return None;
+                }
+                let mut first = expand(&without(or, end), c, budget)?;
+                first.extend(expand(&without(or - before, or + 1), c, budget)?);
+                Some(first)
+            })
+        })
+    }
+    // A short line may still admit many ways to share words around "or".
+    expand(text, c, &mut 64)
 }
 
 pub(in crate::bots) fn parse_quote(text: &str, c: &Content) -> Option<[Goods; 2]> {

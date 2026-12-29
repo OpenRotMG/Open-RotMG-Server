@@ -267,3 +267,80 @@ async fn composer_types_before_public_chat_v2_is_atomic_and_owned_ads_really_pas
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn a_pending_dungeon_call_cannot_hold_a_retreat_potion_or_escape_while_typing() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let (_owner, id, _output, brain) = tests::actor_in(&app, "threat", "Trader", [-1; 8], -3).await;
+    let mut revision = brain.mind.revision;
+    let live = app.world.player_view(id).await.unwrap();
+    for hp in [260, 200] {
+        let mut baseline = None;
+        for (called, typing, queued) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let (_, mut v) = quest_tests::second_volley();
+            v.session.player = id;
+            v.session.character = live.session.character;
+            v.session.account = live.session.account;
+            v.character.inventory_revision = live.character.inventory_revision;
+            v.character.level = 20;
+            v.character.hp = hp;
+            v.objects[0].kind = 0x659;
+            v.player_markers.push(crate::world::view::PlayerMarker {
+                id: 77,
+                account: 123,
+                name: "Caller".into(),
+                position: center((80, 80)),
+            });
+            let mut brain = Brain::new(ARCHETYPES[1], &v);
+            brain.mind.revision = revision;
+            if called {
+                brain.mind.market.people.insert(77);
+                brain
+                    .receive_call(&v, &app.content, 77, "Caller", "", "sprite")
+                    .unwrap();
+                assert_eq!(
+                    brain.calls.last.as_ref().unwrap()["reason"],
+                    "health_or_weapon"
+                );
+            }
+            if typing {
+                brain
+                    .compose(&app, &v, Source::Call, "coming")
+                    .await
+                    .unwrap();
+                assert!(brain.draft.is_some());
+            }
+            if queued {
+                brain.remark = Some(("bag full".into(), v.time_ms + 5000));
+            }
+            let d = decide_before_social(&app, &mut brain, &v)
+                .await
+                .unwrap()
+                .unwrap();
+            revision = brain.mind.revision;
+            public_call(&app, &mut brain, &v, &d).await.unwrap();
+            assert_eq!(brain.activity, Activity::Survive);
+            assert!(brain.draft.is_none(), "a draft suppresses all inputs");
+            assert_eq!(d.goal, Goal::Recover);
+            if hp == 260 {
+                assert!(matches!(d.item, Some(Action::Use { slot: 4, .. })));
+                assert!(
+                    d.movement
+                        .is_some_and(|to| to.distance(v.objects[0].position) > 6.)
+                );
+            } else {
+                assert!(matches!(d.journey, Some(Journey::Nexus)));
+            }
+            let actions = format!("{:?} {:?} {:?}", d.movement, d.item, d.journey);
+            assert_eq!(baseline.get_or_insert(actions.clone()), &actions);
+        }
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}

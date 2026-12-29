@@ -288,7 +288,8 @@ async fn public_call(
         );
         brain.close_composition(app, false).await?;
     }
-    if brain.draft.is_none() {
+    // Reopening the composer for a queued remark would suppress the retreat or escape just chosen.
+    if brain.draft.is_none() && brain.activity != Activity::Survive {
         let speech = if idle {
             brain
                 .mind
@@ -319,11 +320,7 @@ async fn public_call(
                     let (line, until) = brain.remark.take()?;
                     (view.time_ms < until).then_some(line)
                 })
-                .or_else(|| {
-                    (brain.activity != Activity::Survive)
-                        .then(|| brain.holiday.line.take())
-                        .flatten()
-                })
+                .or_else(|| brain.holiday.line.take())
         };
         if let Some(text) = text {
             let _ = brain
@@ -1314,7 +1311,11 @@ pub(super) async fn launch(
                         let society = app.society.lock().expect("adventure registry poisoned");
                         view.objects.iter().filter(|o| o.account.is_some_and(|a| !society.inhabitant(a))).map(|o| o.id).collect()
                     };
-                    brain.mind.market.people.clone_from(&brain.holiday.humans);
+                    brain.mind.market.people = {
+                        // Out of sight too: people call from across the Realm and write from across the Nexus.
+                        let society = app.society.lock().expect("adventure registry poisoned");
+                        view.player_markers.iter().filter(|m| !society.inhabitant(m.account)).map(|m| m.id).chain(brain.holiday.humans.iter().copied()).collect()
+                    };
                     brain.keep_company(&view);
                     brain.meet_guest(&view);
                     brain.holiday.observe(&view, &app.content, persona::seed(brain.profile.identity));
@@ -1385,6 +1386,7 @@ pub(super) async fn launch(
                         stop_inputs(&app, id).await?;
                         continue;
                     }
+                    brain.own_up(&view, &mut app.society.lock().expect("adventure registry poisoned"));
                     read_at = std::time::Instant::now();
                     if brain.bond(&view, &app.content) { brain.mind.revision = app.store.save_bot_mind(brain.mind.clone()).await?; }
                     // People split one thought over several lines; answer once they stop typing.
@@ -1395,11 +1397,11 @@ pub(super) async fn launch(
                         && let Some(service) = &app.dialogue
                     {
                         let mut society = app.society.lock().expect("adventure registry poisoned");
-                        if brain.offer_taken(&request, &society, view.elapsed_ms) {
+                        if !request.whisper && brain.offer_taken(&request, &society, view.elapsed_ms) {
                             dialogue::skipped(&request, None, "offer_taken");
                             brain.give_up(&request, &mut society);
                         } else {
-                            brain.learn_deal(&mut request, &society, view.elapsed_ms)?;
+                            if !request.whisper { brain.learn_deal(&mut request, &society, view.elapsed_ms)?; }
                             drop(society);
                             last_dialogue = Some(std::time::Instant::now());
                             pending = Some(dialogue::Pending::start(service.clone(), request, profile));
@@ -1433,6 +1435,9 @@ pub(super) async fn launch(
                         };
                         if result.is_err() { brain.give_up(&completed.request, &mut app.society.lock().expect("adventure registry poisoned")); }
                         match result {
+                            Ok(reply) if completed.request.payload["market_translation"] == true => {
+                                completed.request.translated_offer(reply, &mut brain, &view, &app.content)?;
+                            }
                             Ok(reply) => {
                                 ready_reply = Some((completed.request.clone(), reply, completed.id.clone()));
                             }

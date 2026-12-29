@@ -132,12 +132,14 @@ pub(crate) struct Society {
     pub(super) yielding: BTreeSet<i32>,
     /// The bot each person is talking with, so only one of them answers.
     talking: BTreeMap<i32, (i32, u64)>,
-    /// Each person's last offer that a bot took up.
-    deals: BTreeMap<i32, Deal>,
+    /// The offers of each person that a bot took up, by what was offered.
+    deals: BTreeMap<(i32, String), Deal>,
     /// Invitations each person got since they last said anything, and from when the next is welcome.
     invited: BTreeMap<i32, (u8, u64)>,
     /// Bots that would walk out on whoever starts talking to them now.
     leaving: BTreeSet<i32>,
+    pub(super) refusals: refusals::Refusals,
+    pub(super) pleas: BTreeMap<i32, social::Pleas>,
     pub(super) chatter: chatter::Stage,
 }
 impl Society {
@@ -157,7 +159,9 @@ impl Society {
     /// Live, Dec 28 2026: one silent person got 37 of 41 invitations in three hours.
     fn invitable(&self, person: i32, now: u64) -> bool {
         let invited = self.invited.get(&person);
-        invited.is_none_or(|(unanswered, next)| *unanswered < 2 && *next <= now)
+        // A restart forgets who was asked just before it; `now` counts from there.
+        now >= INVITE_AGAIN_MS
+            && invited.is_none_or(|(unanswered, next)| *unanswered < 2 && *next <= now)
     }
     /// This person said something in public or to a bot.
     pub(crate) fn heard_from(&mut self, person: i32) {
@@ -190,23 +194,27 @@ impl Society {
             .map(|(bot, _)| *bot)
     }
     pub(super) fn deal(&mut self, person: i32, deal: Deal) {
-        self.deals.insert(person, deal);
+        self.deals.insert((person, deal.text.clone()), deal);
     }
-    pub(super) fn dealer(&self, person: i32, now: u64) -> Option<(i32, &str)> {
-        let deal = self.deals.get(&person).filter(|d| d.until > now)?;
-        Some((deal.bot, deal.text.as_str()))
+    /// Who has this offer. Live, Dec 28 2026: a person's next offer hid the last, so others took that up again.
+    pub(super) fn dealer(&self, person: i32, text: &str, now: u64) -> Option<i32> {
+        let deal = self.deals.get(&(person, text.to_owned()))?;
+        (deal.until > now).then_some(deal.bot)
     }
-    /// The offer of the person called `name` that a bot is dealing with.
+    /// The last offer of the person called `name` that a bot is dealing with.
     pub(super) fn deal_with(&self, name: &str, now: u64) -> Option<&Deal> {
-        (self.deals.values()).find(|d| d.person == name && d.until > now)
+        let deals = self.deals.values();
+        (deals.filter(|d| d.person == name && d.until > now)).max_by_key(|d| d.made)
     }
     pub(super) fn drop_deal(&mut self, person: i32, bot: i32) {
-        self.deals.retain(|p, d| *p != person || d.bot != bot);
+        self.deals.retain(|(p, _), d| *p != person || d.bot != bot);
     }
     /// The offer is met: nobody else takes it up, but the same words later are a new one.
     pub(super) fn close_deal(&mut self, person: i32, until: u64) {
-        if let Some(deal) = self.deals.get_mut(&person) {
-            deal.until = until.min(deal.until);
+        for ((p, _), deal) in &mut self.deals {
+            if *p == person {
+                deal.until = until.min(deal.until);
+            }
         }
     }
     /// What `bot` agreed to has been traded or called off.
@@ -565,8 +573,9 @@ fn all_bots_together_invite_a_person_every_half_hour_and_a_silent_one_twice() {
         name: format!("P{account}"),
     };
     for (peer, speaks, expected) in [
-        (50, false, vec![0, 30]),
-        (50, true, vec![0, 30, 60, 90, 120]),
+        // A restart at minute 0 forgot whom bots had just asked, so people are first left alone.
+        (50, false, vec![30, 60]),
+        (50, true, vec![30, 60, 90, 120]),
         // Bots ask each other without words, as often as before.
         (9, false, (0..=120).step_by(5).collect()),
     ] {
@@ -614,7 +623,7 @@ fn of_two_people_the_better_known_one_is_more_likely_to_get_the_invitation() {
         }
         let mut chosen = 0;
         for window in 1..=64 {
-            v.elapsed_ms = window * 90_000;
+            v.elapsed_ms = INVITE_AGAIN_MS + window * 90_000;
             let plan = Society::default().next(&brain, &v, &c, true);
             let Some(Plan::Invite { peer, .. }) = plan else {
                 panic!("nobody invited: {plan:?}")
