@@ -1,6 +1,55 @@
 use super::*;
 
 impl World {
+    /// The only way to change ground once players may be here: clients, bots and the map stay in step
+    /// at the cost of the painted tiles, not of the whole Realm.
+    pub(super) fn paint_ground(&mut self, cells: impl IntoIterator<Item = (usize, u8)>) {
+        let started = crate::performance::Measure::start();
+        let width = self.map.width as usize;
+        let map = Arc::make_mut(&mut self.map);
+        let mut tiles = vec![];
+        for (index, ground) in cells {
+            if std::mem::replace(&mut map.cells[index].ground, ground) != ground {
+                tiles.push(((index % width) as i16, (index / width) as i16, ground));
+            }
+        }
+        if tiles.is_empty() {
+            return;
+        }
+        let geometry = self.navigation_geometry.get_mut().map(|geometry| {
+            Arc::make_mut(geometry).paint(&tiles);
+            geometry.clone()
+        });
+        let mut informed = 0;
+        for player in self.players.values_mut() {
+            let known: Vec<_> = tiles
+                .iter()
+                .filter(|(x, y, _)| player.tiles.contains(&(*x, *y)))
+                .copied()
+                .collect();
+            let view = player.view_tiles.get_mut();
+            if view.tiles.initialized() {
+                Arc::make_mut(&mut view.tiles).repaint(
+                    geometry.as_ref().expect("player view without geometry"),
+                    &known,
+                );
+            }
+            informed += usize::from(!known.is_empty());
+            player.tile_updates.extend(known);
+        }
+        let elapsed = started.finish();
+        self.performance
+            .get_mut()
+            .completed("ground_paint", elapsed);
+        if self.realm_layout.is_some() && geometry.is_some() {
+            let span = |axis: fn(&(i16, i16, u8)) -> i16| {
+                let all = tiles.iter().map(axis);
+                all.clone().min().zip(all.max())
+            };
+            tracing::info!(world = %self.name, tiles = tiles.len(), x = ?span(|t| t.0), y = ?span(|t| t.1),
+                players = self.players.len(), informed, elapsed_us = elapsed.wall.as_micros() as u64, "Realm ground painted");
+        }
+    }
     pub fn ground_damage(&mut self, id: i32, time: i32, pos: Pos) -> Result<()> {
         ensure!(
             time >= 0 && pos.x.is_finite() && pos.y.is_finite(),

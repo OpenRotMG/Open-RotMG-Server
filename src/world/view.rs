@@ -2,10 +2,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Terrain {
-    map: std::sync::Weak<Map>,
-    content: std::sync::Weak<Content>,
     pub(super) tiles: Arc<crate::navigation::Tiles>,
-    geometry: Option<Arc<crate::navigation::Geometry>>,
     pub(super) rebuilds: u64,
     pub(super) incremental_tiles: u64,
     pub(super) cloned_snapshot_tiles: u64,
@@ -13,15 +10,11 @@ pub(super) struct Terrain {
 impl Terrain {
     pub(super) fn discover(
         &mut self,
-        map: &Arc<Map>,
-        content: &Arc<Content>,
+        geometry: Option<&Arc<crate::navigation::Geometry>>,
         points: &[(i16, i16, u8)],
         known: usize,
     ) {
-        if points.is_empty()
-            || !self.map.ptr_eq(&Arc::downgrade(map))
-            || !self.content.ptr_eq(&Arc::downgrade(content))
-        {
+        if points.is_empty() || !self.tiles.initialized() {
             return;
         }
         assert_eq!(
@@ -30,37 +23,26 @@ impl Terrain {
             "navigation discovery delta missing"
         );
         Arc::make_mut(&mut self.tiles).discover(
-            self.geometry
-                .as_ref()
-                .expect("navigation producer missing geometry"),
+            geometry.expect("navigation producer missing geometry"),
             points.iter().map(|&(x, y, _)| (x, y)),
         );
         self.incremental_tiles += points.len() as u64;
     }
 }
-
-#[derive(Default)]
-pub(super) struct GeometryCache {
-    map: std::sync::Weak<Map>,
-    content: std::sync::Weak<Content>,
-    geometry: Option<Arc<crate::navigation::Geometry>>,
-}
-impl GeometryCache {
-    fn get(&mut self, map: &Arc<Map>, content: &Arc<Content>) -> Arc<crate::navigation::Geometry> {
-        if !self.map.ptr_eq(&Arc::downgrade(map)) || !self.content.ptr_eq(&Arc::downgrade(content))
-        {
-            self.geometry = Some(crate::navigation::Geometry::new(
-                (map.width, map.height),
-                map.cells.iter().map(|c| c.ground).collect(),
-                &content.grounds,
-            ));
-            self.map = Arc::downgrade(map);
-            self.content = Arc::downgrade(content);
-        }
-        self.geometry
-            .as_ref()
-            .expect("navigation geometry not initialized")
-            .clone()
+impl World {
+    /// Reads every cell of the map, so only `paint_ground` may change ground once this exists.
+    pub(super) fn navigation_geometry(&self) -> &Arc<crate::navigation::Geometry> {
+        self.navigation_geometry.get_or_init(|| {
+            let started = crate::performance::Measure::start();
+            let geometry = crate::navigation::Geometry::new(
+                (self.map.width, self.map.height),
+                self.map.cells.iter().map(|c| c.ground).collect(),
+                &self.content.grounds,
+            );
+            tracing::info!(world = %self.name, width = self.map.width, height = self.map.height,
+                elapsed_us = started.finish().wall.as_micros() as u64, "navigation geometry built");
+            geometry
+        })
     }
 }
 
@@ -393,20 +375,13 @@ impl World {
             .collect::<Result<Vec<_>>>()?;
         let tiles = {
             let mut cache = p.view_tiles.borrow_mut();
-            let map = Arc::downgrade(&w.map);
-            let content = Arc::downgrade(&w.content);
-            // Discovery only grows within a session. Weak identities invalidate copy-on-write changes without retaining an old map.
-            if !cache.map.ptr_eq(&map) || !cache.content.ptr_eq(&content) {
+            if !cache.tiles.initialized() {
                 let refreshing = crate::performance::Measure::start();
                 cache.rebuilds += 1;
-                let geometry = w.navigation_geometry.borrow_mut().get(&w.map, &w.content);
                 cache.tiles = Arc::new(crate::navigation::Tiles::new(
-                    geometry.clone(),
+                    w.navigation_geometry().clone(),
                     p.tiles.iter().copied(),
                 ));
-                cache.geometry = Some(geometry);
-                cache.map = map;
-                cache.content = content;
                 w.performance
                     .borrow_mut()
                     .work("terrain_rebuild", refreshing);
@@ -414,6 +389,15 @@ impl World {
             ensure!(
                 cache.tiles.len() == p.tiles.len(),
                 "navigation knowledge missed discovery delta"
+            );
+            let here = (p.pos.x as i16, p.pos.y as i16);
+            ensure!(
+                cache.tiles.ground(here).is_none_or(|known| {
+                    w.map
+                        .cell(p.pos.x, p.pos.y)
+                        .is_some_and(|c| c.ground == known)
+                }),
+                "navigation ground at {here:?} differs from the map"
             );
             cache.tiles.clone()
         };
