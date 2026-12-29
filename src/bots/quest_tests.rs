@@ -2567,9 +2567,9 @@ fn snake_pit_cover_attempt_expires_across_interrupting_hunts() {
     v.map.template = Some("snake-pit".into());
     v.objects[0].kind = 0x917;
     v.objects[0].condition_mask = Some(crate::condition::bit(crate::condition::INVULNERABLE));
-    let (blocked_quest, reachable_quest) = (center((24, 10)), center((23, 10)));
+    let (blocked_quest, reachable_quest) = (center((20, 10)), center((19, 10)));
     let mut grounds = vec![1; 128 * 128];
-    grounds[10 * 128 + 24] = 255;
+    grounds[10 * 128 + 20] = 255;
     v.tiles = Arc::new(crate::navigation::Tiles::new(
         crate::navigation::Geometry::new((128, 128), grounds, &c.grounds),
         (0..128).flat_map(|x| (0..128).map(move |y| (x, y))),

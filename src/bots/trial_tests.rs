@@ -26,6 +26,8 @@ pub(super) struct Case {
     class: u16,
     tier: Tier,
     seed: u64,
+    /// Without enemies until the boss is reached, to look at the way there alone.
+    empty: bool,
 }
 
 #[allow(dead_code)]
@@ -42,6 +44,10 @@ pub(super) struct Trial {
     route_left: f32,
     // `route_left` as of 60 s of game time (or the end of the run).
     route_60: f32,
+    // Side passages entered: when, how long and how many tiles off the shortest way to the boss.
+    wrong_turns: Vec<(u64, u64, f32)>,
+    // When the boss was first within 12 tiles of walking.
+    arrived: Option<u64>,
     // (enemy name, hits, damage taken after defense) per hostile projectile source.
     hits: Vec<(String, u32, i32)>,
     boss_hp: i32,
@@ -81,11 +87,11 @@ const PRO: Profile = Profile {
     ..ARCHETYPES[1]
 };
 
-// Route distance to the boss from every tile: walkable ground, breakable walls and keyed doors count, solid walls do not.
+// Route distance to a place from every tile: walkable ground, breakable walls and keyed doors count, solid walls do not.
 fn route_field(
     world: &crate::world::World,
     content: &Content,
-    boss: i32,
+    at: Pos,
 ) -> BTreeMap<(i32, i32), f32> {
     let solid: std::collections::BTreeSet<_> = world
         .entities
@@ -104,7 +110,6 @@ fn route_field(
             .is_some_and(|c| content.grounds[&c.ground] > 0.)
             && !solid.contains(&(x, y))
     };
-    let at = world.entities[&boss].pos;
     let start = (at.x as i32, at.y as i32);
     let mut field = BTreeMap::from([(start, 0.)]);
     let mut queue = std::collections::VecDeque::from([start]);
@@ -151,9 +156,9 @@ fn best(content: &Content, slot: i32) -> i32 {
         .unwrap()
 }
 
-// First weapon of the class's weapon slot type at exactly this tier.
-fn weapon(content: &Content, class: u16, tier: u8) -> i32 {
-    let slot = content.objects[&class].slots[0];
+// First item of the type a class wears in this slot at exactly this tier.
+fn gear(content: &Content, class: u16, slot: usize, tier: u8) -> i32 {
+    let slot = content.objects[&class].slots[slot];
     let mut ids: Vec<_> = content
         .objects
         .iter()
@@ -175,15 +180,15 @@ fn character(content: &Content, class: u16, tier: Tier) -> crate::store::Charact
             c.level = 14;
             c.base[0] = 350;
             c.base[3] = 4;
-            c.items[0] = weapon(content, class, 4);
+            c.items[0] = gear(content, class, 0, 4);
         }
         Tier::Geared => {
             c.level = 20;
             c.base[0] = 600;
             c.base[3] = 25;
-            c.items[0] = weapon(content, class, 8);
-            // A level 20 at the pit: Mithril Armor, a Ring of Paramount Attack and six Health Potions.
-            c.items[2] = 0xa12;
+            c.items[0] = gear(content, class, 0, 8);
+            // A level 20 at the pit: tier 8 armor (Mithril), a Ring of Paramount Attack and six Health Potions.
+            c.items[2] = gear(content, class, 2, 8);
             c.items[3] = 0xabf;
             c.items[4..10].fill(0xa22);
         }
@@ -226,6 +231,7 @@ pub(super) fn trial_until(seed: u64, tier: Tier, profile: Profile, limit_ms: u64
         class: WARRIOR,
         tier,
         seed,
+        empty: false,
     };
     run(case, profile, limit_ms)
 }
@@ -263,6 +269,16 @@ pub(super) fn run(case: Case, profile: Profile, limit_ms: u64) -> Trial {
         .unwrap_or_else(|| panic!("{case:?} has no boss at entry"))
         .id;
     let boss_pos = world.entities[&boss].pos;
+    if case.empty {
+        let enemy = |e: &crate::world::Entity| {
+            let o = &content.objects[&e.kind];
+            o.enemy && !o.blocks && !o.quest && !bosses.contains(&e.kind)
+        };
+        let ids: Vec<_> = (world.entities.values().filter(|e| enemy(e)).map(|e| e.id)).collect();
+        for id in ids {
+            world.remove_entity(id);
+        }
+    }
     let player = world
         .enter(character(&content, case.class, case.tier), None)
         .unwrap();
@@ -272,7 +288,8 @@ pub(super) fn run(case: Case, profile: Profile, limit_ms: u64) -> Trial {
     let view = world.player_view(1, player, world.now).unwrap();
     let mut brain = Brain::new(profile, &view);
     let start_distance = world.players[&player].pos.distance(boss_pos);
-    let field = route_field(&world, &content, boss);
+    let field = route_field(&world, &content, boss_pos);
+    let walked = route_field(&world, &content, world.players[&player].pos);
     let route_at = |p: Pos| {
         field
             .get(&(p.x as i32, p.y as i32))
@@ -282,6 +299,7 @@ pub(super) fn run(case: Case, profile: Profile, limit_ms: u64) -> Trial {
     let start_route = route_at(world.players[&player].pos);
     let mut route_left = start_route;
     let mut route_60 = None;
+    let (mut wrong_turns, mut astray, mut arrived) = (Vec::new(), None, None);
     let (mut goals, mut closest, mut best_at) = (BTreeMap::new(), f32::MAX, 0u64);
     let mut journeys: Vec<String> = Vec::new();
     let boss_hp_start = boss_life(&world);
@@ -410,12 +428,32 @@ pub(super) fn run(case: Case, profile: Profile, limit_ms: u64) -> Trial {
         if !world.pending_deaths_where(|id, _| id == player).is_empty() {
             break Outcome::Died;
         }
-        if world.cleared {
+        if world.cleared || case.empty && arrived.is_some() {
             break Outcome::Cleared;
         }
         let life = boss_life(&world);
         let p = world.players[&player].pos;
         route_left = route_left.min(route_at(p));
+        if route_left <= 12. {
+            arrived.get_or_insert(world.now);
+        }
+        if arrived.is_none()
+            && let Some(here) = walked.get(&(p.x as i32, p.y as i32))
+        {
+            // On a shortest way both parts add up to the whole; down a side passage every step counts twice.
+            let off = (here + route_at(p) - start_route) / 2.;
+            match &mut astray {
+                None if off >= 3. => astray = Some((world.now, off)),
+                Some((since, _)) if off < 3. => {
+                    let (since, deepest) = (*since, astray.take().expect("side passage").1);
+                    if deepest >= 10. {
+                        wrong_turns.push((since, world.now - since, deepest));
+                    }
+                }
+                Some((_, deepest)) => *deepest = deepest.max(off),
+                None => {}
+            }
+        }
         if world.now >= 60_000 {
             route_60.get_or_insert(route_left);
         }
@@ -554,6 +592,8 @@ pub(super) fn run(case: Case, profile: Profile, limit_ms: u64) -> Trial {
         start_route,
         route_left,
         route_60: route_60.unwrap_or(route_left),
+        wrong_turns,
+        arrived,
         hits: world
             .hits_by_source
             .iter()
@@ -763,6 +803,7 @@ fn mad_lab_bot_finds_dr_terrible_and_hurts_him() {
         class: WARRIOR,
         tier: Tier::Maxed,
         seed: 1,
+        empty: false,
     };
     let t = run(case, PRO, 300_000);
     assert!(t.boss_hp < t.boss_hp_start / 2, "{t:?}");
@@ -776,6 +817,7 @@ fn locker_bot_opens_the_way_to_davy_and_lights_his_lanterns() {
         class: WARRIOR,
         tier: Tier::Maxed,
         seed: 3,
+        empty: false,
     };
     let t = run(case, PRO, 900_000);
     assert_eq!(t.outcome, Outcome::Cleared, "{t:?}");
@@ -800,6 +842,13 @@ fn dungeon_matrix() {
     let classes = listed::<String>("CLASSES");
     let seeds = listed("SEEDS").unwrap_or(vec![1]);
     let limit = listed::<u64>("LIMIT_S").map(|l| l[0]);
+    // A persona by name, such as a beginner, instead of the most skilled one.
+    let profile = listed::<String>("PERSONA").map_or(PRO, |p| selected_profile(&p[0]).unwrap());
+    let tier = match listed::<String>("TIER").as_ref().map(|t| t[0].as_str()) {
+        Some("Entry") => Tier::Entry,
+        Some("Geared") => Tier::Geared,
+        _ => Tier::Maxed,
+    };
     let mut cases = Vec::new();
     for &seed in &seeds {
         for dungeon in crate::dungeon::DUNGEONS
@@ -817,8 +866,9 @@ fn dungeon_matrix() {
                     cases.push(Case {
                         dungeon,
                         class,
-                        tier: Tier::Maxed,
+                        tier,
                         seed,
+                        empty: listed::<u8>("EMPTY").is_some(),
                     });
                 }
             }
@@ -843,7 +893,7 @@ fn dungeon_matrix() {
                         "oryx-castle" | "oryx-chamber" | "wine-cellar" => 3600,
                         _ => 900,
                     }) * 1000;
-                    let ran = std::panic::catch_unwind(|| run(case, PRO, limit));
+                    let ran = std::panic::catch_unwind(|| run(case, profile, limit));
                     let mut tally = tally.lock().unwrap();
                     let cell = tally.entry((case.dungeon, class)).or_default();
                     cell.1 += 1;
@@ -856,7 +906,7 @@ fn dungeon_matrix() {
                     let mut goals: Vec<_> = t.goals.iter().collect();
                     goals.sort_by_key(|g| Reverse(g.1));
                     println!(
-                        "CASE {} {class} {} {:?} {}s wall {:.0}s {:.0?} route {:.0}->{:.0} boss {}/{} kills {} damage {} potions {} escape {:?} goals {:?} hits {:?}",
+                        "CASE {} {class} {} {:?} {}s wall {:.0}s {:.0?} route {:.0}->{:.0} arrived {:?} wrong {:.0?} boss {}/{} kills {} damage {} potions {} escape {:?} goals {:?} hits {:?}",
                         case.dungeon,
                         case.seed,
                         t.outcome,
@@ -865,6 +915,8 @@ fn dungeon_matrix() {
                         t.phases,
                         t.start_route,
                         t.route_left,
+                        t.arrived.map(|ms| ms / 1000),
+                        t.wrong_turns,
                         t.boss_hp,
                         t.boss_hp_start,
                         t.kills,
