@@ -123,7 +123,10 @@ fn journal_retention_uses_candidate_indexes_on_schema_25() {
     migrate(&db, 25).unwrap();
     for (sql, indexes) in [
         (compaction_candidates(), &["world_events_uncompacted"][..]),
-        (prune_candidates(), &["world_events_retention"][..]),
+        (
+            prune_candidates(),
+            &["SEARCH e USING COVERING INDEX world_events_settled"][..],
+        ),
         (
             LOST_ORIGIN_CANDIDATES.to_owned(),
             &["world_events_pending", "world_entitlements_pending"][..],
@@ -158,6 +161,7 @@ async fn journal_pruning_preserves_live_ids_origins_and_settlement() {
         db.execute(r#"WITH cases(event,kind,status,age,payload) AS (VALUES
             ('progress','terminal',2,?1,'{"compacted":{"instance":"live"}}'),
             ('recent','terminal',2,?1-1,'{"compacted":{}}'),
+            ('missed-progress','terminal',2,?1+7200,'{"compacted":{}}'),
             ('full-progress','terminal',2,?1,'{}'),
             ('live-id','terminal',2,?2,'{"compacted":{}}'),
             ('live-loot','terminal',2,?2,'{"compacted":{"instance":"live"}}'),
@@ -221,6 +225,7 @@ async fn journal_pruning_preserves_live_ids_origins_and_settlement() {
             "full-progress",
             "live-id",
             "live-loot",
+            "missed-progress",
             "open-pickup",
             "open-pickup-parent",
             "recent",
