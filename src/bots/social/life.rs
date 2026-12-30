@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 const HEALTH: i32 = 0xa22;
 /// Live, Dec 28 2026: begging for potions was 44% of what bots said in Realms.
 const ASK_AGAIN_MS: u64 = 20 * 60_000;
-/// How long whoever asked for gear has to say yes, walk over and trade.
-const GIVING_MS: u64 = 30_000;
 const THANK_AGAIN_MS: u64 = 120_000;
 /// How long each player nearer to a request gets to answer it first.
 const TURN_MS: u64 = 3000;
@@ -104,9 +102,6 @@ pub(crate) struct Life {
     gift: Option<Gift>,
     #[serde(skip)]
     drop: Option<equipment::Candidate>,
-    /// Who asked for gear, and until when a gift answers it.
-    #[serde(skip)]
-    gear_asker: Option<(i32, u64)>,
     #[serde(skip)]
     pub(in crate::bots) outgoing: Option<String>,
     #[serde(skip)]
@@ -179,13 +174,6 @@ impl Life {
             || (self.gift.as_ref())
                 .is_some_and(|g| g.account != account || g.requested || g.equipment.is_none())
     }
-    pub(super) fn set_gear_asker(&mut self, v: &PlayerView, account: Option<i32>) {
-        self.gear_asker = account.map(|account| (account, v.elapsed_ms + GIVING_MS));
-    }
-    pub(super) fn gear_asker(&self, v: &PlayerView) -> Option<i32> {
-        let (account, _) = self.gear_asker.filter(|(_, until)| v.elapsed_ms < *until)?;
-        Some(account)
-    }
     /// Offers someone the gear they asked for, whatever this player was about to say.
     pub(in crate::bots) fn give_asked(
         &mut self,
@@ -195,7 +183,6 @@ impl Life {
     ) -> Result<()> {
         self.hush();
         self.gift = None;
-        self.set_gear_asker(v, Some(candidate.recipient_account));
         self.next_request = v.elapsed_ms;
         self.offer_equipment(v, c, candidate, false)
     }
@@ -231,9 +218,14 @@ impl Life {
             giving: true,
             kind: candidate.kind,
             item_name,
+            reach: candidate.requested.map_or(2., |_| equipment::EARSHOT),
+            until: v.elapsed_ms
+                + if candidate.requested.is_some() {
+                    30_000
+                } else {
+                    15_000
+                },
             equipment: Some(candidate),
-            until: v.elapsed_ms + 30_000,
-            reach: self.gear_asker(v).map_or(2., |_| equipment::EARSHOT),
             session: [v.session.world, v.session.player, v.session.character],
             requested: false,
             consent: false,

@@ -465,7 +465,7 @@ fn bare(word: &str) -> &str {
 
 fn plain(text: &str) -> String {
     let mut words = Vec::new();
-    let text = text.to_lowercase().replace("any one", "any1");
+    let text = text.to_lowercase();
     let smiley = |w: &str| w.starts_with([':', ';']);
     for word in text.split([' ', ',']).filter(|w| !smiley(w)) {
         // "hppp" and "plzzz"; no word here has three of one letter.
@@ -585,21 +585,35 @@ const ASKING_ALONG: &str = "can i|can we|could i|could we|may i|mind if i|do u m
 const AROUND_ALONG: &str = "with u me us my ur together along to too up now rn here group team party lol pls man bro dude \
     guys then level lvl";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::bots) enum Gear {
+    Any,
+    Slot(usize),
+}
+
 /// Begging for equipment without offering anything for it: "any free armor?", "anyone have spare wizard gear".
-pub(in crate::bots) fn asks_gear(text: &str) -> bool {
-    let line = plain(text);
+pub(in crate::bots) fn asks_gear(text: &str) -> Option<Gear> {
     let raw = text.to_lowercase();
+    let line = plain(&raw.replace("any one", "any1"));
     let pleads = ["any", "plz", "pls", "please", "for me", "?"]
         .iter()
         .any(|w| raw.contains(w));
     let begs = BEGGING
         .split('|')
         .any(|beg| (line.strip_prefix(beg)).is_some_and(|rest| rest.starts_with(' ')));
-    let gear = |word: &str| GEAR.split(' ').any(|g| g == word);
-    let bare = line.split(' ').next().is_some_and(gear) && raw.starts_with("any ");
-    (begs || bare || line.starts_with("free ") && pleads || line.contains(" for me"))
-        && line.split(' ').any(gear)
-        && (!line.contains(" for ") || line.contains(" for me"))
+    let bare = raw.starts_with("any ") && !line.contains("selling");
+    if !(begs || bare || line.starts_with("free ") && pleads || line.ends_with(" for me"))
+        || line.contains(" for ") && !line.ends_with(" for me")
+    {
+        return None;
+    }
+    line.split(' ').find_map(|word| match word {
+        "gear" | "stuff" | "item" | "items" | "equip" | "equips" => Some(Gear::Any),
+        "weapon" | "weapons" | "staff" | "wand" | "sword" | "bow" | "dagger" => Some(Gear::Slot(0)),
+        "armor" | "armour" | "robe" => Some(Gear::Slot(2)),
+        "ring" => Some(Gear::Slot(3)),
+        _ => None,
+    })
 }
 /// Meant for whoever is around and can help, not for one player: "any1 wanna play", "im new what do i do".
 pub(in crate::bots) fn asks_everyone(text: &str) -> bool {
@@ -612,13 +626,12 @@ pub(in crate::bots) fn asks_everyone(text: &str) -> bool {
     let line = format!(" {} ", plain(text));
     let has = |words: &str| words.split('|').any(|w| line.contains(&format!(" {w} ")));
     has("any1|every1|guys|yall")
-        || !has("u|ur") && (asks_gear(text) || has(HELP) || crate::bots::lore::asks(text))
+        || !has("u|ur") && (asks_gear(text).is_some() || has(HELP) || crate::bots::lore::asks(text))
 }
 const HELP: &str = "how do i|how to|how can i|what do i|wat do i|what should i|where do i|where can i|where should i|\
     which portal|who knows|im new";
 const BEGGING: &str = "any1 got|any1 give|can any1 give|can i got|could i got|can u give|could u give|give me|gimme|need|\
     i need|u got free|do u got free";
-const GEAR: &str = "gear stuff armor armour weapon weapons item items equip equips robe staff wand sword bow dagger ring";
 
 /// Taking the price someone named.
 pub(in crate::bots) fn agrees(text: &str) -> bool {

@@ -786,6 +786,8 @@ async fn whoever_asks_for_gear_is_given_what_the_bot_can_spare() {
     v.map.template = Some("nexus".into());
     let peer = v.objects.iter_mut().find(|p| p.id == s.peer).unwrap();
     peer.position.x += 5.;
+    let armor = beg(&mut s, &v, "Donor any free armor?").expect("a ring is no armor");
+    assert!(armor.payload["scene"].to_string().contains("nothing spare"));
     assert!(beg(&mut s, &v, "Donor any free gear?").is_none());
     let line = s.brain.mind.social.line.as_ref().expect("offers it");
     assert_eq!((line.meaning, line.to.as_str()), (OfferItem, "Recipient"));

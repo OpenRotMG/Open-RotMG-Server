@@ -892,8 +892,11 @@ impl Brain {
         // "wanna play together" among people is for one of them.
         let to_all = asked.is_none() && phrases::asks_everyone(&words) || company && !people;
         if to_all && !turn && !named && !invited && partner.is_none() && !broadcast(&line.text) {
-            let able = !(company && society.takes_along(self, v, content, peer)?.is_err()
-                || gear && self.gear_for(v, content, account)?.is_err());
+            let able = if let Some(gear) = gear {
+                self.gear_for(v, content, account, gear)?.is_ok()
+            } else {
+                !company || society.takes_along(self, v, content, peer)?.is_ok()
+            };
             // The nearest first, so that a line gets one answer.
             let wait = (distance * 150.) as u64
                 + if people { PEOPLE_FIRST } else { 0 }
@@ -980,8 +983,8 @@ impl Brain {
                 }
             }
         }
-        if gear {
-            match self.gear_for(v, content, account)? {
+        if let Some(gear) = gear {
+            match self.gear_for(v, content, account, gear)? {
                 Ok(candidate) => {
                     self.mind.social.give_asked(v, content, candidate)?;
                     return Ok(None);

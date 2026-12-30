@@ -211,7 +211,7 @@ fn begging_for_gear_is_told_from_trading_and_talk() {
         ("need robe for 1 spd", false),
         ("what gear do u have", false),
     ] {
-        assert_eq!(asks_gear(text), begs, "{text}");
+        assert_eq!(asks_gear(text).is_some(), begs, "{text}");
     }
 }
 

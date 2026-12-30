@@ -1,3 +1,4 @@
+use super::phrases::Gear;
 use crate::bots::pursuits::market::Market;
 use crate::content::{Ability, Content, Object, STATS};
 use crate::world::view::{OutputState, PlayerView};
@@ -12,7 +13,7 @@ pub(in crate::bots) struct Policy {
     // The consumer retains its actual hazard, commitment and detour checks.
     pub available: bool,
     /// Who asked for gear, wherever and however far off within earshot.
-    pub asked: Option<i32>,
+    pub asked: Option<(i32, Gear)>,
     /// How much the player went through with whoever is around.
     pub bonds: BTreeMap<i32, usize>,
 }
@@ -36,6 +37,7 @@ pub(in crate::bots) struct Candidate {
     pub recipient_account: i32,
     pub recipient_name: String,
     pub reason: Reason,
+    pub requested: Option<Gear>,
 }
 
 pub(in crate::bots) const EARSHOT: f32 = 12.;
@@ -86,7 +88,8 @@ pub(in crate::bots) fn select(
     }
     if !policy.available
         || policy.willingness < 6. && policy.bonds.is_empty()
-        || policy.asked.is_none() && v.map.template.as_deref() != Some("realm")
+        || !(v.map.template.as_deref() == Some("realm")
+            || policy.asked.is_some() && v.map.template.as_deref() == Some("nexus"))
         || !steady(v)
     {
         return Ok(None);
@@ -110,7 +113,7 @@ pub(in crate::bots) fn select(
             let bond = policy.bonds.get(&account).copied().unwrap_or(0);
             let distance = v.position.distance(peer.position);
             let reach = if policy.asked.is_some() { EARSHOT } else { 2. };
-            if policy.asked.is_some_and(|asker| asker != account)
+            if policy.asked.is_some_and(|(asker, _)| asker != account)
                 || policy.willingness + (bond as f32) < 6.
                 || best.as_ref().is_some_and(|(known, _)| *known >= bond)
                 || peer.id <= 0
@@ -142,6 +145,10 @@ pub(in crate::bots) fn select(
             else {
                 continue;
             };
+            let requested = policy.asked.map(|(_, gear)| gear);
+            if matches!(requested, Some(Gear::Slot(s)) if s != equipped_slot) {
+                continue;
+            }
             let previous = peer.equipped[equipped_slot];
             let old = if previous == -1 {
                 None
@@ -168,6 +175,7 @@ pub(in crate::bots) fn select(
                 recipient_player: peer.id,
                 recipient_account: account,
                 recipient_name: peer.name.clone(),
+                requested,
                 reason: if old.is_none() {
                     Reason::MissingEquipment { equipped_slot }
                 } else {
