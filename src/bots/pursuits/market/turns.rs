@@ -10,6 +10,8 @@ pub(in crate::bots) const SORRY: &str = "sry cant";
 pub(super) const STANDBY_MS: u64 = 60_000;
 /// By then every bot in earshot has had its first turn.
 const WEIGHING_MS: u64 = 5000;
+/// Someone whose trade window closed gets it back when they repeat the offer after this long.
+const REOPENS_MS: u64 = 15_000;
 /// Longer than an errand lasts, with its trade window.
 const SERVING_MS: u64 = 240_000;
 
@@ -75,6 +77,79 @@ pub(super) fn agrees(text: &str, price: &Goods, c: &Content) -> bool {
     crate::bots::social::phrases::agrees(text) || parse_goods(bare, c).as_ref() == Some(price)
 }
 
+/// The goods in "how much for dsphere?", or "" for a "price?" about the last ad. "how much is dhide" asks what it is
+/// worth, not for a deal.
+pub(in crate::bots) fn price_question(text: &str, c: &Content) -> Option<String> {
+    let text = crate::content::item_values::plain_name(text);
+    let goods = ["how much", "hm for", "price", "wat for", "what for", "for"]
+        .iter()
+        .find_map(|ask| text.strip_prefix(ask))?;
+    let goods = goods.strip_prefix(" for").unwrap_or(goods).trim();
+    if text == "for" || ["", "what", "is it", "u want", "do u want"].contains(&goods) {
+        return Some(String::new());
+    }
+    let goods = ["the ", "ur ", "a "]
+        .iter()
+        .find_map(|word| goods.strip_prefix(word))
+        .unwrap_or(goods);
+    parse_goods(goods, c).filter(|_| !text.starts_with("for"))?;
+    Some(goods.into())
+}
+
+/// What someone answers to this player's ad in ordinary words, "ill take it", "k ill buy ur dhide" or "i got 2 spd",
+/// as the offer it is. A price of their own stays theirs, to be haggled over.
+pub(super) fn takes(text: &str, [give, want]: &[Goods; 2], c: &Content) -> Option<Advertisement> {
+    let text = crate::content::item_values::plain_name(text);
+    let after = |words: &[&str], text: &str| {
+        let hit = words
+            .iter()
+            .find(|w| text == **w || text.starts_with(&format!("{w} ")))?;
+        Some(text[hit.len()..].trim_start().to_owned())
+    };
+    let text = after(&["ok", "k", "ya", "yes", "sure"], &text).unwrap_or(text);
+    let named = after(&["ur", "the"], &text).unwrap_or(text.clone());
+    if ["deal", "sold"].contains(&text.as_str()) || parse_goods(&named, c).as_ref() == Some(give) {
+        return Some(Advertisement::Quote([want.clone(), give.clone()]));
+    }
+    let goods = after(
+        &[
+            "ill take",
+            "ill buy",
+            "i take",
+            "i buy",
+            "i want",
+            "can i buy",
+            "can i get",
+            "i got",
+            "i have",
+            "ill give",
+            "ill pay",
+        ],
+        &text,
+    )?;
+    let goods = after(&["u"], &goods).unwrap_or(goods);
+    let (goods, price) = goods.split_once(" for ").unwrap_or((&goods, ""));
+    let goods = after(&["ur", "the", "that", "one", "it"], goods).unwrap_or(goods.into());
+    let same = |text: &str| match text {
+        "" | "it" | "that" | "one" => None,
+        text => Some(parse_goods(text, c)),
+    };
+    let (goods, price) = (same(&goods), same(price));
+    // "ill give u 1 spd for dhide" names the price first.
+    let (goods, price) = if goods
+        .as_ref()
+        .is_some_and(|g| g.as_ref().is_some_and(|g| g.kind == want.kind))
+    {
+        (price, goods)
+    } else {
+        (goods, price)
+    };
+    let price = price.unwrap_or_else(|| Some(want.clone()))?;
+    let goods = goods.unwrap_or_else(|| Some(give.clone()))?;
+    (goods.kind == give.kind && price.kind == want.kind)
+        .then_some(Advertisement::Quote([price, goods]))
+}
+
 /// The price in "wtb ? for 1 spd", an offer whose goods nobody could tell.
 pub(super) fn open_price(text: &str, c: &Content) -> Option<Goods> {
     let text = text.trim().to_ascii_lowercase();
@@ -104,6 +179,17 @@ impl Market {
             matches!(&ad, Advertisement::Quote([pays, asks]) if agreeable(&[asks.clone(), pays.clone()], c))
                 .then_some(ad)
         })
+    }
+    /// What this player advertised in the last minute, and when.
+    pub(in crate::bots) fn advertised(&self, v: &PlayerView) -> Option<&([Goods; 2], u64)> {
+        let ad = self.last_queued_ad.as_ref();
+        ad.filter(|(_, at)| v.elapsed_ms < at + STANDBY_MS)
+    }
+    /// This player told someone its price, so a "k" from them now is a deal.
+    pub(in crate::bots) fn priced(&mut self, account: i32, v: &PlayerView) {
+        if let Some(quote) = &self.quote {
+            self.bid.0 = Some((account, quote.clone(), v.elapsed_ms + STANDBY_MS));
+        }
     }
     /// Nobody names a price and walks off before the other can answer.
     pub(super) fn awaits_answer(&self, v: &PlayerView) -> bool {
@@ -306,19 +392,11 @@ impl Market {
             return Ok(());
         };
         let taken = society.dealer(call.account, &call.text, now);
+        let said = taken.and_then(|deal| deal.said.clone());
+        let taken = taken.map(|deal| deal.bot);
         if taken.is_some_and(|bot| bot != me) {
             call.due = now + 2000;
             self.called.0 = Some(call).filter(|call| call.due < call.until);
-            return Ok(());
-        }
-        // Said again right after the answer: they have it already.
-        if self.promised().is_none()
-            && society.deal_with(&call.name, now).is_some_and(|deal| {
-                deal.bot == me
-                    && deal.text == call.text
-                    && deal.made.elapsed() < Duration::from_secs(15)
-            })
-        {
             return Ok(());
         }
         let mut next = self.clone();
@@ -385,6 +463,25 @@ impl Market {
             *self = next;
             return Ok(());
         }
+        let line = next.outgoing.as_ref().filter(|m| m.channel == told);
+        let line = line.map(|m| m.text.clone());
+        // Live, Dec 30 2026: someone repeating an offer every 10 to 16 seconds got the same price every time.
+        if let Some((said, at)) = &said {
+            let lost = promised && self.promised().is_none();
+            let heard = call.until - STANDBY_MS;
+            let known = heard < at + if lost { REOPENS_MS } else { STANDBY_MS };
+            if known && line.as_ref().is_none_or(|line| line == said) {
+                // They are still at it, so the price stands and the bot stays.
+                tracing::info!(
+                    account = me,
+                    peer = call.account,
+                    said,
+                    "repeated offer not answered again"
+                );
+                self.bid = next.bid;
+                return Ok(());
+            }
+        }
         society
             .refusals
             .weigh(call.account, &call.text, (me, Answer::Coming), now);
@@ -405,6 +502,7 @@ impl Market {
             terms,
             until: now + lasts,
             made: Instant::now(),
+            said: line.map(|line| (line, now)),
         };
         society.deal(call.account, deal);
         *self = next;

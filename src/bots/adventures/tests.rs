@@ -303,6 +303,242 @@ fn a_yes_on_an_old_outing_gets_the_full_wait_and_a_bye_at_the_door_ends_it() {
 }
 
 #[test]
+fn whoever_asks_to_come_along_is_taken_along() {
+    for line in [
+        "can i come",
+        "can i follow u?",
+        "wanna play together",
+        "yo can i come with u pls",
+        "can u help me lvl up",
+    ] {
+        let (c, mut v, mut brain, mut society) = scene();
+        v.character.base_stats[4] = 10;
+        let line = &format!("{} {line}", brain.profile.name);
+        let request = hear(&mut brain, &v, &c, &mut society, line);
+        assert_eq!(
+            settle(&mut brain, &v, &mut society, request),
+            Intent::Talk,
+            "{line}"
+        );
+        assert_eq!(brain.guest(), Some(RUE), "{line}");
+        assert_eq!(brain.seeking(&v), Some(0x718), "its own plan stands");
+        stand(&mut v, Pos { x: 40.5, y: 10.5 });
+        v.map.allow_teleport = false;
+        let goal = quest_tests::adventure(&mut brain, &v, &c).goal;
+        assert_eq!(goal, Goal::Follow(2), "a yes is meant: {line}");
+        v.objects[0].position.x = 12.5;
+        let again = hear(&mut brain, &v, &c, &mut society, line);
+        assert_eq!(settle(&mut brain, &v, &mut society, again), Intent::Talk);
+    }
+
+    // A person comes before a party of bots.
+    let (c, v, mut brain, mut society) = scene();
+    society.actors.insert(9);
+    let party = Offer {
+        from: member(1),
+        to: member(9),
+        purpose: Purpose::Equipment,
+        until: u64::MAX,
+        answer_started: false,
+    };
+    society.apply(member(1), Plan::Answer(party), true, v.elapsed_ms);
+    brain.group = society.group(1, v.elapsed_ms);
+    let line = format!("{} can i come", brain.profile.name);
+    let request = hear(&mut brain, &v, &c, &mut society, &line);
+    assert_eq!(settle(&mut brain, &v, &mut society, request), Intent::Talk);
+    assert_eq!(brain.group.unwrap().members.len(), 2);
+}
+
+#[test]
+fn whoever_may_not_come_along_is_told_the_true_reason() {
+    type Change = fn(&mut PlayerView, &mut Brain, &mut Society);
+    let cases: [(Change, &str); 4] = [
+        (
+            |v, _, _| v.objects[0].level = Some(3),
+            "because Rue is not strong enough for that: you want to farm gods",
+        ),
+        (
+            |v, _, _| v.objects[0].hp = 100,
+            "because Rue is hurt: you want to farm gods",
+        ),
+        (
+            |_, brain, _| brain.profile.seated = true,
+            "because you are trading here",
+        ),
+        (
+            |v, brain, society| {
+                let offer = Offer {
+                    from: member(1),
+                    to: Member {
+                        account: 60,
+                        name: "Jo".into(),
+                    },
+                    purpose: Purpose::Godlands,
+                    until: u64::MAX,
+                    answer_started: false,
+                };
+                society.apply(member(1), Plan::Answer(offer), true, v.elapsed_ms);
+                brain.group = society.group(1, v.elapsed_ms);
+            },
+            "because you are playing with Jo",
+        ),
+    ];
+    for (change, why) in cases {
+        let (c, mut v, mut brain, mut society) = scene();
+        change(&mut v, &mut brain, &mut society);
+        let line = format!("{} can i come", brain.profile.name);
+        let request = hear(&mut brain, &v, &c, &mut society, &line);
+        assert!(request.answer.is_none(), "the provider words it: {why}");
+        assert_eq!(
+            request.payload["allowed_intents"],
+            serde_json::json!(["talk", "decline"]),
+            "{why}"
+        );
+        let told = facts(&request);
+        assert!(told.contains("You won't, because"), "{told}");
+        assert!(told.contains(why), "{told}");
+        assert!(society.host(RUE).is_none() && society.offers.is_empty());
+    }
+}
+
+/// Rue asks everyone; what each bot then does by itself, looking every tenth of a second. Jo stands beside her.
+fn everyone_hears(
+    text: &str,
+    jo: Option<&str>,
+    bots: &mut [(Content, PlayerView, Brain)],
+) -> Vec<Option<(u64, dialogue::Request)>> {
+    let mut society = Society::default();
+    society.actors.extend([1, 9]);
+    let mut lines = vec![(0, 2, "Rue", text)];
+    lines.extend(jo.map(|line| (2000, 3, "Jo", line)));
+    let mut taken: Vec<_> = bots.iter().map(|_| None).collect();
+    for ms in (0..12_000).step_by(100) {
+        for (n, (c, v, brain)) in bots.iter_mut().enumerate() {
+            for (_, id, name, line) in lines.iter().filter(|(at, ..)| *at == ms) {
+                let mut out = wire::Writer::new();
+                out.utf(name).i32(*id).i32(0).u8(5).utf("");
+                out.utf(line).utf("");
+                let packet = Packet {
+                    id: wire::TEXT,
+                    body: out.0,
+                };
+                let at_once = brain.dialogue_request(&packet, v, c, &mut society);
+                assert!(at_once.unwrap().is_none(), "{line}");
+            }
+            v.elapsed_ms += 100;
+            if let Some(request) = brain.answer_everyone(v, c, &mut society).unwrap() {
+                taken[n] = Some((ms, request));
+            }
+        }
+    }
+    taken
+}
+/// A bot `away` tiles east of Rue, who has Jo beside her or not.
+fn onlooker(account: i32, away: f32, jo: bool) -> (Content, PlayerView, Brain) {
+    let (c, mut v, mut brain, _) = scene();
+    (v.session.account, v.session.player) = (account, 100 + account);
+    brain.mind.account = account;
+    brain.mind.market.name = format!("Bot{account}");
+    let rue = v.objects[0].position;
+    v.position = Pos {
+        x: rue.x + away,
+        y: rue.y,
+    };
+    if jo {
+        let mut o = quest_tests::fixture().1.objects.remove(0);
+        (o.id, o.account, o.name) = (3, Some(60), "Jo".into());
+        o.position = Pos {
+            x: rue.x - 1.,
+            y: rue.y,
+        };
+        v.objects.push(o);
+        brain.holiday.humans.insert(3);
+    }
+    (c, v, brain)
+}
+
+#[test]
+fn a_question_to_everyone_gets_one_answer_from_the_nearest_unless_a_person_gives_it() {
+    let bots = |jo| [onlooker(1, 7., jo), onlooker(9, 3., jo)];
+    for question in ["im new, what do i do", "anyone know how to get def?"] {
+        let taken = everyone_hears(question, None, &mut bots(false));
+        assert!(taken[0].is_none(), "{question}");
+        let (at, request) = taken[1].as_ref().expect(question);
+        assert!(*at < 1000 && request.answer.is_none(), "{question}");
+
+        let taken = everyone_hears(question, None, &mut bots(true));
+        assert!(taken[0].is_none(), "{question}");
+        let (at, _) = taken[1].as_ref().expect("Jo says nothing");
+        assert!(*at >= 5000, "Jo gets time to answer: {at}");
+
+        let taken = everyone_hears(question, Some("click a portal"), &mut bots(true));
+        assert!(taken.iter().all(Option::is_none), "Jo answered");
+    }
+    let taken = everyone_hears(
+        "im new, what do i do",
+        Some("how do i shoot"),
+        &mut bots(true),
+    );
+    let names = taken
+        .iter()
+        .flatten()
+        .map(|(_, r)| r.name.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(names, ["Jo", "Rue"].into(), "two questions, not an answer");
+    for talk in ["did u do the homework", "wanna play together", "u coming?"] {
+        let taken = everyone_hears(talk, None, &mut bots(true));
+        assert!(taken.iter().all(Option::is_none), "Rue meant Jo: {talk}");
+    }
+}
+
+#[test]
+fn a_request_to_everyone_goes_to_someone_who_can_say_yes() {
+    let trader = |account, away| {
+        let mut bot = onlooker(account, away, false);
+        bot.2.profile.seated = true;
+        bot
+    };
+    let line = "any1 wanna play together";
+    let mut bots = [trader(1, 1.), onlooker(9, 6., false)];
+    let mut taken = everyone_hears(line, None, &mut bots);
+    assert!(taken[0].is_none(), "the trader leaves it to others");
+    let (_, request) = taken[1].take().expect("someone comes along");
+    assert_eq!(request.answer.unwrap().intent, Intent::Talk);
+    assert!(
+        request.payload["allowed_intents"]
+            .to_string()
+            .contains("follow")
+    );
+
+    let mut taken = everyone_hears(line, None, &mut [trader(1, 1.)]);
+    let (_, request) = taken[0].take().expect("nobody can, so one says so");
+    assert!(facts(&request).contains("because you are trading here"));
+}
+
+#[test]
+fn another_plan_is_refused_for_the_reason_it_fails() {
+    for (hurt, level, why) in [
+        (true, 20, "because Rue is hurt"),
+        (false, 5, "because Rue is not strong enough for that"),
+    ] {
+        let (c, mut v, mut brain, mut society) = scene();
+        v.character.level = 12;
+        v.objects[0].level = Some(5);
+        let plan = invitation(&brain, &v, &c, &mut society).unwrap();
+        society.apply(member(1), plan, false, v.elapsed_ms);
+        brain.offered = society.outgoing(1, v.elapsed_ms);
+        v.character.level = 20;
+        v.objects[0].level = Some(level);
+        if hurt {
+            v.objects[0].hp = 100;
+        }
+        let request = hear(&mut brain, &v, &c, &mut society, "nah lets do gods");
+        assert!(request.answer.is_none());
+        assert!(facts(&request).contains(why), "{}", facts(&request));
+    }
+}
+
+#[test]
 fn partners_walk_to_the_portal_together() {
     let (c, mut v, mut brain) = out_with_rue();
     enter(&mut v, &mut brain, NEXUS, "nexus");

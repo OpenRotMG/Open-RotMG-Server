@@ -77,6 +77,23 @@ impl Purpose {
             Self::Equipment | Self::Experience => true,
         }
     }
+    /// Why this player and `person` can't do this together, for the one who has to say so.
+    pub(super) fn obstacle(
+        self,
+        v: &PlayerView,
+        c: &Content,
+        person: &VisibleObject,
+    ) -> Option<String> {
+        if !self.suits(v, c) {
+            Some("you are not ready for that yet".into())
+        } else if self == Self::Experience || self.public_ready(person, c) {
+            None
+        } else if person.hp * 4 < person.max_hp * 3 {
+            Some(format!("{} is hurt", person.name))
+        } else {
+            Some(format!("{} is not strong enough for that", person.name))
+        }
+    }
     pub(super) fn portal(self) -> Option<u16> {
         match self {
             Self::Equipment | Self::Experience => Some(0x717),
@@ -178,6 +195,8 @@ pub(super) struct Deal {
     pub terms: Option<[String; 2]>,
     pub until: u64,
     pub made: std::time::Instant,
+    /// What the bot told the person, and when.
+    pub said: Option<(String, u64)>,
 }
 #[derive(Default)]
 pub(crate) struct Society {
@@ -268,9 +287,9 @@ impl Society {
         self.deals.insert((person, deal.text.clone()), deal);
     }
     /// Who has this offer. Live, Dec 28 2026: a person's next offer hid the last, so others took that up again.
-    pub(super) fn dealer(&self, person: i32, text: &str, now: u64) -> Option<i32> {
-        let deal = self.deals.get(&(person, text.to_owned()))?;
-        (deal.until > now).then_some(deal.bot)
+    pub(super) fn dealer(&self, person: i32, text: &str, now: u64) -> Option<&Deal> {
+        let deal = self.deals.get(&(person, text.to_owned()));
+        deal.filter(|deal| deal.until > now)
     }
     /// The last offer of the person called `name` that a bot is dealing with.
     pub(super) fn deal_with(&self, name: &str, now: u64) -> Option<&Deal> {
@@ -371,6 +390,37 @@ impl Society {
             .iter()
             .find(|o| o.from.account == account)
             .cloned()
+    }
+    /// What this player would do with a person who asks to come along, or why it won't, for it to say.
+    pub(super) fn takes_along(
+        &self,
+        brain: &Brain,
+        v: &PlayerView,
+        c: &Content,
+        person: &VisibleObject,
+    ) -> Result<std::result::Result<Purpose, String>> {
+        if let Some(why) = brain.promised(v, &person.name) {
+            return Ok(Err(why));
+        }
+        let own = |t: &&Adventure| {
+            !t.finished && (t.members.iter()).any(|m| m.account == v.session.account)
+        };
+        let trip = self.trips.iter().find(own);
+        if let Some(trip) = trip {
+            let guest = trip.members.iter().find(|m| Some(m.account) == trip.guest);
+            if let Some(guest) = guest.filter(|g| Some(g.account) != person.account) {
+                return Ok(Err(format!("you are playing with {}", guest.name)));
+            }
+        }
+        // Whoever needs nothing more still farms.
+        let purpose = match trip {
+            Some(trip) => trip.purpose,
+            None => brain.ambition(v, c)?.unwrap_or(Purpose::Godlands),
+        };
+        Ok(match purpose.obstacle(v, c, person) {
+            Some(why) => Err(format!("{why}: you want to {}", purpose.describe(c))),
+            None => Ok(purpose),
+        })
     }
     /// The invitation the two are talking about, kept open while they do, and where they would rather go.
     pub(super) fn discuss(

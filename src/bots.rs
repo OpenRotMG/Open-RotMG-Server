@@ -301,6 +301,8 @@ struct Brain {
     last_tick: Option<u64>,
     decision_logged: bool,
     goal: Goal,
+    /// Questions to everyone, by whom, and when this player's turn to answer comes.
+    unanswered: VecDeque<(i32, Packet, u64)>,
     rng: rand::rngs::StdRng,
     heading: f32,
     /// The way this farmer travels the Godlands, kept between legs and taken from those it follows.
@@ -455,6 +457,7 @@ impl Brain {
             last_tick: None,
             decision_logged: false,
             goal: Goal::Wait,
+            unanswered: VecDeque::new(),
             rng,
             heading,
             course: heading,
@@ -1921,6 +1924,18 @@ impl Brain {
         reserved: bool,
         equipping: bool,
     ) -> Result<(Activity, Decision)> {
+        // The market took over the window of every gift, and a gift without its plan was cancelled.
+        if self.plan.owner() == Some(plan::Owner::Gift)
+            && self.mind.social.gift_active()
+            && !self.mind.market.claimed()
+        {
+            decision.item = None;
+            if let plan::Errand::Act(activity, d) =
+                self.errand(plan::Owner::Gift, v, content, s, &decision)?
+            {
+                return Ok((activity, d));
+            }
+        }
         // Consent and receipts outrank every errand; an advertised quote does not preempt a started one.
         // Nor does it keep a person waiting who said yes.
         if self.mind.market.locked()
@@ -2247,7 +2262,11 @@ impl Brain {
             }
             plan::Owner::Gift => {
                 if self.mind.social.gift_active() {
-                    Act(Activity::Social, idle())
+                    let mut d = idle();
+                    let to = self.mind.social.bring_to(v);
+                    let to = to.filter(|to| self.crowd.bands.survivable(v, *to));
+                    d.movement = to.and_then(|to| s.grid.towards(v.position, to));
+                    Act(Activity::Social, d)
                 } else if self.plan.owner() == Some(owner) {
                     Done("gift offer resolved")
                 } else if decision.item.is_none() && self.equipment_opportunity(v, content)? {

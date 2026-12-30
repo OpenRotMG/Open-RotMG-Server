@@ -45,7 +45,7 @@ fn record_decision_phase_elapsed<T>(
 }
 
 // A live native window may hold movement, never the controller's survival evaluation.
-async fn decide_before_social(
+pub(super) async fn decide_before_social(
     app: &App,
     brain: &mut Brain,
     view: &PlayerView,
@@ -110,7 +110,8 @@ async fn decide_before_social(
     } else if brain.hands_full() {
         false
     } else {
-        social::life(app, brain, view).await? || social::market(app, brain, view).await?
+        social::life(app, brain, view).await?
+            || !brain.mind.social.gift_active() && social::market(app, brain, view).await?
     };
     if !held {
         let current = app.world.player_view(view.session.player).await?;
@@ -525,6 +526,44 @@ fn outdate_reply(
         drop_reply(app, brain, waiting, "someone_else_spoke");
     }
     outdated
+}
+
+/// Acts on a line meant for this player at once when its meaning is plain, and otherwise keeps it for the provider.
+async fn take_up(
+    app: &App,
+    brain: &mut Brain,
+    view: &PlayerView,
+    mut request: dialogue::Request,
+    heard: &mut Option<dialogue::Request>,
+    pending: &mut Option<dialogue::Pending>,
+    ready_reply: &mut Option<ReadyReply>,
+) -> Result<()> {
+    // A rate-limited correction must still invalidate the older promise.
+    dialogue::supersede(pending, &request);
+    if outdate_reply(app, brain, ready_reply, &request)
+        && brain.composing(composer::Source::Dialogue).is_some()
+    {
+        brain.close_composition(app, false).await?;
+    }
+    // The body goes first: whoever says "follow me" is already walking off.
+    if let Some(mut reply) = request.answer.take() {
+        heard.take_if(|old| old.speaker == request.speaker);
+        if !request.whisper {
+            let mut society = app.society.lock().expect("adventure registry poisoned");
+            if let Err(error) = dialogue::act(&mut society, brain, &mut request, &mut reply, view) {
+                tracing::info!(player=view.session.player,%error,"plain command came too late");
+                brain.give_up(&request, &mut society);
+                return Ok(());
+            }
+        }
+        *ready_reply = Some((request, reply, "plain".into()));
+    } else if app.dialogue.is_some() {
+        let speaker = request.speaker;
+        if let Some(old) = heard.replace(request).filter(|old| old.speaker != speaker) {
+            dialogue::skipped(&old, None, "someone_else_spoke");
+        }
+    }
+    Ok(())
 }
 
 /// Danger comes before typing, but in a Realm it is over in seconds and the person still waits for the answer.
@@ -1486,31 +1525,8 @@ pub(super) async fn launch(
                             let peer = conversation::Peer::online(&view, sender, online);
                             Some(brain.whisper_request(&text, &peer, &view, &app.content, friend, &mut society)?)
                         } else { addressed };
-                        if let Some(mut request) = addressed {
-                            // A rate-limited correction must still invalidate the older promise.
-                            dialogue::supersede(&mut pending, &request);
-                            if outdate_reply(&app, &brain, &mut ready_reply, &request) && brain.composing(composer::Source::Dialogue).is_some() {
-                                brain.close_composition(&app, false).await?;
-                            }
-                            // The body goes first: whoever says "follow me" is already walking off.
-                            if let Some(mut reply) = request.answer.take() {
-                                heard.take_if(|old| old.speaker == request.speaker);
-                                if request.whisper { ready_reply = Some((request, reply, "plain".into())); continue; }
-                                // Bound first: giving up takes the same lock.
-                                let settled = dialogue::act(&mut app.society.lock().expect("adventure registry poisoned"), &mut brain, &mut request, &mut reply, &view);
-                                match settled {
-                                    Ok(_) => ready_reply = Some((request, reply, "plain".into())),
-                                    Err(error) => {
-                                        tracing::info!(player=id,%error,"plain command came too late");
-                                        brain.give_up(&request, &mut app.society.lock().expect("adventure registry poisoned"));
-                                    }
-                                }
-                                continue;
-                            }
-                            if app.dialogue.is_none() { continue; }
-                            if let Some(old) = heard.replace(request).filter(|old| Some(old.speaker) != heard.as_ref().map(|r| r.speaker)) {
-                                dialogue::skipped(&old, None, "someone_else_spoke");
-                            }
+                        if let Some(request) = addressed {
+                            take_up(&app, &mut brain, &view, request, &mut heard, &mut pending, &mut ready_reply).await?;
                             continue;
                         }
                         brain.receive(packet, &view, &app.content)?;
@@ -1518,6 +1534,10 @@ pub(super) async fn launch(
                     if deferred_market.is_some() {
                         stop_inputs(&app, id).await?;
                         continue;
+                    }
+                    let turn = brain.answer_everyone(&view, &app.content, &mut app.society.lock().expect("adventure registry poisoned"))?;
+                    if let Some(request) = turn {
+                        take_up(&app, &mut brain, &view, request, &mut heard, &mut pending, &mut ready_reply).await?;
                     }
                     brain.own_up(&view, &app.content, &mut app.society.lock().expect("adventure registry poisoned"))?;
                     read_at = std::time::Instant::now();

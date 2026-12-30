@@ -276,14 +276,9 @@ pub(super) async fn market(
             let words = if let Some((_, words)) = &brain.market_words {
                 Ok(words.clone())
             } else {
-                dialogue::market_wording(
-                    app.dialogue.as_ref(),
-                    &brain.mind.market.name,
-                    &message,
-                    &app.content,
-                    serde_json::json!({"sociability":brain.profile.companions,
-                        "patience":brain.profile.reaction,"resources":brain.profile.resources}),
-                )
+                let market = &brain.mind.market;
+                let also = market.also(v, &app.content, brain.mind.future_class)?;
+                dialogue::market_wording(&market.name, &message, &also, &app.content)
             };
             match words {
                 Ok(words) => {
