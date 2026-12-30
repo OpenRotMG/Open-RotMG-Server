@@ -155,6 +155,11 @@ impl Plan {
             self.events.pop_front();
         }
     }
+    /// Whether this player just had to leave for the Nexus.
+    pub(super) fn fled(&self, now: u64) -> bool {
+        (self.flagged.back())
+            .is_some_and(|e| e.kind == Kind::Escape && now.saturating_sub(e.at) < 20_000)
+    }
     pub(super) fn start(&mut self, now: u64, owner: Owner, target: String) {
         let deadline = now.saturating_add(owner.budget_ms());
         self.record(now, Kind::Started, Some(owner), target.clone());
