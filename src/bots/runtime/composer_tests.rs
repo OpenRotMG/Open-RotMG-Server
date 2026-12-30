@@ -539,6 +539,21 @@ async fn an_answer_takes_as_long_as_its_bot_needs_to_read_and_type_it() {
     let slow = names().filter(|name| composer::slow(name)).count();
     assert!((50..150).contains(&slow), "{slow} of 500 keep it short");
 
+    // Small talk nobody waits for gives way to an answer, which would be too late after it.
+    brain.profile.identity = names().find(|n| speed(n) == speeds[0]).unwrap().leak();
+    let view = app.world.player_view(id).await.unwrap();
+    while heard.try_recv().is_ok() {}
+    let idle = "does anyone here know how many sheep there are";
+    assert!(
+        !brain
+            .compose(&app, &view, composer::Source::Chatter, idle)
+            .await
+            .unwrap()
+    );
+    let seconds = answered_in(&app, &mut brain, "gods drop it", (false, 0), |_, _| {}).await[0];
+    assert!(seconds < 10., "{seconds}");
+    assert!(std::iter::from_fn(|| heard.try_recv().ok()).any(|p| p.id == wire::TEXT));
+
     let mut took = Vec::new();
     for (n, pick) in [f32::min as fn(f32, f32) -> f32, f32::max]
         .into_iter()

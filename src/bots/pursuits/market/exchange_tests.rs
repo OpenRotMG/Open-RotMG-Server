@@ -383,3 +383,66 @@ async fn a_trade_that_goes_through_while_the_bot_confirms_again_gets_thanks_and_
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// In the client, Dec 30 2026: "ill take it" reached a bot in the middle of its next ad, and its yes was never sent.
+#[tokio::test]
+async fn an_answer_to_a_person_replaces_the_ad_being_typed_and_is_sent() {
+    let (dir, app) = crate::server::test_app();
+    app.world.clock.set_paused(true);
+    let stock = [2771, -1, -1, -1, -1, -1, -1, -1];
+    let (_owner, id, _out, mut brain) =
+        crate::bots::runtime::tests::actor(&app, "typing", "Trader", stock).await;
+    let (_peer, peer, mut inbox, _) =
+        crate::bots::runtime::tests::actor(&app, "buyer", "Peer", [-1; 8]).await;
+    let mut told = None;
+    for second in 0..60 {
+        let v = app
+            .world
+            .directory(move |d| {
+                d.tick += 20;
+                let w = d.worlds.get_mut(&-2).unwrap();
+                w.players.get_mut(&peer).unwrap().pos = w.players[&id].pos;
+                (0..20).for_each(|_| w.step());
+                d.player_view(id)
+            })
+            .await
+            .unwrap();
+        brain.advance_composition(&app, &v).await.unwrap();
+        let market = &mut brain.mind.market;
+        if second == 0 {
+            let q = ["dhide", "1 spd"].map(|goods| parse_goods(goods, &app.content).unwrap());
+            market.people = [peer].into();
+            (market.seat, market.vault) = (Some(tile(v.position)), Some(vec![-1; 8]));
+            market.session = Some(MarketSession {
+                anchor: tile(v.position),
+                until: u64::MAX,
+                next_move: u64::MAX,
+                destination: None,
+                unsold_quote: None,
+                quiet: false,
+            });
+            market.queue("wts 1 dhide for 1 spd".into(), Channel::Local);
+            (market.quote, market.last_queued_ad) = (Some(q.clone()), Some((q, v.elapsed_ms)));
+        } else if second == 2 {
+            let offer = text_packet("Peer", peer, "", "ill take it");
+            assert!(market.receive(&offer, &v, &app.content, None).unwrap());
+            assert!(
+                brain
+                    .composing(crate::bots::composer::Source::Market)
+                    .is_some()
+            );
+        }
+        crate::bots::social::market(&app, &mut brain, &v)
+            .await
+            .unwrap();
+        while let Ok(packet) = inbox.try_recv() {
+            let words = String::from_utf8_lossy(&packet.body).to_lowercase();
+            if packet.id == wire::TEXT && words.contains("dhide") {
+                told.get_or_insert(second);
+            }
+        }
+    }
+    assert!(told.is_some_and(|at| (4..30).contains(&at)), "{told:?}");
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
