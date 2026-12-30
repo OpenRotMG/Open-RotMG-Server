@@ -10,6 +10,8 @@ pub(in crate::bots) const SORRY: &str = "sry cant";
 pub(super) const STANDBY_MS: u64 = 60_000;
 /// By then every bot in earshot has had its first turn.
 const WEIGHING_MS: u64 = 5000;
+/// Someone whose trade window closed gets it back when they repeat the offer after this long.
+const REOPENS_MS: u64 = 15_000;
 /// Longer than an errand lasts, with its trade window.
 const SERVING_MS: u64 = 240_000;
 
@@ -390,19 +392,11 @@ impl Market {
             return Ok(());
         };
         let taken = society.dealer(call.account, &call.text, now);
+        let said = taken.and_then(|deal| deal.said.clone());
+        let taken = taken.map(|deal| deal.bot);
         if taken.is_some_and(|bot| bot != me) {
             call.due = now + 2000;
             self.called.0 = Some(call).filter(|call| call.due < call.until);
-            return Ok(());
-        }
-        // Said again right after the answer: they have it already.
-        if self.promised().is_none()
-            && society.deal_with(&call.name, now).is_some_and(|deal| {
-                deal.bot == me
-                    && deal.text == call.text
-                    && deal.made.elapsed() < Duration::from_secs(15)
-            })
-        {
             return Ok(());
         }
         let mut next = self.clone();
@@ -469,6 +463,25 @@ impl Market {
             *self = next;
             return Ok(());
         }
+        let line = next.outgoing.as_ref().filter(|m| m.channel == told);
+        let line = line.map(|m| m.text.clone());
+        // Live, Dec 30 2026: someone repeating an offer every 10 to 16 seconds got the same price every time.
+        if let Some((said, at)) = &said {
+            let lost = promised && self.promised().is_none();
+            let heard = call.until - STANDBY_MS;
+            let known = heard < at + if lost { REOPENS_MS } else { STANDBY_MS };
+            if known && line.as_ref().is_none_or(|line| line == said) {
+                // They are still at it, so the price stands and the bot stays.
+                tracing::info!(
+                    account = me,
+                    peer = call.account,
+                    said,
+                    "repeated offer not answered again"
+                );
+                self.bid = next.bid;
+                return Ok(());
+            }
+        }
         society
             .refusals
             .weigh(call.account, &call.text, (me, Answer::Coming), now);
@@ -489,6 +502,7 @@ impl Market {
             terms,
             until: now + lasts,
             made: Instant::now(),
+            said: line.map(|line| (line, now)),
         };
         society.deal(call.account, deal);
         *self = next;

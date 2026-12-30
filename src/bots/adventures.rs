@@ -178,6 +178,8 @@ pub(super) struct Deal {
     pub terms: Option<[String; 2]>,
     pub until: u64,
     pub made: std::time::Instant,
+    /// What the bot told the person, and when.
+    pub said: Option<(String, u64)>,
 }
 #[derive(Default)]
 pub(crate) struct Society {
@@ -268,9 +270,9 @@ impl Society {
         self.deals.insert((person, deal.text.clone()), deal);
     }
     /// Who has this offer. Live, Dec 28 2026: a person's next offer hid the last, so others took that up again.
-    pub(super) fn dealer(&self, person: i32, text: &str, now: u64) -> Option<i32> {
-        let deal = self.deals.get(&(person, text.to_owned()))?;
-        (deal.until > now).then_some(deal.bot)
+    pub(super) fn dealer(&self, person: i32, text: &str, now: u64) -> Option<&Deal> {
+        let deal = self.deals.get(&(person, text.to_owned()));
+        deal.filter(|deal| deal.until > now)
     }
     /// The last offer of the person called `name` that a bot is dealing with.
     pub(super) fn deal_with(&self, name: &str, now: u64) -> Option<&Deal> {

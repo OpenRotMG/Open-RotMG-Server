@@ -1191,6 +1191,7 @@ mod tests {
             terms: Some(["1 dhide".into(), "1 spd".into()]),
             until: now + 1000,
             made: std::time::Instant::now(),
+            said: None,
         };
         // Daniel, Dec 28 2026: "lol 1 spd for dhide? u serious", while three bots went to fetch goods for him.
         for (dealer, told) in [
