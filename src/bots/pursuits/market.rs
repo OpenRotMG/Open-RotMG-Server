@@ -1069,9 +1069,8 @@ impl Market {
             );
             return Ok(true);
         }
-        let body = text
-            .strip_prefix(&format!("{}, ", self.name))
-            .unwrap_or(&text);
+        let addressed = crate::bots::social::phrases::addressed(&text, &self.name);
+        let body = addressed.as_deref().unwrap_or(&text);
         let ad = if let Some(counter) = counter_body(&body.trim().to_ascii_lowercase()) {
             parse_advertisement(counter, |s| parse_goods(s, c))
                 .filter(|ad| matches!(ad, Advertisement::Quote(_)))
@@ -1102,6 +1101,12 @@ impl Market {
                 Advertisement::Buying(give.clone())
             })
         });
+        // "ill take it" is for whoever advertised last, like "how much?".
+        let taken = (ad.is_none() && person)
+            .then(|| turns::takes(body, &self.advertised(v)?.0, c))
+            .flatten();
+        let took = taken.is_some();
+        let ad = ad.or(taken);
         let price = turns::open_price(body, c);
         let offers = if ad.is_none() && price.is_none() && person {
             alternatives(&body.to_ascii_lowercase(), c).unwrap_or_default()
@@ -1145,7 +1150,7 @@ impl Market {
             let mut near = v.position.distance(peer.position);
             let private = matches!(channel, Channel::Tell(_));
             let (mut offers, mut text) = (offers, text);
-            if question.as_deref() == Some("")
+            if (question.as_deref() == Some("") || took)
                 && let Some((_, at)) = self.advertised(v)
             {
                 // "how much?" is for whoever advertised last, and each time it may be about another ad.

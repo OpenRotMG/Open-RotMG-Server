@@ -94,6 +94,59 @@ pub(in crate::bots) fn price_question(text: &str, c: &Content) -> Option<String>
     Some(goods.into())
 }
 
+/// What someone answers to this player's ad in ordinary words, "ill take it", "k ill buy ur dhide" or "i got 2 spd",
+/// as the offer it is. A price of their own stays theirs, to be haggled over.
+pub(super) fn takes(text: &str, [give, want]: &[Goods; 2], c: &Content) -> Option<Advertisement> {
+    let text = crate::content::item_values::plain_name(text);
+    let after = |words: &[&str], text: &str| {
+        let hit = words
+            .iter()
+            .find(|w| text == **w || text.starts_with(&format!("{w} ")))?;
+        Some(text[hit.len()..].trim_start().to_owned())
+    };
+    let text = after(&["ok", "k", "ya", "yes", "sure"], &text).unwrap_or(text);
+    if ["deal", "sold"].contains(&text.as_str()) {
+        return Some(Advertisement::Quote([want.clone(), give.clone()]));
+    }
+    let goods = after(
+        &[
+            "ill take",
+            "ill buy",
+            "i take",
+            "i buy",
+            "i want",
+            "can i buy",
+            "can i get",
+            "i got",
+            "i have",
+            "ill give",
+            "ill pay",
+        ],
+        &text,
+    )?;
+    let goods = after(&["u"], &goods).unwrap_or(goods);
+    let (goods, price) = goods.split_once(" for ").unwrap_or((&goods, ""));
+    let goods = after(&["ur", "the", "that", "one", "it"], goods).unwrap_or(goods.into());
+    let same = |text: &str| match text {
+        "" | "it" | "that" | "one" => None,
+        text => Some(parse_goods(text, c)),
+    };
+    let (goods, price) = (same(&goods), same(price));
+    // "ill give u 1 spd for dhide" names the price first.
+    let (goods, price) = if goods
+        .as_ref()
+        .is_some_and(|g| g.as_ref().is_some_and(|g| g.kind == want.kind))
+    {
+        (price, goods)
+    } else {
+        (goods, price)
+    };
+    let price = price.unwrap_or_else(|| Some(want.clone()))?;
+    let goods = goods.unwrap_or_else(|| Some(give.clone()))?;
+    (goods.kind == give.kind && price.kind == want.kind)
+        .then_some(Advertisement::Quote([price, goods]))
+}
+
 /// The price in "wtb ? for 1 spd", an offer whose goods nobody could tell.
 pub(super) fn open_price(text: &str, c: &Content) -> Option<Goods> {
     let text = text.trim().to_ascii_lowercase();

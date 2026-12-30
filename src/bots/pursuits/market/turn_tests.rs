@@ -528,3 +528,45 @@ fn a_robe_is_understood_by_tier_name_and_nickname() {
         );
     }
 }
+
+/// Two traders advertise; Peer answers one of the ads the way people talk.
+#[test]
+fn an_ad_is_taken_up_in_ordinary_words() {
+    let two = Goods {
+        kind: SPEED,
+        quantity: 2,
+    };
+    for (line, expected) in [
+        ("ill take it", "deal 1 magus for 2 spd"),
+        ("deal", "deal 1 magus for 2 spd"),
+        ("k ill buy ur robe", ""),
+        ("ill buy the magus", "deal 1 magus for 2 spd"),
+        ("i got 2 spd", "deal 1 magus for 2 spd"),
+        ("ill give u 2 spd for magus", "deal 1 magus for 2 spd"),
+        // The honest no: a price of its own, not a shrug.
+        ("ill give u 1 spd for magus", "nty wts 1 magus for 2 spd"),
+        ("i got 2 def", ""),
+        ("ill take a break", ""),
+    ] {
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., DHIDE, -1), trader(12, 6., MAGUS, -1)];
+        for (_, v, _) in &mut crowd {
+            v.elapsed_ms = 100_000;
+        }
+        let ad = |kind, at| {
+            let speed = Goods {
+                kind: SPEED,
+                quantity: 1,
+            };
+            Some(([Goods { kind, quantity: 1 }, speed], at))
+        };
+        crowd[0].2.last_queued_ad = ad(DHIDE, 80_000);
+        crowd[1].2.last_queued_ad = ad(MAGUS, 97_000);
+        crowd[1].2.last_queued_ad.as_mut().unwrap().0[1] = two.clone();
+        hear(&mut crowd, &mut society, line, 10);
+        let said = told(&crowd);
+        assert_eq!(said[0], None, "{line}");
+        assert_eq!(said[1].unwrap_or_default(), expected, "{line}");
+        assert_eq!(crowd[1].2.incoming.is_some(), expected.starts_with("deal"));
+    }
+}
