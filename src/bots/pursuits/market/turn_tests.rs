@@ -483,13 +483,10 @@ fn whoever_advertised_without_a_price_names_one_when_asked_and_a_yes_closes_the_
             .to_owned();
         assert_eq!(said[1 - asked], None, "{question}: one bot answers");
         let item = ["dhide", "magus"][asked];
-        assert!(
-            line.starts_with(&format!("nty wts 1 {item} for ")),
-            "{line}"
-        );
+        assert!(line.starts_with(&format!("price 1 {item} for ")), "{line}");
         crowd[asked].2.outgoing = None;
         hear(&mut crowd, &mut society, "k", 5);
-        let deal = line.replace("nty wts", "deal");
+        let deal = line.replace("price", "deal");
         assert_eq!(told(&crowd)[asked], Some(deal.as_str()), "{question}");
         assert!(crowd[asked].2.incoming.is_some(), "the window opens");
     }

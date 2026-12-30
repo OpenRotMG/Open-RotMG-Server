@@ -135,6 +135,7 @@ pub(super) enum Intent {
     MarketBank,
     MarketFetch,
     MarketDeal,
+    MarketPrice,
     MarketAsk,
     MarketSorry,
     MarketThanks,
@@ -1059,6 +1060,7 @@ impl Brain {
             | Intent::MarketBank
             | Intent::MarketFetch
             | Intent::MarketDeal
+            | Intent::MarketPrice
             | Intent::MarketAsk
             | Intent::MarketSorry
             | Intent::MarketThanks

@@ -1374,7 +1374,12 @@ impl Market {
                     self.priced(account, v);
                 }
             }
-            self.respond(v, (peer.id, account, name), ReplyKind::Counter(counter), c)?;
+            let reply = if person && !matches!(ad, Advertisement::Quote(_)) {
+                ReplyKind::Terms(counter)
+            } else {
+                ReplyKind::Counter(counter)
+            };
+            self.respond(v, (peer.id, account, name), reply, c)?;
         }
         Ok(true)
     }

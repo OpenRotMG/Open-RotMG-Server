@@ -40,6 +40,10 @@ fn hand_written(intent: Intent) -> &'static [&'static str] {
             "{give} for {want} sure|got {give} for {want}|ya {give} for {want}",
             "ya got {give} for {want}|{give} for {want} k|got {give} for {want}",
         ],
+        Intent::MarketPrice => &[
+            "{give} for {want}|{want} for {give}",
+            "{want} for {give}|{give} for {want}",
+        ],
         Intent::MarketAsk => &[
             "what item for {want}?|which item for {want}?|{want} for what?",
             "{want} for what?|what item for {want}?|{want} for what item?",
@@ -481,6 +485,7 @@ pub(in crate::bots) fn market_wording(
         ("nty ", Intent::MarketCounter),
         ("brb vault ", Intent::MarketFetch),
         ("deal ", Intent::MarketDeal),
+        ("price ", Intent::MarketPrice),
     ]
     .into_iter()
     .find_map(|(start, intent)| Some((intent, parse_quote(line.strip_prefix(start)?, c)?)));
@@ -512,7 +517,8 @@ pub(in crate::bots) fn market_wording(
     // Keep a recognizable favorite instead of paraphrasing every answer.
     let template = templates[*[0, 0, 1, 0, 0, 2]
         .choose(&mut rand::thread_rng())
-        .context("template")?];
+        .context("template")?
+        % templates.len()];
     let give = give.strip_prefix("1 ").unwrap_or(&give);
     let text = typed(
         name,
@@ -801,6 +807,7 @@ mod tests {
     #[test]
     fn every_trader_can_say_every_market_line_and_a_counter_keeps_its_terms() {
         let c = content();
+        let goods = |text| parse_goods(text, &c).unwrap();
         for name in persona::PERSONAS.iter().map(|p| p.name) {
             for line in ["nty need 2 def", "ask 2 def", SORRY, "full inv", "ty"] {
                 let said = say(name, line, &[], &c).to_ascii_lowercase();
@@ -813,6 +820,19 @@ mod tests {
             ] {
                 let said = say(name, line, &[], &c);
                 assert!(!said.contains(['{', '}']), "{said}");
+            }
+        }
+        // Client, Dec 30 2026: "how much?" got "nah dhide for 1 spd".
+        for name in persona::PERSONAS.iter().map(|p| p.name) {
+            for _ in 0..12 {
+                let said = say(name, "price 1 gbow for 2 def", &[], &c).to_ascii_lowercase();
+                let terms = [
+                    spoken(&goods("gbow"), name, &c),
+                    spoken(&goods("2 def"), name, &c),
+                ];
+                let [gbow, price] = terms.map(Result::unwrap);
+                let known = [format!("{gbow} for {price}"), format!("{price} for {gbow}")];
+                assert!(known.contains(&said), "{said}");
             }
         }
         let message = Message {
