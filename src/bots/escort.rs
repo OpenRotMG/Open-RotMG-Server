@@ -15,6 +15,9 @@ pub(super) const HEALTH: i32 = 0xa22;
 pub(super) struct Escort {
     guest: Option<i32>,
     started: u64,
+    /// Time spent in the same world, counted until then.
+    together: u64,
+    counted: u64,
     stalled: Option<(u64, Option<Pos>)>,
     limit: Option<u8>,
     told: bool,
@@ -49,15 +52,22 @@ fn band(level: i32) -> u8 {
 impl Brain {
     pub(super) fn escort(&mut self, v: &PlayerView) -> Option<Word> {
         let now = v.elapsed_ms;
+        if self.guest_seen(v).is_some() {
+            self.escort.together += now.saturating_sub(self.escort.counted);
+        }
+        self.escort.counted = now;
         let guest = self.guest();
         if guest != self.escort.guest {
             if self.escort.guest.is_some() {
+                let finished = self.group.as_ref().is_some_and(|g| g.finished);
+                self.end_outing(v, if finished { "goal_met" } else { "left" });
                 self.calls.guest = None;
                 self.portal = None;
             }
             self.escort = Escort {
                 guest,
                 started: now,
+                counted: now,
                 ..Escort::default()
             };
         }
@@ -127,6 +137,15 @@ impl Brain {
         None
     }
 
+    /// Forgets the person this player was out with.
+    pub(super) fn end_outing(&mut self, v: &PlayerView, reason: &'static str) {
+        let escort = std::mem::take(&mut self.escort);
+        if let Some(guest) = escort.guest {
+            tracing::info!(target: crate::lag_log::OUTCOME, account=v.session.account, guest, reason,
+                seconds=(v.elapsed_ms - escort.started) / 1000, together_seconds=escort.together / 1000,
+                "outing with a person ended");
+        }
+    }
     pub(super) fn in_danger(&self) -> bool {
         self.activity == Activity::Survive
     }

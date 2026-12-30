@@ -104,7 +104,7 @@ async fn serve(args: Vec<String>, thinking: tokio::runtime::Handle) -> Result<()
     }
     let lag = lag_log::open(&state)?;
     lag_log::observe_host(state.clone())?;
-    tracing::info!(directory=%lag.display(), "lag log opened");
+    tracing::info!(target: "lag", directory=%lag.display(), revision=option_env!("GITHUB_SHA"), "lag log opened");
     validate_client_assets(&client)?;
     ensure!(
         client.join("client.swf").is_file(),

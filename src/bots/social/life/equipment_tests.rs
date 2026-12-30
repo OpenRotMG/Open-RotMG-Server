@@ -374,7 +374,12 @@ async fn equipment_consumer_types_actual_offer_and_requires_receipt_even_after_e
         .unwrap();
     crate::server::persist_trade(&s.app, plan).await.unwrap();
     let v = s.view().await;
+    let log = s.dir.join("gift.log");
+    let logs = crate::lag_log::capture(&log);
     life(&s.app, &mut s.brain, &v).await.unwrap();
+    drop(logs);
+    let logged = std::fs::read_to_string(log).unwrap();
+    assert!(logged.contains(&format!("\"kind\":{RING},\"giving\":true")));
     assert!(s.brain.mind.social.gift.is_none());
     assert_eq!(v.character.items[candidate.slot], -1);
     let recipient = s.app.world.player_view(peer).await.unwrap();

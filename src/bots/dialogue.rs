@@ -597,8 +597,7 @@ pub(super) fn supersede(pending: &mut Option<Pending>, request: &Request) -> boo
     });
     if same_speaker {
         let previous = pending.take().expect("superseded dialogue missing");
-        tracing::info!(request=%previous.id,player=request.session.1,speaker=request.speaker,
-            "bot dialogue superseded by newer message from same speaker");
+        skipped(&previous.request, Some(&previous.id), "newer_line");
     }
     same_speaker
 }
@@ -606,19 +605,33 @@ pub(super) fn supersede(pending: &mut Option<Pending>, request: &Request) -> boo
 pub(super) fn cancel(pending: &mut Option<Pending>) {
     if let Some(request) = pending.take() {
         request.task.abort();
-        tracing::info!(request=%request.id, speaker=request.request.speaker,
-            reason="session_changed", "bot dialogue canceled; pending intention not published");
+        skipped(&request.request, Some(&request.id), "session_changed");
     }
 }
 
-pub(super) fn skipped(interaction: &Request, request: Option<&str>, reason: &'static str) {
+pub(super) const WORDLESS: &str = "bot answered without words";
+/// How the answer to someone ended. Unasked lines, like an invitation, are answers to nothing.
+pub(super) fn ended(
+    interaction: &Request,
+    request: Option<&str>,
+    reason: Option<&str>,
+    how: &'static str,
+) {
     tracing::info!(
+        target: crate::lag_log::OUTCOME,
         request,
         player = interaction.session.1,
         speaker = interaction.speaker,
+        asked = interaction.payload["message"] != "",
+        whisper = interaction.whisper,
+        delay_ms = interaction.created.elapsed().as_millis() as u64,
         reason,
-        "bot dialogue interaction skipped; no generated reply"
+        "{how}"
     );
+}
+pub(super) fn skipped(interaction: &Request, request: Option<&str>, reason: &str) {
+    let how = "bot dialogue interaction skipped; no generated reply";
+    ended(interaction, request, Some(reason), how);
 }
 
 pub(super) async fn failed(
@@ -627,7 +640,6 @@ pub(super) async fn failed(
     request: &str,
     reason: &'static str,
 ) {
-    let speaker = interaction.speaker;
     if let Some(service) = &app.dialogue {
         service
             .budget
@@ -635,12 +647,8 @@ pub(super) async fn failed(
             .expect("dialogue budget poisoned")
             .last_error = Some(reason);
     }
-    tracing::error!(
-        request,
-        speaker,
-        reason,
-        "bot dialogue interaction unavailable"
-    );
+    let how = "bot dialogue interaction unavailable";
+    ended(interaction, Some(request), Some(reason), how);
 }
 fn network_error(error: reqwest::Error) -> Failure {
     if error.is_timeout() {

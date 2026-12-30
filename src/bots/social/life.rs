@@ -861,7 +861,7 @@ async fn recover_gift_receipt(
                     let named = one_in(&settled, g.account, 3);
                     brain.mind.social.speak(&settled, Thanks, &g.name, named);
                 }
-                tracing::info!(account=settled.session.account,peer=g.account,transaction=%acceptance.transaction,"gift exact transaction receipt applied once");
+                tracing::info!(target: crate::lag_log::OUTCOME, account=settled.session.account, peer=g.account, person=brain.holiday.humans.contains(&g.player), kind=g.kind, giving=g.giving, transaction=%acceptance.transaction, "gift exact transaction receipt applied once");
                 return Ok(false);
             }
         }

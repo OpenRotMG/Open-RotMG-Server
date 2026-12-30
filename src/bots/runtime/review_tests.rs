@@ -650,15 +650,13 @@ async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
         society.partner(account, view.elapsed_ms)
     };
     let log = dir.join("dropped.log");
-    let _logs = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(std::sync::Mutex::new(std::fs::File::create(&log).unwrap()))
-            .finish(),
-    );
-    let logged = |id: &str, reason: &str| {
+    let _logs = crate::lag_log::capture(&log);
+    let logged = |id: &str, how: &str| {
         let log = std::fs::read_to_string(&log).unwrap();
-        (log.lines()).any(|l| l.contains(id) && l.contains(&format!("reason=\"{reason}\"")))
+        for said in ["u ok", "whats that", "hello", "ye\"", "Peer", "Trader"] {
+            assert!(!log.contains(said), "{log}");
+        }
+        (log.lines()).any(|l| l.contains(id) && l.contains(how) && l.contains("\"asked\":true"))
     };
 
     let mut waiting = Some(say(&mut brain, &view, "Trader u ok", 5));
@@ -679,6 +677,7 @@ async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
         brain.advance_composition(&app, &view).await.unwrap();
     }
     assert!(waiting.is_none() && text_sent(&mut heard, id));
+    assert!(logged("asked 5 s ago", "bot answered aloud"));
 
     waiting = Some(say(&mut brain, &view, "whats that", 6));
     let newer = say(&mut brain, &view, "nvm that how do i heal", 0);

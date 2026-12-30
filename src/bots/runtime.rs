@@ -496,7 +496,7 @@ fn note_held(brain: &mut Brain, waiting: &Option<ReadyReply>, reason: &'static s
     let (_, reasons) = brain.held.as_mut().expect("held reply just noted");
     if !reasons.contains(&reason) {
         reasons.push(reason);
-        tracing::info!(request=%id, player=brain.session.1, speaker=request.speaker, reason, "bot reply held");
+        tracing::info!(target: crate::lag_log::OUTCOME, request=%id, player=brain.session.1, speaker=request.speaker, reason, "bot reply held");
     }
 }
 
@@ -551,7 +551,7 @@ async fn take_up(
         if !request.whisper {
             let mut society = app.society.lock().expect("adventure registry poisoned");
             if let Err(error) = dialogue::act(&mut society, brain, &mut request, &mut reply, view) {
-                tracing::info!(player=view.session.player,%error,"plain command came too late");
+                dialogue::skipped(&request, None, &error.to_string());
                 brain.give_up(&request, &mut society);
                 return Ok(());
             }
@@ -562,6 +562,8 @@ async fn take_up(
         if let Some(old) = heard.replace(request).filter(|old| old.speaker != speaker) {
             dialogue::skipped(&old, None, "someone_else_spoke");
         }
+    } else {
+        dialogue::skipped(&request, None, "disabled");
     }
     Ok(())
 }
@@ -648,20 +650,27 @@ async fn answer(
     }) && !reply.wordless()
     {
         let sent = brain.whisper(app, view, &request.name, reply.reply).await;
-        tracing::info!(request=%request_id,player=id,speaker=request.speaker,error=?sent.err(),"bot answered a private message");
+        match sent {
+            Ok(()) => {
+                let how = "bot answered a private message";
+                dialogue::ended(&request, Some(&request_id), None, how);
+            }
+            Err(error) => {
+                dialogue::skipped(&request, Some(&request_id), &error.to_string());
+            }
+        }
     }
     if let Some((mut request, mut reply, request_id)) =
         waiting.take_if(|(request, reply, _)| !request.whisper && reply.wordless())
-        && let Err(error) = {
-            let mut society = app.society.lock().expect("adventure registry poisoned");
-            dialogue::act(&mut society, brain, &mut request, &mut reply, view)
-        }
     {
-        tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published");
-        brain.give_up(
-            &request,
-            &mut app.society.lock().expect("adventure registry poisoned"),
-        );
+        let mut society = app.society.lock().expect("adventure registry poisoned");
+        match dialogue::act(&mut society, brain, &mut request, &mut reply, view) {
+            Ok(_) => dialogue::ended(&request, Some(&request_id), None, dialogue::WORDLESS),
+            Err(error) => {
+                dialogue::skipped(&request, Some(&request_id), &error.to_string());
+                brain.give_up(&request, &mut society);
+            }
+        }
     }
     if let Some((request, reply, request_id)) = waiting.take_if(|(request, _, _)| !request.whisper)
     {
@@ -707,11 +716,12 @@ async fn answer(
             }
             match result {
                 Ok(true) => {
+                    dialogue::ended(&request, Some(&request_id), None, "bot answered aloud");
                     tracing::info!(request=%request_id,player=id,speaker=request.speaker,intent=?reply.intent,text=reply.reply,"bot dialogue intention applied")
                 }
                 Ok(false) => {}
                 Err(error) if error.is::<dialogue::Obsolete>() => {
-                    tracing::info!(request=%request_id,player=id,%error,"bot dialogue canceled; pending intention not published")
+                    dialogue::skipped(&request, Some(&request_id), &error.to_string())
                 }
                 Err(error) => {
                     tracing::error!(request=%request_id,player=id,%error,"bot dialogue intention rejected");
@@ -736,16 +746,10 @@ async fn accompany_guest(app: &App, brain: &mut Brain, view: &PlayerView) -> Res
         .name
         .clone();
     if let Some(reason) = word.over {
-        tracing::info!(
-            account = view.session.account,
-            guest,
-            reason,
-            "outing with a person ended"
-        );
+        brain.end_outing(view, reason);
         let mut society = app.society.lock().expect("adventure registry poisoned");
         society.leave(guest);
         brain.group = society.group(view.session.account, view.elapsed_ms);
-        brain.escort = escort::Escort::default();
         brain.crowd.bands.guest = None;
         brain.calls.guest = None;
         brain.portal = None;
@@ -1440,6 +1444,7 @@ pub(super) async fn launch(
                     }
                     if !view.lifecycle.alive {
                         app.society.lock().expect("adventure registry poisoned").leave(account);
+                        brain.end_outing(&view, "bot_died");
                         leave_talks(&app, &mut brain, &mut heard, &mut pending, &mut ready_reply, "character died").await;
                         brain.mind.end("character died; old goal and steps invalidated");
                         brain.mind.market.finish("character_died_remaining_balance_unenforced");
@@ -1590,6 +1595,7 @@ pub(super) async fn launch(
                         match result {
                             Ok(reply) if completed.request.payload["market_translation"] == true => {
                                 completed.request.translated_offer(reply, &mut brain, &view, &app.content)?;
+                                dialogue::ended(&completed.request, Some(&completed.id), None, "bot heard a private offer");
                             }
                             Ok(mut reply) => {
                                 let mut request = completed.request.clone();
@@ -1598,10 +1604,12 @@ pub(super) async fn launch(
                                     dialogue::act(&mut app.society.lock().expect("adventure registry poisoned"), &mut brain, &mut request, &mut reply, &view)
                                 } else { Ok(true) };
                                 match settled {
-                                    Ok(true) => ready_reply = Some((request, reply, completed.id.clone())),
-                                    Ok(false) => {}
+                                    Ok(true) => if let Some((old, _, id)) = ready_reply.replace((request, reply, completed.id.clone())) {
+                                        dialogue::skipped(&old, Some(&id), "someone_else_spoke");
+                                    },
+                                    Ok(false) => dialogue::ended(&request, Some(&completed.id), None, dialogue::WORDLESS),
                                     Err(error) => {
-                                        tracing::info!(request=%completed.id,player=id,%error,"answer to an invitation came too late");
+                                        dialogue::skipped(&request, Some(&completed.id), &error.to_string());
                                         brain.give_up(&completed.request, &mut app.society.lock().expect("adventure registry poisoned"));
                                     }
                                 }

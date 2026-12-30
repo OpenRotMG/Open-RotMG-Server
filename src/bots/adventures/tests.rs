@@ -980,6 +980,95 @@ fn wanting_dexterity() -> (Content, PlayerView, Brain, Society) {
     (c, v, brain, society)
 }
 
+#[test]
+fn calls_invitations_and_outings_reach_the_small_log_without_names_or_words() {
+    let log = std::env::temp_dir().join(format!("outcomes-{}", rand::random::<u64>()));
+    let _logs = crate::lag_log::capture(&log);
+    let (c, mut v, mut brain, mut society) = wanting_dexterity();
+    brain.mind.market.people = [2].into();
+    for call in ["sprite here", "gods train"] {
+        brain.receive_call(&v, &c, 2, "Rue", "", call).unwrap();
+    }
+    let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+    let said = (0..100).find_map(|n| {
+        let no = refusals::Answer::no(0, &["maxed dex already"]);
+        (society.refusals).weigh(RUE, "sprite", (1, no), v.elapsed_ms + n * 5000);
+        (society.refusals).speak(1, v.elapsed_ms + n * 5000 + 4500, &mut rng)
+    });
+    assert!(said.is_some());
+    let to_rue = Plan::Invite {
+        peer: member(RUE),
+        purpose: Purpose::Equipment,
+    };
+    for (n, joined) in [None, Some(false), Some(true)].into_iter().enumerate() {
+        let now = v.elapsed_ms + n as u64;
+        society.apply(member(1), to_rue.clone(), false, now);
+        let Some(joined) = joined else {
+            society.expire(now + 60_000);
+            continue;
+        };
+        let offer = society.outgoing(1, now).unwrap();
+        society.apply(member(1), Plan::Answer(offer), joined, now);
+        society.leave(1);
+    }
+    brain.profile.seated = true;
+    ask(
+        Way::Named,
+        "come sprite with me",
+        (&c, &v),
+        &mut brain,
+        &mut society,
+    );
+    brain.profile.seated = false;
+    ask(
+        Way::Near,
+        "come sprite with me",
+        (&c, &v),
+        &mut brain,
+        &mut society,
+    );
+    for n in 0..5 {
+        brain.escort(&v);
+        v.elapsed_ms += 10_000;
+        if n == 2 {
+            v.player_markers.clear();
+        }
+    }
+    society.leave(1);
+    brain.group = None;
+    brain.escort(&v);
+
+    let logged = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_file(log).unwrap();
+    for word in ["Rue", "come sprite", "maxed", "trading", "Gods"] {
+        assert!(!logged.contains(word), "{word}: {logged}");
+    }
+    let rows: Vec<serde_json::Value> = (logged.lines())
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["fields"].take())
+        .collect();
+    let of = |message: &str, fact: &str| -> Vec<_> {
+        let rows = rows.iter().filter(|f| f["message"] == message);
+        rows.map(|f| f[fact].clone()).collect()
+    };
+    let calls = of("public activity call decision", "person");
+    assert!(!calls.is_empty() && calls.iter().all(|p| p == true));
+    assert_eq!(of("bot said why nobody came", "length"), [17]);
+    assert_eq!(
+        of("invitation to a person ended", "answer"),
+        ["unanswered", "declined", "accepted"]
+    );
+    assert_eq!(
+        of("bot asked along to a dungeon", "reason"),
+        [serde_json::json!("occupied"), serde_json::Value::Null]
+    );
+    let joined = "autonomous adventure joined for a person who asked";
+    assert_eq!(of(joined, "peer"), [RUE]);
+    let ended = "outing with a person ended";
+    assert_eq!(of(ended, "reason"), ["left"]);
+    assert_eq!(of(ended, "seconds"), [50]);
+    assert_eq!(of(ended, "together_seconds"), [20]);
+}
+
 /// Daniel, Dec 29 2026: "I told this bot to come sprite with me and it didn't".
 #[test]
 fn whoever_is_asked_along_to_a_dungeon_says_yes_and_goes_in() {

@@ -161,6 +161,15 @@ pub(super) struct Offer {
     pub until: u64,
     pub(super) answer_started: bool,
 }
+impl Offer {
+    /// How an invitation to a person ended; bots answer each other all the time.
+    fn ended(&self, bots: &BTreeSet<i32>, answer: &'static str) {
+        if !bots.contains(&self.to.account) {
+            tracing::info!(target: crate::lag_log::OUTCOME, account=self.from.account, person=self.to.account,
+                purpose=?self.purpose, answer, "invitation to a person ended");
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub(super) enum Plan {
     Invite { peer: Member, purpose: Purpose },
@@ -331,9 +340,12 @@ impl Society {
         self.chatter.forget(account);
     }
     pub(super) fn leave(&mut self, account: i32) {
-        self.offers
-            .retain(|o| o.from.account != account && o.to.account != account);
         let actors = &self.actors;
+        for offer in
+            (self.offers).extract_if(.., |o| [o.from.account, o.to.account].contains(&account))
+        {
+            offer.ended(actors, "withdrawn");
+        }
         for trip in &mut self.trips {
             trip.members.retain(|p| p.account != account);
             trip.guest = trip.guest.filter(|guest| *guest != account);
@@ -350,7 +362,9 @@ impl Society {
         tracing::info!(account, "autonomous adventure released");
     }
     fn expire(&mut self, now: u64) {
-        self.offers.retain(|o| o.until > now);
+        for offer in self.offers.extract_if(.., |o| o.until <= now) {
+            offer.ended(&self.actors, "unanswered");
+        }
         self.trips.retain(|t| {
             if t.until <= now {
                 tracing::info!(
@@ -451,6 +465,7 @@ impl Society {
             self.leave(bot.account);
         }
         tracing::info!(
+            target: crate::lag_log::OUTCOME,
             account = bot.account,
             peer = person.account,
             ?purpose,
@@ -665,6 +680,7 @@ impl Society {
                 self.offers.retain(|o| {
                     o.from.account != offer.from.account && o.to.account != offer.to.account
                 });
+                offer.ended(&self.actors, if joined { "accepted" } else { "declined" });
                 let guest = Some(offer.to.account).filter(|a| !self.actors.contains(a));
                 if joined {
                     tracing::info!(account=offer.from.account,peer=offer.to.account,?offer.purpose,"autonomous adventure joined");
