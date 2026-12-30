@@ -769,10 +769,17 @@ impl Brain {
         content: &Content,
         society: &mut adventures::Society,
     ) -> Result<Option<dialogue::Request>> {
-        let due = self.unanswered.take_if(|(_, _, at)| v.elapsed_ms >= *at);
-        let Some((_, packet, _)) = due else {
+        let Some(index) = self
+            .unanswered
+            .iter()
+            .position(|(_, _, at)| v.elapsed_ms >= *at)
+        else {
             return Ok(None);
         };
+        let (_, packet, _) = self.unanswered.remove(index).expect("due question");
+        if self.chatting(v.elapsed_ms) {
+            return Ok(None);
+        }
         self.hear_line(&packet, v, content, society, true)
     }
     fn hear_line(
@@ -818,11 +825,11 @@ impl Brain {
             }
             return Ok(None);
         }
-        // Someone else answered, or the one who asked took it back.
-        if humans.contains(&line.actor) {
-            self.unanswered.take_if(|(asker, ..)| {
-                *asker != line.actor || phrases::understand(&line.text) == Some(Meaning::Release)
-            });
+        if !turn && humans.contains(&line.actor) && !self.unanswered.is_empty() {
+            // Another question isn't an answer. Keep at most one per visible person.
+            let question = phrases::asks_everyone(&line.text) || line.text.ends_with('?');
+            self.unanswered
+                .retain(|(asker, ..)| question && *asker != line.actor && humans.contains(asker));
         }
         if self.hold_door(line.actor, &line.text, v, society) {
             let guest = v.player_markers.iter().find(|m| m.id == line.actor);
@@ -901,7 +908,8 @@ impl Brain {
             let wait = (distance * 150.) as u64
                 + if people { PEOPLE_FIRST } else { 0 }
                 + if able { 0 } else { ABLE_FIRST };
-            self.unanswered = Some((peer.id, packet.clone(), now + wait));
+            self.unanswered
+                .push_back((peer.id, packet.clone(), now + wait));
             return Ok(None);
         }
         // Someone talking to nobody in particular gets the closest bot free to stay, unless other people are around.

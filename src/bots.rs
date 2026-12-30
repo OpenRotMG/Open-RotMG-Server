@@ -301,8 +301,8 @@ struct Brain {
     last_tick: Option<u64>,
     decision_logged: bool,
     goal: Goal,
-    /// A question to everyone, by whom, and when this player's turn to answer comes.
-    unanswered: Option<(i32, Packet, u64)>,
+    /// Questions to everyone, by whom, and when this player's turn to answer comes.
+    unanswered: VecDeque<(i32, Packet, u64)>,
     rng: rand::rngs::StdRng,
     heading: f32,
     /// The way this farmer travels the Godlands, kept between legs and taken from those it follows.
@@ -457,7 +457,7 @@ impl Brain {
             last_tick: None,
             decision_logged: false,
             goal: Goal::Wait,
-            unanswered: None,
+            unanswered: VecDeque::new(),
             rng,
             heading,
             course: heading,

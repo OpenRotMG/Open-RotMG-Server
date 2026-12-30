@@ -474,6 +474,17 @@ fn a_question_to_everyone_gets_one_answer_from_the_nearest_unless_a_person_gives
         let taken = everyone_hears(question, Some("click a portal"), &mut bots(true));
         assert!(taken.iter().all(Option::is_none), "Jo answered");
     }
+    let taken = everyone_hears(
+        "im new, what do i do",
+        Some("how do i shoot"),
+        &mut bots(true),
+    );
+    let names = taken
+        .iter()
+        .flatten()
+        .map(|(_, r)| r.name.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(names, ["Jo", "Rue"].into(), "two questions, not an answer");
     for talk in ["did u do the homework", "wanna play together", "u coming?"] {
         let taken = everyone_hears(talk, None, &mut bots(true));
         assert!(taken.iter().all(Option::is_none), "Rue meant Jo: {talk}");
