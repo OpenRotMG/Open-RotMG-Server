@@ -6,10 +6,15 @@ const REGION: f32 = 8.;
 pub(crate) const REMEMBERED: usize = 16;
 const SPACING: f32 = 24.;
 
+/// What was seen of a Realm, by its world.
+pub(super) type Ground = (i32, BTreeMap<TilePoint, (u8, Pos)>);
+
 #[derive(Default)]
 pub(super) struct Bands {
     world: Option<i32>,
     regions: BTreeMap<TilePoint, (u8, Pos)>,
+    /// The last Realm it was in: the Nexus or a dungeon in between is no reason to forget the way. A successor is another world.
+    pub left: Option<Ground>,
     pub limit: u8,
     /// A beginner with nothing to heal itself, who should not stay where Highland monsters or gods were seen.
     pub frail: bool,
@@ -104,8 +109,11 @@ impl Bands {
     ) -> bool {
         let mut learned = false;
         if self.world != Some(v.session.world) {
+            let back = self.left.take_if(|(world, _)| *world == v.session.world);
             *self = Self {
                 world: Some(v.session.world),
+                regions: back.map(|(_, regions)| regions).unwrap_or_default(),
+                left: self.left.take(),
                 seeking: self.seeking,
                 guest: self.guest,
                 ..Self::default()
@@ -218,6 +226,11 @@ impl Bands {
             }
         }
         learned
+    }
+    pub fn leave(&mut self) -> Option<Ground> {
+        let here = self.world.filter(|_| !self.regions.is_empty());
+        here.map(|world| (world, std::mem::take(&mut self.regions)))
+            .or_else(|| self.left.take())
     }
     /// Highest band remembered around a position; `None` is unobserved ground.
     pub fn known(&self, p: Pos) -> Option<u8> {

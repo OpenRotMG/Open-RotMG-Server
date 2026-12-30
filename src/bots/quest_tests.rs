@@ -2936,3 +2936,27 @@ fn a_beginner_backing_away_from_a_pack_stays_near_its_company() {
     }
     assert!(backed > 0 && farthest < 16., "{backed} {farthest}");
 }
+
+#[test]
+fn dangerous_ground_is_remembered_across_the_nexus_until_that_realm_is_gone() {
+    let (c, mut v, mut brain) = elves(3, false, 15);
+    let (seen, mut society) = (v.position, adventures::Society::default());
+    let mut enter = |v: &PlayerView, mut from: Brain| {
+        let carried = from.pack();
+        let mut brain = Brain::new(ARCHETYPES[0], v);
+        brain.unpack(carried, false, &mut society);
+        look(&mut brain, v, &c);
+        brain
+    };
+    let realm = std::mem::replace(&mut v.session.world, -2);
+    v.map.template = Some("nexus".into());
+    v.objects.clear();
+    brain = enter(&v, brain);
+    assert!(!brain.crowd.bands.steep(seen));
+    (v.session.world, v.map.template) = (realm, Some("realm".into()));
+    brain = enter(&v, brain);
+    assert!(brain.crowd.bands.steep(seen));
+    v.session.world = realm + 1000;
+    brain = enter(&v, brain);
+    assert!(!brain.crowd.bands.steep(seen), "a successor is new ground");
+}
