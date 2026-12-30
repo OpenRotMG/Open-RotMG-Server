@@ -968,3 +968,24 @@ async fn a_bot_brings_the_gear_to_whoever_asked_for_it() {
     assert!(s.hand_over().await, "{:?}", s.brain.plan.events);
     s.close().await;
 }
+
+#[tokio::test]
+async fn a_bot_takes_the_better_gear_another_bot_offers() {
+    let mut s = Scene::new([-1; 8]).await;
+    s.offer(false).await;
+    s.app.world.clock.set_paused(false);
+    for _ in 0..600 {
+        s.both_live().await;
+        if s.brain.mind.social.gift.is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    s.app.world.clock.set_paused(true);
+    let taker = s.app.world.player_view(s.peer).await.unwrap();
+    assert!(
+        taker.character.items.contains(&RING),
+        "offered and never answered"
+    );
+    s.close().await;
+}
