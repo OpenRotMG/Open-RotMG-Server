@@ -241,7 +241,7 @@ impl Brain {
     /// In a dungeon a group without a person goes where the one who brought it together goes, wrong turns included.
     fn leader<'a>(&self, v: &'a PlayerView) -> Option<&'a crate::world::view::PlayerMarker> {
         let group = self.group.as_ref().filter(|g| !g.finished)?;
-        (Self::in_dungeon(v) && group.guest.is_none() && group.host != v.session.account)
+        (branching(v) && group.guest.is_none() && group.host != v.session.account)
             .then(|| v.player_markers.iter().find(|m| m.account == group.host))?
     }
     /// Where the person, or whoever leads, matters more than this player's own hunt.
@@ -284,7 +284,7 @@ impl Brain {
         let distance = at.distance(v.position);
         let hurt = (v.objects.iter()).any(|o| o.id == id && o.hp > 0 && o.hp * 2 < o.max_hp);
         // Below this a player needs its potions and its distance itself.
-        if hurt && leader.is_none() && s.health >= 0.65 {
+        if (hurt || branching(v)) && leader.is_none() && s.health >= 0.65 {
             let foe = (s.enemies.iter())
                 .filter(|e| e.position.distance(at) < 8. && progression::vulnerable(e))
                 .filter(|e| progression::can_fight(v, c, e))
@@ -292,7 +292,8 @@ impl Brain {
             if let Some(foe) = foe {
                 choices.push((150., Goal::Fight(foe.id), foe.position));
             }
-            if distance <= BESIDE
+            if hurt
+                && distance <= BESIDE
                 && decision.item.is_none()
                 && v.elapsed_ms >= self.escort.next_handout
                 && v.character.items[4..]
@@ -316,7 +317,7 @@ impl Brain {
             .is_some_and(|to| to.x * (at.x - v.position.x) + to.y * (at.y - v.position.y) > 0.);
         let leash = if self.goal == goal {
             crowds::FOLLOW_REACH
-        } else if dungeon && striding {
+        } else if branching(v) && striding {
             BESIDE
         } else {
             12.

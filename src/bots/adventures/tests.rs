@@ -398,11 +398,11 @@ fn partners_stay_together_and_the_outing_ends() {
 #[test]
 fn bots_in_a_dungeon_go_where_the_one_who_brought_them_goes() {
     let (c, mut v, mut brain) = out_with_rue();
-    enter(&mut v, &mut brain, 5, "snake-pit");
-    (v.map.name, v.map.allow_teleport) = ("Snake Pit".into(), false);
+    enter(&mut v, &mut brain, 5, "sprite-world");
+    (v.map.name, v.map.allow_teleport) = ("Sprite World".into(), false);
     // The boss is east, and whoever leads took the corridor west.
     let mut boss = quest_tests::fixture().1.objects.remove(0);
-    (boss.id, boss.kind, boss.position) = (9, 0x917, Pos { x: 60.5, y: 40.5 });
+    (boss.id, boss.kind, boss.position) = (9, 0xd06, Pos { x: 60.5, y: 40.5 });
     v.objects.push(boss);
     v.quest = Some(9);
     v.position = Pos { x: 40.5, y: 40.5 };

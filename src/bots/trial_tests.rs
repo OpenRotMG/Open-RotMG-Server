@@ -76,7 +76,7 @@ pub(super) struct Trial {
 // Oryx's Castle and the worlds past it, which no dungeon portal opens.
 const ENDGAME: [&str; 3] = ["oryx-castle", "oryx-chamber", "wine-cellar"];
 const LIMIT_MS: u64 = 480_000;
-const STALL_MS: u64 = 90_000;
+const STALL_MS: u64 = 60_000;
 const WARRIOR: u16 = 0x31d;
 /// The most skilled persona the live population can produce.
 const PRO: Profile = Profile {
