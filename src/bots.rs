@@ -998,8 +998,9 @@ impl Brain {
         let covered =
             |p: &TilePoint| (self.turrets.iter()).any(|t| center(*t).distance(center(*p)) < 6.5);
         let through = |p: &TilePoint| {
-            // Only an arrow makes players hurry past their minimap; without one they search it for the ways on.
-            if v.quest.is_some() && !self.noticed.contains(p) {
+            // Only an arrow makes players hurry past their minimap; without one they search it for the ways on. Lava glows.
+            if v.quest.is_some() && !self.noticed.contains(p) && !self.crossable_hazards.contains(p)
+            {
                 return Some(2);
             }
             // A turret's room, like others `turrets` remembers, is worth a long way round.
