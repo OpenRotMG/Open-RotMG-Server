@@ -420,6 +420,30 @@ fn bots_in_a_dungeon_go_where_the_one_who_brought_them_goes() {
         quest_tests::adventure(&mut brain, &v, &c).goal
     });
     assert_eq!(went, [Goal::Hunt(9), Goal::Hunt(9), Goal::Follow(2)]);
+
+    // Don't wait for a healthy companion to lose half their health before helping.
+    let mut foe = quest_tests::fixture().1.objects.remove(0);
+    (foe.id, foe.kind, foe.position) = (8, 0x225, center((36, 40)));
+    v.objects.push(foe);
+    stand(&mut v, center((35, 40)));
+    assert_eq!(
+        quest_tests::adventure(&mut brain, &v, &c).goal,
+        Goal::Fight(8)
+    );
+}
+
+#[test]
+fn only_sprite_world_and_undead_lair_use_the_shorter_look_ahead() {
+    let (_, mut v) = quest_tests::fixture();
+    let mut changed = vec![];
+    for (_, dungeon, _, _) in crate::dungeon::DUNGEONS {
+        v.map.template = Some(dungeon.into());
+        let b = Brain::new(ARCHETYPES[1], &v);
+        if b.noticed.is_some() {
+            changed.push(dungeon);
+        }
+    }
+    assert_eq!(changed, ["sprite-world", "undead-lair"]);
 }
 
 fn out_with_rue() -> (Content, PlayerView, Brain) {

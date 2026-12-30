@@ -412,19 +412,11 @@ pub(super) fn run(case: Case, profile: Profile, limit_ms: u64) -> Trial {
                 .iter()
                 .filter(|o| content.objects[&o.kind].enemy && o.position.distance(p.pos) < 12.)
                 .count();
-            let target = match last {
-                Goal::Hunt(id) | Goal::Fight(id) => world.entities.get(&id),
-                _ => None,
-            }
-            .map(|e| {
-                let name = &content.objects[&e.kind].name;
-                format!("{name} {} at {:.1}", e.hp, e.pos.distance(p.pos))
-            });
             trace.push((
                 world.now,
                 p.pos,
                 format!(
-                    "{last:?} {target:?} air {} near {near} route {:.0} mp {} pots {potions_left} boss {}",
+                    "{last:?} air {} near {near} route {:.0} mp {} pots {potions_left} boss {}",
                     seen.character.oxygen,
                     route_at(p.pos),
                     p.character.mp,

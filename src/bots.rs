@@ -588,7 +588,7 @@ impl Brain {
         let here = crate::dungeon::DUNGEONS
             .iter()
             .position(|d| Some(d.1) == v.map.template.as_deref());
-        let clears = here.map_or(0, |i| v.character.clears[i].min(6)) as i32;
+        let clears = v.character.clears[here.expect("branching dungeon missing")].min(6) as i32;
         let reading = SCREEN + (REVEALED - SCREEN) * self.profile.stars / 65 + clears;
         reading.min(REVEALED) as i16
     }
@@ -999,11 +999,8 @@ impl Brain {
         let covered =
             |p: &TilePoint| (self.turrets.iter()).any(|t| center(*t).distance(center(*p)) < 6.5);
         let through = |p: &TilePoint| {
-            // Only an arrow makes players hurry past their minimap; without one they search it for the ways on. Lava glows.
-            if v.quest.is_some()
-                && self.noticed.as_ref().is_some_and(|map| !map.contains(p))
-                && !self.crossable_hazards.contains(p)
-            {
+            // Without an arrow, look over the whole minimap for any path out.
+            if v.quest.is_some() && self.noticed.as_ref().is_some_and(|map| !map.contains(p)) {
                 return Some(2);
             }
             // A turret's room, like others `turrets` remembers, is worth a long way round.
@@ -3951,7 +3948,7 @@ impl Brain {
 fn branching(v: &PlayerView) -> bool {
     matches!(
         v.map.template.as_deref(),
-        Some("sprite-world" | "undead-lair" | "abyss-of-demons" | "forbidden-jungle")
+        Some("sprite-world" | "undead-lair")
     )
 }
 fn angle(a: Pos, b: Pos) -> f32 {
