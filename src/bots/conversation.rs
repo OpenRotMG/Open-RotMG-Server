@@ -525,10 +525,18 @@ impl Brain {
         let lines = lines.map(|(_, line)| line.as_str());
         let who = (peer.name.as_str(), peer.class);
         facts += &lore::facts(lines, who, v, content, &self.mind.market)?;
-        if !private && let Some(why) = self.tied(v, &peer.name) {
-            facts += &format!(
-                "You can't go with anyone or wait for anyone now, because {why}. If they want that, decline and tell them why.\n"
-            );
+        if !private {
+            // Play test, Dec 27 2026: an idle bot was "busy with this quest" three times in a row.
+            facts += &match self.tied(v, &peer.name) {
+                Some(why) => format!(
+                    "You can't go with anyone or wait for anyone now, because {why}. If they want that, decline and tell them why.\n"
+                ),
+                None if allowed.contains(&Intent::Follow) => format!(
+                    "Nothing keeps you from going with {} or waiting, so don't say you are busy.\n",
+                    peer.name
+                ),
+                None => String::new(),
+            };
         }
         let choices = allowed
             .iter()
@@ -1018,10 +1026,13 @@ impl Brain {
                 answers(Intent::Join, Meaning::Accept)
             };
             Some(self.reply(Intent::Talk, line))
-        } else if elsewhere.is_some() {
+        } else if let Some(purpose) = elsewhere {
             allowed.retain(|i| *i != Intent::Join);
-            *extra.get_or_insert_default() +=
-                "They want to do something else, but one of you is too weak for that.\n";
+            let why = purpose.obstacle(v, content, peer);
+            *extra.get_or_insert_default() += &format!(
+                "They want to do something else. You won't, because {}. Tell them why.\n",
+                why.context("refused a plan without a reason")?
+            );
             None
         } else {
             let around = (v, content, (account, peer.name.as_str()));
@@ -1427,8 +1438,9 @@ mod tests {
             let mut brain = Brain::new(ARCHETYPES[0], v);
             change(&mut brain);
             let peer = Peer::seen(&v.objects[0]).unwrap();
+            let choices = brain.dialogue_allowed(v, "Rue");
             let scene = brain
-                .scene(v, &c, &peer, &[], &[], Audience::Public(None))
+                .scene(v, &c, &peer, &[], &choices, Audience::Public(None))
                 .unwrap();
             let free = brain
                 .dialogue_allowed(v, "Rue")
@@ -1439,6 +1451,7 @@ mod tests {
                 why.to_owned()
             });
             assert_eq!(free, why.is_none(), "{facts}");
+            assert_eq!(free, facts.contains("don't say you are busy"), "{facts}");
             let allowed = brain.dialogue_allowed(v, "Rue");
             let answer = brain.plain_answer("wait", (v, &c, (50, "Rue")), &allowed, &[]);
             let answer = answer.unwrap().unwrap();

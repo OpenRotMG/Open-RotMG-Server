@@ -505,6 +505,29 @@ fn a_request_to_everyone_goes_to_someone_who_can_say_yes() {
 }
 
 #[test]
+fn another_plan_is_refused_for_the_reason_it_fails() {
+    for (hurt, level, why) in [
+        (true, 20, "because Rue is hurt"),
+        (false, 5, "because Rue is not strong enough for that"),
+    ] {
+        let (c, mut v, mut brain, mut society) = scene();
+        v.character.level = 12;
+        v.objects[0].level = Some(5);
+        let plan = invitation(&brain, &v, &c, &mut society).unwrap();
+        society.apply(member(1), plan, false, v.elapsed_ms);
+        brain.offered = society.outgoing(1, v.elapsed_ms);
+        v.character.level = 20;
+        v.objects[0].level = Some(level);
+        if hurt {
+            v.objects[0].hp = 100;
+        }
+        let request = hear(&mut brain, &v, &c, &mut society, "nah lets do gods");
+        assert!(request.answer.is_none());
+        assert!(facts(&request).contains(why), "{}", facts(&request));
+    }
+}
+
+#[test]
 fn partners_walk_to_the_portal_together() {
     let (c, mut v, mut brain) = out_with_rue();
     enter(&mut v, &mut brain, NEXUS, "nexus");
