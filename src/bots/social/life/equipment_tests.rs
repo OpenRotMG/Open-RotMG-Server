@@ -281,6 +281,11 @@ impl Scene {
             self.pump().await;
             while self.peer_output.try_recv().is_ok() {}
             let v = self.view().await;
+            // A slow machine may not have finished the next tick yet.
+            if self.brain.last_tick.is_some_and(|last| v.tick <= last) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                continue;
+            }
             let social = &self.brain.mind.social;
             let Some(gift) = social.gift.clone() else {
                 break;
