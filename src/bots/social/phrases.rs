@@ -601,6 +601,21 @@ pub(in crate::bots) fn asks_gear(text: &str) -> bool {
         && line.split(' ').any(gear)
         && (!line.contains(" for ") || line.contains(" for me"))
 }
+/// Meant for whoever is around and can help, not for one player: "any1 wanna play", "im new what do i do".
+pub(in crate::bots) fn asks_everyone(text: &str) -> bool {
+    match understand(text) {
+        Some(AnyoneReal) => return true,
+        // "any free armor?" reads like an offer.
+        None | Some(OfferItem) => {}
+        Some(_) => return false,
+    }
+    let line = format!(" {} ", plain(text));
+    let has = |words: &str| words.split('|').any(|w| line.contains(&format!(" {w} ")));
+    has("any1|every1|guys|yall")
+        || !has("u|ur") && (asks_gear(text) || has(HELP) || crate::bots::lore::asks(text))
+}
+const HELP: &str = "how do i|how to|how can i|what do i|wat do i|what should i|where do i|where can i|where should i|\
+    which portal|who knows|im new";
 const BEGGING: &str = "any1 got|any1 give|can any1 give|can i got|could i got|can u give|could u give|give me|gimme|need|\
     i need|u got free|do u got free";
 const GEAR: &str = "gear stuff armor armour weapon weapons item items equip equips robe staff wand sword bow dagger ring";

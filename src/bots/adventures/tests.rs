@@ -401,6 +401,109 @@ fn whoever_may_not_come_along_is_told_the_true_reason() {
     }
 }
 
+/// Rue asks everyone; what each bot then does by itself, looking every tenth of a second. Jo stands beside her.
+fn everyone_hears(
+    text: &str,
+    jo: Option<&str>,
+    bots: &mut [(Content, PlayerView, Brain)],
+) -> Vec<Option<(u64, dialogue::Request)>> {
+    let mut society = Society::default();
+    society.actors.extend([1, 9]);
+    let mut lines = vec![(0, 2, "Rue", text)];
+    lines.extend(jo.map(|line| (2000, 3, "Jo", line)));
+    let mut taken: Vec<_> = bots.iter().map(|_| None).collect();
+    for ms in (0..12_000).step_by(100) {
+        for (n, (c, v, brain)) in bots.iter_mut().enumerate() {
+            for (_, id, name, line) in lines.iter().filter(|(at, ..)| *at == ms) {
+                let mut out = wire::Writer::new();
+                out.utf(name).i32(*id).i32(0).u8(5).utf("");
+                out.utf(line).utf("");
+                let packet = Packet {
+                    id: wire::TEXT,
+                    body: out.0,
+                };
+                let at_once = brain.dialogue_request(&packet, v, c, &mut society);
+                assert!(at_once.unwrap().is_none(), "{line}");
+            }
+            v.elapsed_ms += 100;
+            if let Some(request) = brain.answer_everyone(v, c, &mut society).unwrap() {
+                taken[n] = Some((ms, request));
+            }
+        }
+    }
+    taken
+}
+/// A bot `away` tiles east of Rue, who has Jo beside her or not.
+fn onlooker(account: i32, away: f32, jo: bool) -> (Content, PlayerView, Brain) {
+    let (c, mut v, mut brain, _) = scene();
+    (v.session.account, v.session.player) = (account, 100 + account);
+    brain.mind.account = account;
+    brain.mind.market.name = format!("Bot{account}");
+    let rue = v.objects[0].position;
+    v.position = Pos {
+        x: rue.x + away,
+        y: rue.y,
+    };
+    if jo {
+        let mut o = quest_tests::fixture().1.objects.remove(0);
+        (o.id, o.account, o.name) = (3, Some(60), "Jo".into());
+        o.position = Pos {
+            x: rue.x - 1.,
+            y: rue.y,
+        };
+        v.objects.push(o);
+        brain.holiday.humans.insert(3);
+    }
+    (c, v, brain)
+}
+
+#[test]
+fn a_question_to_everyone_gets_one_answer_from_the_nearest_unless_a_person_gives_it() {
+    let bots = |jo| [onlooker(1, 7., jo), onlooker(9, 3., jo)];
+    for question in ["im new, what do i do", "anyone know how to get def?"] {
+        let taken = everyone_hears(question, None, &mut bots(false));
+        assert!(taken[0].is_none(), "{question}");
+        let (at, request) = taken[1].as_ref().expect(question);
+        assert!(*at < 1000 && request.answer.is_none(), "{question}");
+
+        let taken = everyone_hears(question, None, &mut bots(true));
+        assert!(taken[0].is_none(), "{question}");
+        let (at, _) = taken[1].as_ref().expect("Jo says nothing");
+        assert!(*at >= 5000, "Jo gets time to answer: {at}");
+
+        let taken = everyone_hears(question, Some("click a portal"), &mut bots(true));
+        assert!(taken.iter().all(Option::is_none), "Jo answered");
+    }
+    for talk in ["did u do the homework", "wanna play together", "u coming?"] {
+        let taken = everyone_hears(talk, None, &mut bots(true));
+        assert!(taken.iter().all(Option::is_none), "Rue meant Jo: {talk}");
+    }
+}
+
+#[test]
+fn a_request_to_everyone_goes_to_someone_who_can_say_yes() {
+    let trader = |account, away| {
+        let mut bot = onlooker(account, away, false);
+        bot.2.profile.seated = true;
+        bot
+    };
+    let line = "any1 wanna play together";
+    let mut bots = [trader(1, 1.), onlooker(9, 6., false)];
+    let mut taken = everyone_hears(line, None, &mut bots);
+    assert!(taken[0].is_none(), "the trader leaves it to others");
+    let (_, request) = taken[1].take().expect("someone comes along");
+    assert_eq!(request.answer.unwrap().intent, Intent::Talk);
+    assert!(
+        request.payload["allowed_intents"]
+            .to_string()
+            .contains("follow")
+    );
+
+    let mut taken = everyone_hears(line, None, &mut [trader(1, 1.)]);
+    let (_, request) = taken[0].take().expect("nobody can, so one says so");
+    assert!(facts(&request).contains("because you are trading here"));
+}
+
 #[test]
 fn partners_walk_to_the_portal_together() {
     let (c, mut v, mut brain) = out_with_rue();

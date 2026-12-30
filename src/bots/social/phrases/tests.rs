@@ -214,3 +214,24 @@ fn begging_for_gear_is_told_from_trading_and_talk() {
         assert_eq!(asks_gear(text), begs, "{text}");
     }
 }
+
+#[test]
+fn a_question_to_everyone_is_told_from_talk_between_two() {
+    for (text, everyone) in [
+        ("im new, what do i do", true),
+        ("how do i get to the monsters", true),
+        ("anyone know where to go to fight stuff", true),
+        ("any free armor?", true),
+        ("where do i get def", true),
+        ("whats dhide", true),
+        ("is anyone here real?", true),
+        ("hi guys", true),
+        ("any1 got hp", false),
+        ("how do i follow u", false),
+        ("did u do the homework", false),
+        ("whats up", false),
+        ("no lol its xmas break", false),
+    ] {
+        assert_eq!(asks_everyone(text), everyone, "{text}");
+    }
+}
