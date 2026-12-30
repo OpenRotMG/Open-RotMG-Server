@@ -1685,6 +1685,48 @@ fn escape_forecast_counts_djinn_projectiles_only_once_per_player() {
 }
 
 #[test]
+fn a_crowd_is_left_before_its_next_volley_kills() {
+    // Dec 29 2026: 26 of 612 entries to an Abyss or Undead Lair ended in death, all without trying to leave.
+    for (map, template, level, brutes, hp, leaves) in [
+        ("Abyss of Demons", "abyss-of-demons", 20, 3, 300, true),
+        ("Abyss of Demons", "abyss-of-demons", 20, 1, 300, false),
+        ("Abyss of Demons", "abyss-of-demons", 20, 3, 500, false),
+        (
+            "Manor of the Immortals",
+            "manor-of-the-immortals",
+            20,
+            3,
+            300,
+            false,
+        ),
+        ("Realm", "realm", 20, 3, 300, false),
+        ("Realm", "realm", 13, 3, 300, true),
+        ("Realm", "realm", 13, 1, 300, false),
+    ] {
+        let (c, mut v) = fixture();
+        v.map.name = map.into();
+        v.map.template = Some(template.into());
+        v.character.level = level;
+        v.character.hp = hp;
+        for id in 3..3 + brutes {
+            let mut brute = fixture().1.objects.remove(0);
+            (brute.id, brute.kind, brute.position) = (id, 0x671, Pos { x: 11.5, y: 10.5 });
+            v.objects.push(brute);
+        }
+        let mut brain = Brain::new(ARCHETYPES[1], &v);
+        brain.escort.told = true;
+        let d = brain.decide(&v, &c).unwrap();
+        assert_eq!(brain.escort.told, !leaves, "a partner is told");
+        assert_eq!(
+            matches!(d.journey, Some(Journey::Nexus)),
+            leaves,
+            "{brutes} Brutes at {hp} HP in {map}: {:?}",
+            d.goal
+        );
+    }
+}
+
+#[test]
 fn low_health_requires_an_attacker_nearby_to_use_the_reserve() {
     let (c, mut v) = fixture();
     v.quest = None;

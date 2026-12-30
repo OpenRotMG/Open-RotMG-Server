@@ -17,7 +17,8 @@ pub(super) struct Escort {
     started: u64,
     stalled: Option<(u64, Option<Pos>)>,
     limit: Option<u8>,
-    told: bool,
+    /// The partner has heard why this player is not beside it.
+    pub told: bool,
     pub died: bool,
     /// The dungeon portal they went through or stand at.
     door: Option<i32>,
@@ -116,7 +117,9 @@ impl Brain {
         if !escort.told && now - since >= if nexus { 3000 } else { LOADING_MS } {
             escort.told = true;
             return Some(Word {
-                lines: if nexus {
+                lines: if nexus && self.plan.fled(plan::now()) {
+                    &["had to nex", "nexed low hp", "almost died had to nex"]
+                } else if nexus {
                     &["k ill wait", "np ill wait", "ill wait here"]
                 } else {
                     &["where r u", "u coming?"]

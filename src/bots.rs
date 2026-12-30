@@ -2400,7 +2400,18 @@ impl Brain {
         {
             return Ok(true);
         }
-        if retreat || threatened {
+        // By the time a player is gone everyone in reach has fired again. Not everywhere: maxed bots that clear a Manor
+        // left it, because its bats look as deadly from close up as four Brutes.
+        let crowd = if match v.map.template.as_deref() {
+            Some("abyss-of-demons" | "undead-lair") => Self::raiding(v),
+            Some("realm") => v.character.level < 20,
+            _ => false,
+        } {
+            (dodge::exposure(&dodge::foes(v, content, enemies), v.position) * 0.7) as i32
+        } else {
+            0
+        };
+        if retreat || threatened || crowd >= v.character.hp {
             let hp = v.character.hp;
             let reachable =
                 (enemies.iter()).any(|e| e.position.distance(v.position) < cellar::retreat(e));
@@ -2450,7 +2461,8 @@ impl Brain {
                 (s.hit * if dungeon { 1 } else { 2 }).max(v.bot_damage_3s as i32 / 4 - incoming)
             } else {
                 0
-            };
+            }
+            .max(crowd - incoming);
             let risk = incoming + reserve;
             let urgent = risk >= hp;
             if urgent && !retreat {
@@ -2491,6 +2503,8 @@ impl Brain {
                 } else if urgent && hp + healing <= risk {
                     Some(if incoming >= hp {
                         "lethal_volley"
+                    } else if crowd == risk {
+                        "crowd"
                     } else if incoming > 0 {
                         "volley_margin"
                     } else {
@@ -2519,6 +2533,7 @@ impl Brain {
                     hp = v.character.hp,
                     max_hp = v.character.stats[0],
                     incoming,
+                    crowd,
                     threats = ?combat::forecast_threats(v, content),
                     damage_taken_3s = v.bot_damage_3s,
                     hit = s.hit,
@@ -2529,6 +2544,7 @@ impl Brain {
                 );
                 self.plan
                     .record(plan::now(), plan::Kind::Escape, None, reason.into());
+                self.escort.told = false;
                 decision.journey = Some(Journey::Nexus);
                 return Ok(true);
             }

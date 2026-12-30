@@ -423,8 +423,11 @@ fn enter(v: &mut PlayerView, brain: &mut Brain, world: i32, template: &str) {
 
 #[test]
 fn a_trade_or_a_vault_visit_is_waited_for_two_minutes_with_one_word() {
-    for gone in [false, true] {
+    for (gone, fled) in [(false, false), (true, false), (true, true)] {
         let (c, mut v, mut brain) = out_with_rue();
+        if fled {
+            (brain.plan).record(plan::now(), plan::Kind::Escape, None, "crowd".into());
+        }
         enter(&mut v, &mut brain, NEXUS, "nexus");
         portal(&mut v, 7, 0x712, 11.5);
         v.objects[1].name = "Medusa (3/85)".into();
@@ -439,7 +442,8 @@ fn a_trade_or_a_vault_visit_is_waited_for_two_minutes_with_one_word() {
             v.elapsed_ms += 10_000;
             let word = brain.escort(&v);
             if n == 1 {
-                assert!(word.unwrap().lines.contains(&"k ill wait"));
+                let line = if fled { "had to nex" } else { "k ill wait" };
+                assert!(word.unwrap().lines.contains(&line));
             } else {
                 assert!(word.is_none(), "said it once");
             }
