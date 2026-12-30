@@ -29,13 +29,7 @@ const GHOST_SHIP: u16 = 0xe37;
 fn party(v: &PlayerView, kind: u16) -> usize {
     match kind {
         // Rarely more than three fit bots are in a Realm this empty; three of them lost nobody to it.
-        CUBE_GOD
-            if v.map
-                .heroes_left
-                .is_some_and(|left| left <= crate::world::LAST_HEROES) =>
-        {
-            3
-        }
+        CUBE_GOD if progression::dying(v) => 3,
         SKULL_SHRINE | SPHINX | PENTARACT | PENTARACT_TOWER => 4,
         CUBE_GOD => 5,
         HERMIT | LOST_LANDS => 6,

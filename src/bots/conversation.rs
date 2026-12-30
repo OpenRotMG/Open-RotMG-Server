@@ -73,7 +73,12 @@ pub(super) enum Audience {
     Private,
 }
 
-pub(super) type Carried = (plan::Plan, escort::Escort, Option<Conversation>);
+pub(super) type Carried = (
+    plan::Plan,
+    escort::Escort,
+    Option<Conversation>,
+    Option<i32>,
+);
 
 impl Conversation {
     fn add(slot: &mut Option<Self>, with: (i32, &str), own: bool, text: &str, now: u64) {
@@ -619,6 +624,7 @@ impl Brain {
             std::mem::take(&mut self.plan),
             std::mem::take(&mut self.escort),
             self.conversation.take(),
+            self.pledge,
         )
     }
     pub(super) fn unpack(
@@ -627,7 +633,7 @@ impl Brain {
         vault: bool,
         society: &mut adventures::Society,
     ) {
-        (self.plan, self.escort, self.conversation) = carried;
+        (self.plan, self.escort, self.conversation, self.pledge) = carried;
         // Nobody can be answered from inside the Vault, so until then another bot may.
         if let Some(talk) = self.conversation.as_ref().filter(|_| !vault) {
             society.resume(talk.account, self.mind.account, talk.until);

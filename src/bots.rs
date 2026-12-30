@@ -405,6 +405,8 @@ struct Brain {
     /// Last logged Realm quest and whether it was worth joining.
     quest_interest: Option<(i32, bool)>,
     rally: rally::Rally,
+    /// The entrance of the Realm whose last heroes this player means to see through.
+    pledge: Option<i32>,
     holiday: holiday::Holiday,
     last_encounter: u64,
     navigation: Option<Arc<Grid>>,
@@ -530,6 +532,7 @@ impl Brain {
             finishing_since: None,
             quest_interest: None,
             rally: rally::Rally::default(),
+            pledge: None,
             holiday: holiday::Holiday::default(),
             last_encounter: view.time_ms,
             navigation: None,
@@ -3089,7 +3092,9 @@ impl Brain {
                     matches!(portal.kind, 0x704 | 0x71d | 0x712)
                 }
                 Some("realm") if peaceful && health >= 0.75 => {
-                    if let Some(g) = &self.group {
+                    if self.pledge.is_some() && progression::dying(v) {
+                        false
+                    } else if let Some(g) = &self.group {
                         // Whoever came along for something else is not taken into a Mad Lab.
                         (portal.kind == 0x890 && g.guest.is_none()
                             || !g.finished && g.purpose.portal() == Some(portal.kind))

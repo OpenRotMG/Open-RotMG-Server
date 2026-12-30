@@ -3022,6 +3022,41 @@ fn geared_players_head_for_a_nearly_finished_realm_unless_a_train_needs_them() {
 }
 
 #[test]
+fn whoever_fled_a_dying_realm_heals_and_goes_back_even_when_nobody_new_is_spared() {
+    let (c, mut v) = fixture();
+    v.map.name = "Nexus".into();
+    v.map.template = Some("nexus".into());
+    v.quest = None;
+    v.character.level = 20;
+    let entrance = &mut v.objects[0];
+    (entrance.id, entrance.kind, entrance.usable) = (7, 0x712, true);
+    entrance.name = "Medusa (43/85)".into();
+    entrance.position = Pos { x: 14.5, y: 10.5 };
+    let realm = |portal, y, heroes_left| crate::world::view::OpenRealm {
+        portal,
+        position: Pos { x: 10.5, y },
+        sign: "Imp (5/85)".into(),
+        heroes_left,
+        spares: false,
+    };
+    let mut brain = Brain::new(ARCHETYPES[1], &v);
+    brain.pledge = Some(8);
+    let mut chooses = |mp: i32, left| {
+        v.character.mp = mp;
+        v.map.realms = vec![realm(7, 10.5, 50), realm(8, 60.5, left)];
+        let chosen = brain.realm_portal(&v, &c, &Grid::terrain(&v)).unwrap();
+        chosen.map(|p| p.0)
+    };
+    assert_eq!(chooses(10, 9), None, "still recovering");
+    assert_eq!(chooses(200, 9), Some(8));
+    assert_eq!(
+        chooses(200, 40),
+        Some(7),
+        "a fresh Realm behind the same entrance"
+    );
+}
+
+#[test]
 fn a_way_round_is_sought_to_a_last_hero_in_a_tower_nearby() {
     let (c, mut v) = hero_fixture(0x928, Pos { x: 10.5, y: 25.5 });
     v.player_markers.clear();
