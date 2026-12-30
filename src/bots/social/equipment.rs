@@ -11,6 +11,8 @@ pub(in crate::bots) struct Policy {
     pub willingness: f32,
     // The consumer retains its actual hazard, commitment and detour checks.
     pub available: bool,
+    /// Who asked for gear, wherever and however far off within earshot.
+    pub asked: Option<i32>,
     /// How much the player went through with whoever is around.
     pub bonds: BTreeMap<i32, usize>,
 }
@@ -35,6 +37,8 @@ pub(in crate::bots) struct Candidate {
     pub recipient_name: String,
     pub reason: Reason,
 }
+
+pub(in crate::bots) const EARSHOT: f32 = 12.;
 
 // Selection is not consent or settlement; all bindings and spendability must be rechecked before action.
 pub(in crate::bots) fn select(
@@ -82,16 +86,8 @@ pub(in crate::bots) fn select(
     }
     if !policy.available
         || policy.willingness < 6. && policy.bonds.is_empty()
-        || v.map.template.as_deref() != Some("realm")
-        || !v.lifecycle.alive
-        || v.lifecycle.busy
-        || v.lifecycle.death_pending
-        || v.lifecycle.departing
-        || v.lifecycle.quarantined
-        || !matches!(v.lifecycle.output, OutputState::Live)
-        || v.character.hp <= 0
-        || v.character.hp * 4 < v.character.stats[0] * 3
-        || v.character.conditions != 0
+        || policy.asked.is_none() && v.map.template.as_deref() != Some("realm")
+        || !steady(v)
     {
         return Ok(None);
     }
@@ -113,7 +109,9 @@ pub(in crate::bots) fn select(
             };
             let bond = policy.bonds.get(&account).copied().unwrap_or(0);
             let distance = v.position.distance(peer.position);
-            if policy.willingness + (bond as f32) < 6.
+            let reach = if policy.asked.is_some() { EARSHOT } else { 2. };
+            if policy.asked.is_some_and(|asker| asker != account)
+                || policy.willingness + (bond as f32) < 6.
                 || best.as_ref().is_some_and(|(known, _)| *known >= bond)
                 || peer.id <= 0
                 || peer.id == v.session.player
@@ -123,7 +121,7 @@ pub(in crate::bots) fn select(
                 || peer.name.len() > 16
                 || peer.equipped.len() != 4
                 || !distance.is_finite()
-                || distance >= 2.
+                || distance >= reach
                 || v.objects
                     .iter()
                     .filter(|o| {
@@ -183,6 +181,19 @@ pub(in crate::bots) fn select(
         }
     }
     Ok(best.map(|(_, candidate)| candidate))
+}
+
+/// Fit to stand still for a gift.
+pub(in crate::bots) fn steady(v: &PlayerView) -> bool {
+    v.lifecycle.alive
+        && !v.lifecycle.busy
+        && !v.lifecycle.death_pending
+        && !v.lifecycle.departing
+        && !v.lifecycle.quarantined
+        && matches!(v.lifecycle.output, OutputState::Live)
+        && v.character.hp > 0
+        && v.character.hp * 4 >= v.character.stats[0] * 3
+        && v.character.conditions == 0
 }
 
 fn eligible(item: &Object) -> bool {

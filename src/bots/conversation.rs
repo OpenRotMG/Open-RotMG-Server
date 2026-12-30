@@ -55,7 +55,7 @@ come help with this boss / follow: omw
 hold on / wait: k
 stop following me / stop: fine
 ok bye / stop: cya
-gimme some free stuff / decline: nah earn it lol
+gimme some free stuff (you carry nothing spare) / decline: got nothin for u sry
 wait for me (you are playing with Pip) / decline: cant im with pip"#;
 
 /// The exchange this player is having with one person, by what was really said aloud.
@@ -915,6 +915,20 @@ impl Brain {
                 Err(why) => {
                     refusal = Some(format!(
                         "{} wants to come along or play together. You won't, because {why}. Decline and tell them why.\n",
+                        peer.name
+                    ));
+                }
+            }
+        }
+        if phrases::asks_gear(&words) {
+            match self.gear_for(v, content, account)? {
+                Ok(candidate) => {
+                    self.mind.social.give_asked(v, content, candidate)?;
+                    return Ok(None);
+                }
+                Err(why) => {
+                    refusal = Some(format!(
+                        "{} asks for gear. You give none, because {why}. Decline and tell them why.\n",
                         peer.name
                     ));
                 }
