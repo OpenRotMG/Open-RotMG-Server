@@ -27,6 +27,15 @@ impl Purpose {
         }
     }
     /// The plan and the reason for it, for "why?".
+    /// What two of them do for what one of them needs, "a cloak".
+    pub(super) fn towards(self, wish: &str) -> String {
+        match self {
+            Self::Godlands => format!(
+                "farm gods in the Godlands together, because the potions gods drop would pay for {wish}"
+            ),
+            _ => format!("hunt together in easy places until you find {wish}"),
+        }
+    }
     pub(super) fn describe(self, c: &Content) -> String {
         match self {
             Self::Equipment => "look for better gear together, because yours is bad".into(),
@@ -130,6 +139,8 @@ pub(super) struct Adventure {
     pub host: i32,
     /// How often members looked around on the way, and how often they saw everyone.
     pub looks: (u64, u64),
+    /// Who needs what from this outing.
+    pub wish: Option<(i32, String)>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -153,6 +164,7 @@ impl Adventure {
             reason,
             looks,
             together_percent = together * 100 / looks.max(1),
+            wish = ?self.wish,
             "autonomous adventure ended"
         );
     }
@@ -199,6 +211,8 @@ pub(super) struct Offer {
     pub purpose: Purpose,
     pub until: u64,
     pub(super) answer_started: bool,
+    /// What the invited one just said it wants, when this is how to get it.
+    pub wish: Option<String>,
 }
 impl Offer {
     /// How an invitation to a person ended; bots answer each other all the time.
@@ -292,6 +306,15 @@ impl Society {
     }
     pub(super) fn inhabitant(&self, account: i32) -> bool {
         self.actors.contains(&account)
+    }
+    /// What this plan is an answer to.
+    pub(super) fn wish(&self, plan: &Plan, now: u64) -> Option<String> {
+        match plan {
+            Plan::Invite { peer, purpose } => (self.chatter.wish(peer.account, now))
+                .filter(|_| matches!(purpose, Purpose::Godlands | Purpose::Equipment))
+                .cloned(),
+            Plan::Answer(offer) => offer.wish.clone(),
+        }
     }
     pub(super) fn invites_person(&self, plan: &Plan) -> bool {
         matches!(plan, Plan::Invite { peer, .. } if !self.inhabitant(peer.account))
@@ -553,6 +576,7 @@ impl Society {
             until: now + 3_600_000,
             finished: false,
             looks: (0, 0),
+            wish: None,
         });
     }
     /// Takes an outing already under way somewhere else.
@@ -634,7 +658,20 @@ impl Society {
         };
         // Whatever else a farmer wants, with other bots it farms gods.
         let farmer = trip.is_none() && brain.prefers_godlands(v);
-        let shared = if farmer { Purpose::Godlands } else { purpose };
+        let wished = |a: Option<i32>| a.is_some_and(|a| self.chatter.wish(a, now).is_some());
+        let helps = trip.is_none_or(|t| t.purpose == Purpose::Godlands)
+            && Purpose::Godlands.suits(v, content)
+            && v.objects.iter().any(|p| {
+                wished(p.account)
+                    && !p.account.is_some_and(|a| self.occupied(a))
+                    && Purpose::Godlands.fits(v, p, content)
+                    && p.position.distance(v.position) <= 10.
+            });
+        let shared = if farmer || helps {
+            Purpose::Godlands
+        } else {
+            purpose
+        };
         let bots = brain.unwilling(v, shared).is_none()
             && shared.unready(v, content).is_none()
             && !self.traders.contains(&v.session.account);
@@ -650,7 +687,8 @@ impl Society {
                 p.account.is_some_and(|a| {
                     a != v.session.account
                         && !self.occupied(a)
-                        && self.cooldown.get(&a).is_none_or(|until| *until <= now)
+                        && (self.chatter.wish(a, now).is_some()
+                            || self.cooldown.get(&a).is_none_or(|until| *until <= now))
                         && (bots
                             && self.actors.contains(&a)
                             && !self.traders.contains(&a)
@@ -679,7 +717,8 @@ impl Society {
                     ^ (a as u64).wrapping_mul(2654435761)
                     ^ v.session.account as u64)
                     % 64;
-                (24 * bond + variation, std::cmp::Reverse(p.id))
+                let wishes = self.chatter.wish(a, now).is_some();
+                (wishes, 24 * bond + variation, std::cmp::Reverse(p.id))
             })
         else {
             return Ok(None);
@@ -706,19 +745,26 @@ impl Society {
             Plan::Answer(o) => o.from.account,
         };
         ensure!(
-            self.trips
-                .iter()
-                .find(|t| t.members.iter().any(|m| m.account == organizer))
-                .is_none_or(|t| !t.finished
-                    && t.guest.is_none()
-                    && t.members.len() < 6
-                    && t.purpose == purpose),
+            // Bots leave each other for a person who needs something.
+            matches!(plan, Plan::Invite { peer, .. } if !self.inhabitant(peer.account)
+                && self.chatter.wish(peer.account, now).is_some())
+                || matches!(plan, Plan::Answer(o) if !self.inhabitant(o.to.account) && o.wish.is_some())
+                || self
+                    .trips
+                    .iter()
+                    .find(|t| t.members.iter().any(|m| m.account == organizer))
+                    .is_none_or(|t| !t.finished
+                        && t.guest.is_none()
+                        && t.members.len() < 6
+                        && t.purpose == purpose),
             dialogue::Obsolete("outing_no_longer_recruiting")
         );
         match plan {
             Plan::Invite { peer, .. } => ensure!(
                 !self.occupied(peer.account)
-                    && (self.inhabitant(peer.account) || self.invitable(peer.account, now))
+                    && (self.inhabitant(peer.account)
+                        || self.invitable(peer.account, now)
+                        || self.chatter.wish(peer.account, now).is_some())
                     && !self.offers.iter().any(|o| o.until > now
                         && [o.from.account, o.to.account]
                             .iter()
@@ -754,6 +800,13 @@ impl Society {
                     *next = now + INVITE_AGAIN_MS;
                 }
                 // Bots answer at once, and whoever asked stands still until then.
+                let wish = self.wish(
+                    &Plan::Invite {
+                        peer: peer.clone(),
+                        purpose,
+                    },
+                    now,
+                );
                 let patience = if self.inhabitant(peer.account) {
                     5000
                 } else {
@@ -765,6 +818,7 @@ impl Society {
                     purpose,
                     until: now + patience,
                     answer_started: false,
+                    wish,
                 });
             }
             Plan::Answer(offer) => {
@@ -775,11 +829,20 @@ impl Society {
                 let guest = Some(offer.to.account).filter(|a| !self.actors.contains(a));
                 if joined {
                     tracing::info!(account=offer.from.account,peer=offer.to.account,?offer.purpose,"autonomous adventure joined");
-                    if guest.is_some() && offer.purpose == Purpose::Godlands {
-                        // One bot goes with the person; the others stay with the train.
+                    if guest.is_some()
+                        && (offer.purpose == Purpose::Godlands || offer.wish.is_some())
+                    {
+                        // One bot goes with the person; the others stay together.
                         self.leave(offer.from.account);
                     }
-                    let until = now + if guest.is_some() { 3_600_000 } else { 600_000 };
+                    // Potions to pay with take longer to find than ten minutes.
+                    let until = now
+                        + match (guest, &offer.wish) {
+                            (Some(_), _) => 3_600_000,
+                            (None, Some(_)) => 1_800_000,
+                            (None, None) => 600_000,
+                        };
+                    let wish = offer.wish.map(|item| (offer.to.account, item));
                     if let Some(trip) = self
                         .trips
                         .iter_mut()
@@ -789,6 +852,9 @@ impl Society {
                             // A new promise must not expire with the bots' earlier plan.
                             (trip.guest, trip.host, trip.until) =
                                 (guest, offer.from.account, until);
+                        }
+                        if wish.is_some() {
+                            (trip.wish, trip.until) = (wish, trip.until.max(until));
                         }
                         trip.members.push(offer.to);
                     } else {
@@ -800,6 +866,7 @@ impl Society {
                             finished: false,
                             guest,
                             looks: (0, 0),
+                            wish,
                         });
                     }
                 } else {
@@ -818,7 +885,7 @@ impl Society {
         plan: Plan,
         v: &PlayerView,
         c: &Content,
-    ) {
+    ) -> bool {
         let (purpose, peer) = match &plan {
             Plan::Invite { peer, purpose } => (*purpose, peer.account),
             Plan::Answer(o) => (o.purpose, o.from.account),
@@ -830,6 +897,7 @@ impl Society {
         });
         if let Err(error) = self.validate(owner.account, &plan, v.elapsed_ms) {
             tracing::info!(account = owner.account, peer, %error, "silent adventure plan obsolete");
+            return false;
         } else if refusal.is_none() || matches!(plan, Plan::Answer(_)) {
             tracing::info!(
                 account = owner.account,
@@ -840,6 +908,7 @@ impl Society {
             );
             self.apply(owner, plan, refusal.is_none(), v.elapsed_ms);
         }
+        refusal.is_none()
     }
     pub(super) fn remember(&mut self, account: i32, peer: i32, profile: &Profile) -> bool {
         // Some make friends easily and some never do.
@@ -1093,6 +1162,29 @@ impl Brain {
             errand.then_some("on_an_errand")
         }
     }
+    /// How this player would get `p` what they need, if it goes with them.
+    pub(super) fn earns_with(
+        &self,
+        v: &PlayerView,
+        c: &Content,
+        p: &VisibleObject,
+        society: &Society,
+    ) -> Option<Purpose> {
+        let gods = Purpose::Godlands;
+        let purpose = if p.level? < 20 {
+            Purpose::Equipment
+        } else {
+            gods
+        };
+        let free = !self.profile.seated
+            && self.agreement.is_none()
+            && self.guest().is_none()
+            && self.unwilling(v, gods).is_none()
+            && purpose.unready(v, c).is_none()
+            && purpose.fits(v, p, c)
+            && p.account.is_some_and(|a| !society.occupied(a));
+        free.then_some(purpose)
+    }
     pub(super) fn outing(&self) -> Option<&Adventure> {
         self.group.as_ref().filter(|g| !g.finished)
     }
@@ -1149,6 +1241,7 @@ impl Brain {
         v: &PlayerView,
         content: &Content,
         friend: bool,
+        wish: Option<&str>,
     ) -> Result<dialogue::Request> {
         let Plan::Invite { peer, purpose } = &plan else {
             anyhow::bail!("bots answer each other's invitations without words");
@@ -1161,11 +1254,28 @@ impl Brain {
         let allowed = [dialogue::Intent::Invite];
         let memories = self.memories(peer.account, friend);
         let peer_now = conversation::Peer::seen(actor)?;
-        let scene = self.scene(v, content, &peer_now, &memories, &allowed, conversation::Audience::Public(Some(format!(
-            "You want to {} and {} is right here. You have not asked yet, so nothing is agreed.\n",
-            purpose.describe(content), peer.name
-        ))))?;
-        let payload = serde_json::json!({"scene":scene,"speaker":{"name":peer.name},"allowed_intents":allowed,"automatic":true,"message":""});
+        let goal = wish.map_or_else(|| purpose.describe(content), |item| purpose.towards(item));
+        let mut plan_facts = format!(
+            "You want to {goal} and {} is right here. You have not asked yet, so nothing is agreed.\n",
+            peer.name
+        );
+        if let Some(item) = wish {
+            plan_facts += &format!(
+                "{} just said they need {item}. You have none to give. Ask them along for that and say so, in at most six words.\n",
+                peer.name
+            );
+        }
+        let scene = self.scene(
+            v,
+            content,
+            &peer_now,
+            &memories,
+            &allowed,
+            conversation::Audience::Public(Some(plan_facts)),
+        )?;
+        // Whoever asked is waiting for this; nobody waits for any other invitation.
+        let asked = wish.is_some() && self.holiday.humans.contains(&actor.id);
+        let payload = serde_json::json!({"scene":scene,"speaker":{"name":peer.name},"allowed_intents":allowed,"automatic":!asked,"message":""});
         Ok(dialogue::Request {
             speaker: actor.id,
             name: peer.name.clone(),

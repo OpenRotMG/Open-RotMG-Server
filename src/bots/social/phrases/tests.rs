@@ -213,6 +213,22 @@ fn begging_for_gear_is_told_from_trading_and_talk() {
     ] {
         assert_eq!(asks_gear(text).is_some(), begs, "{text}");
     }
+    for (text, word) in [
+        ("NEED CLOAK BETTER THAN DARKNESS!!!!", Some("a cloak")),
+        ("need a tome plz", Some("a tome")),
+        ("any free gear?", Some("better gear")),
+        ("i need better gear", Some("better gear")),
+        ("im looking for a better cloak", Some("a cloak")),
+        ("wish i had a good bow", Some("a bow")),
+        ("i have no armor", Some("armor")),
+        ("my staff sucks", Some("a staff")),
+        ("my new staff is nice", None),
+        ("looking for robe for 1 spd", None),
+        ("how do i get better gear", None),
+        ("nice cloak", None),
+    ] {
+        assert_eq!(gear_word(text).as_deref(), word, "{text}");
+    }
 }
 
 #[test]

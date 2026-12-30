@@ -16,7 +16,7 @@ const STILL_MS: u64 = 1000;
 /// How long a finished answer waits for shots to stop, by the player's `Attention`: twice that in seconds under fire.
 const DODGING: u64 = 2000;
 /// How long someone gets to answer a question or a price: to notice it, and to type a dozen words at an ordinary speed.
-const ANSWER_MS: u64 = 20_000;
+pub(super) const ANSWER_MS: u64 = 20_000;
 /// Ticks after which an unsent line is given up.
 const GIVE_UP: u64 = 800;
 
@@ -198,6 +198,7 @@ impl Brain {
             && !self.mind.market.engaged()
             && !self.mind.social.gift_active()
             && (self.composing(Source::Dialogue).is_some()
+                || v.elapsed_ms < self.telling_until
                 || self.mind.market.awaits_answer(v)
                 || asked.is_some_and(|(who, at)| v.elapsed_ms < at + ANSWER_MS && here(who)))
     }

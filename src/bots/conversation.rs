@@ -491,7 +491,10 @@ impl Brain {
             facts += &format!(
                 "Agreed: you and {} {}.\n",
                 names.join(", "),
-                group.purpose.describe(content)
+                match &group.wish {
+                    Some((_, item)) => group.purpose.towards(item),
+                    None => group.purpose.describe(content),
+                }
             );
         }
         if let Some(a) = self
@@ -653,6 +656,13 @@ impl Brain {
                      Say to everyone, in one to five words, what you would mumble about it while doing something else. No greeting, no advice.\n"
                 );
                 (told, "(You stand in the Nexus.)".into(), None)
+            }
+            chatter::Topic::Wish(item) => {
+                facts += &format!(
+                    "You are in the Nexus, where people shout what they need. You need {item} and have nothing to pay for it.\n\
+                     Shout in one to five words that you still need one. Offer nothing, promise nothing, no greeting.\n"
+                );
+                (item, "(You wait in the Nexus.)".into(), None)
             }
             chatter::Topic::News { teller, told } => {
                 let name = v.player_markers.iter().find(|m| m.account == *teller);
@@ -1036,6 +1046,7 @@ impl Brain {
         if to_all && !turn && !named && !invited && partner.is_none() && !broadcast(&line.text) {
             let able = if let Some(gear) = gear {
                 self.gear_for(v, content, account, gear)?.is_ok()
+                    || self.earns_with(v, content, peer, society).is_some()
             } else {
                 !company || society.takes_along(self, v, content, peer)?.is_ok()
             };
@@ -1127,6 +1138,8 @@ impl Brain {
             }
         }
         if let Some(gear) = gear {
+            let purpose = self.earns_with(v, content, peer, society);
+            let earn = phrases::gear_word(&words).zip(purpose).filter(|_| !invited);
             match self.gear_for(v, content, account, gear)? {
                 Ok(candidate) => {
                     self.mind.social.give_asked(v, content, candidate)?;
@@ -1135,6 +1148,27 @@ impl Brain {
                         self.plan.start(plan::now(), plan::Owner::Gift, asked);
                     }
                     return Ok(None);
+                }
+                Err(why) if earn.is_some() => {
+                    let (word, purpose) = earn.context("no item to earn")?;
+                    tracing::info!(
+                        player = v.session.player,
+                        speaker = peer.id,
+                        word,
+                        why,
+                        "asks along to earn gear"
+                    );
+                    society.chatter.wished(account, word.clone(), now);
+                    let plan = adventures::Plan::Invite {
+                        peer: adventures::Member {
+                            account,
+                            name: peer.name.clone(),
+                        },
+                        purpose,
+                    };
+                    let friend = society.friend(me, account);
+                    let request = self.adventure_request(plan, v, content, friend, Some(&word))?;
+                    return Ok(Some(request));
                 }
                 Err(why) => {
                     refusal = Some(format!(
@@ -1148,7 +1182,10 @@ impl Brain {
         let offered = society.discuss(me, account, agreed, now);
         let mut extra = None;
         let mut allowed = if let Some(o) = &offered {
-            let plan = o.purpose.describe(content);
+            let plan = match &o.wish {
+                Some(item) => o.purpose.towards(item),
+                None => o.purpose.describe(content),
+            };
             extra = Some(format!("You asked {} to {plan}.\n", peer.name));
             vec![Intent::Join, Intent::Decline, Intent::Talk]
         } else {
@@ -1634,6 +1671,7 @@ mod tests {
                     guest: None,
                     host: 1,
                     looks: (0, 0),
+                    wish: None,
                 });
             }
         };

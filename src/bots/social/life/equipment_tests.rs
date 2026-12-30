@@ -866,6 +866,8 @@ async fn equipment_native_window_without_chat_consent_is_rejected_without_drop_o
 
 fn beg(s: &mut Scene, v: &PlayerView, line: &str) -> Option<crate::bots::dialogue::Request> {
     s.brain.holiday.humans = [s.peer].into();
+    // Someone with a stand in the Nexus cannot offer to go and find it together instead.
+    s.brain.profile.seated = true;
     let packet = s.text(line, s.peer);
     let mut society = crate::bots::adventures::Society::default();
     s.brain
