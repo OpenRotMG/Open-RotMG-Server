@@ -134,7 +134,15 @@ pub(super) fn takes(text: &str, [give, want]: &[Goods; 2], c: &Content) -> Optio
         "" | "it" | "that" | "one" => None,
         text => Some(parse_goods(text, c)),
     };
-    let (goods, price) = (same(&goods), same(price));
+    // "ill take it for 2" means two of what was asked.
+    let price = match price.parse() {
+        Ok(quantity @ 1..=8) => Some(Some(Goods {
+            quantity,
+            ..want.clone()
+        })),
+        _ => same(price),
+    };
+    let (goods, price) = (same(&goods), price);
     // "ill give u 1 spd for dhide" names the price first.
     let (goods, price) = if goods
         .as_ref()
@@ -435,6 +443,11 @@ impl Market {
             let mut noes = vec![];
             for ad in call.offers.iter().filter_map(|(_, ad)| ad.as_ref()) {
                 noes.extend(self.excuse_offer(v, c, future, ad)?);
+            }
+            let about_an_ad = call.offers.iter().all(|(_, ad)| ad.is_none());
+            if about_an_ad && self.locked() && self.advertised(v).is_some() {
+                let no = ReplyKind::No("sry already trading it".into());
+                return self.respond(v, (call.peer, call.account, call.name), no, c);
             }
             // Someone who has it but not a use for the price explains it better than someone without it.
             let Some(no) = noes.into_iter().min_by_key(|(rank, _)| *rank) else {

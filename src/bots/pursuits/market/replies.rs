@@ -69,10 +69,34 @@ impl Market {
         kind: ReplyKind,
         c: &Content,
     ) -> Result<()> {
-        let message = Message {
-            text: Self::reply_text(&kind, c)?,
-            channel: Channel::Tell(peer.2.clone()),
+        let text = Self::reply_text(&kind, c)?;
+        // Bots haggle with each other where others can hear it, as in 2012, but never say the same thing twice.
+        let aloud = !self.people.contains(&peer.0)
+            && match &kind {
+                ReplyKind::Counter(_) | ReplyKind::Fetch(_) => true,
+                ReplyKind::Thanks(w) => {
+                    let who = format!("{}{}", w.transaction, v.session.account);
+                    (persona::seed(&who) >> 32).is_multiple_of(3)
+                }
+                _ => false,
+            }
+            && !self.told.0.contains(&(peer.1, text.clone()));
+        if aloud {
+            self.told.0.push_back((peer.1, text.clone()));
+            if self.told.0.len() > 16 {
+                self.told.0.pop_front();
+            }
+            if let ReplyKind::Counter(q) = &kind {
+                // A price said aloud is on offer to everyone, like an ad.
+                self.last_queued_ad = Some((q.clone(), v.elapsed_ms));
+            }
+        }
+        let channel = if aloud {
+            Channel::Local
+        } else {
+            Channel::Tell(peer.2.clone())
         };
+        let message = Message { text, channel };
         let reply_kind = match &kind {
             ReplyKind::Counter(_) => "counter",
             ReplyKind::Bank(_) => "bank",
@@ -95,7 +119,7 @@ impl Market {
             ReplyKind::Thanks(w) => Some(w.transaction.as_str()),
             _ => None,
         };
-        tracing::info!(account=v.session.account,session=?v.session,revision=v.character.inventory_revision,?peer,reply_kind,transaction,?quote,capacity=v.character.items.iter().skip(4).filter(|k| **k<0).count(),"market state-bound reply queued");
+        tracing::info!(account=v.session.account,session=?v.session,revision=v.character.inventory_revision,?peer,reply_kind,transaction,?quote,aloud,capacity=v.character.items.iter().skip(4).filter(|k| **k<0).count(),"market state-bound reply queued");
         self.reply = Some(BoundReply {
             message: message.clone(),
             kind,
@@ -140,7 +164,7 @@ impl Market {
                 && !r.peer.2.is_empty()
                 && r.peer.2.len() <= 16
                 && r.peer.2.bytes().all(|b| b.is_ascii_alphanumeric())
-                && message.channel == Channel::Tell(r.peer.2.clone())
+                && [Channel::Local, Channel::Tell(r.peer.2.clone())].contains(&message.channel)
                 && message.text == Self::reply_text(&r.kind, c)?,
             "invalid bound market reply intent"
         );
