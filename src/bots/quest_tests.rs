@@ -1685,25 +1685,28 @@ fn escape_forecast_counts_djinn_projectiles_only_once_per_player() {
 }
 
 #[test]
-fn a_crowd_in_a_dungeon_is_left_before_its_next_volley_kills() {
+fn a_crowd_is_left_before_its_next_volley_kills() {
     // Dec 29 2026: 26 of 612 entries to an Abyss or Undead Lair ended in death, all without trying to leave.
-    for (map, template, brutes, hp, leaves) in [
-        ("Abyss of Demons", "abyss-of-demons", 3, 300, true),
-        ("Abyss of Demons", "abyss-of-demons", 1, 300, false),
-        ("Abyss of Demons", "abyss-of-demons", 3, 500, false),
+    for (map, template, level, brutes, hp, leaves) in [
+        ("Abyss of Demons", "abyss-of-demons", 20, 3, 300, true),
+        ("Abyss of Demons", "abyss-of-demons", 20, 1, 300, false),
+        ("Abyss of Demons", "abyss-of-demons", 20, 3, 500, false),
         (
             "Manor of the Immortals",
             "manor-of-the-immortals",
+            20,
             3,
             300,
             false,
         ),
-        ("Realm", "realm", 3, 300, false),
+        ("Realm", "realm", 20, 3, 300, false),
+        ("Realm", "realm", 13, 3, 300, true),
+        ("Realm", "realm", 13, 1, 300, false),
     ] {
         let (c, mut v) = fixture();
         v.map.name = map.into();
         v.map.template = Some(template.into());
-        v.character.level = 20;
+        v.character.level = level;
         v.character.hp = hp;
         for id in 3..3 + brutes {
             let mut brute = fixture().1.objects.remove(0);

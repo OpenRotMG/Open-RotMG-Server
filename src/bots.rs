@@ -2402,11 +2402,11 @@ impl Brain {
         }
         // By the time a player is gone everyone in reach has fired again. Not everywhere: maxed bots that clear a Manor
         // left it, because its bats look as deadly from close up as four Brutes.
-        let crowd = if Self::raiding(v)
-            && matches!(
-                v.map.template.as_deref(),
-                Some("abyss-of-demons" | "undead-lair")
-            ) {
+        let crowd = if match v.map.template.as_deref() {
+            Some("abyss-of-demons" | "undead-lair") => Self::raiding(v),
+            Some("realm") => v.character.level < 20,
+            _ => false,
+        } {
             (dodge::exposure(&dodge::foes(v, content, enemies), v.position) * 0.7) as i32
         } else {
             0
