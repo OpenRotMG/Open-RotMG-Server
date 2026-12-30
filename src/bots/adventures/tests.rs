@@ -303,6 +303,128 @@ fn a_yes_on_an_old_outing_gets_the_full_wait_and_a_bye_at_the_door_ends_it() {
 }
 
 #[test]
+fn whoever_asks_to_come_along_is_taken_along() {
+    for line in [
+        "can i come",
+        "can i follow u?",
+        "wanna play together",
+        "yo can i come with u pls",
+        "can u help me lvl up",
+    ] {
+        let (c, mut v, mut brain, mut society) = scene();
+        v.character.base_stats[4] = 10;
+        let line = &format!("{} {line}", brain.profile.name);
+        let request = hear(&mut brain, &v, &c, &mut society, line);
+        assert_eq!(
+            settle(&mut brain, &v, &mut society, request),
+            Intent::Join,
+            "{line}"
+        );
+        assert_eq!(brain.guest(), Some(RUE), "{line}");
+        assert_eq!(brain.seeking(&v), Some(0x718), "its own plan stands");
+        stand(&mut v, Pos { x: 40.5, y: 10.5 });
+        v.map.allow_teleport = false;
+        let goal = quest_tests::adventure(&mut brain, &v, &c).goal;
+        assert_eq!(goal, Goal::Follow(2), "a yes is meant: {line}");
+        v.objects[0].position.x = 12.5;
+        let again = hear(&mut brain, &v, &c, &mut society, line);
+        assert_eq!(settle(&mut brain, &v, &mut society, again), Intent::Talk);
+    }
+
+    // A party of bots takes a person in as well.
+    let (c, v, mut brain, mut society) = scene();
+    society.actors.insert(9);
+    let party = Offer {
+        from: member(1),
+        to: member(9),
+        purpose: Purpose::Equipment,
+        until: u64::MAX,
+        answer_started: false,
+    };
+    society.apply(member(1), Plan::Answer(party), true, v.elapsed_ms);
+    brain.group = society.group(1, v.elapsed_ms);
+    let line = format!("{} can i come", brain.profile.name);
+    let request = hear(&mut brain, &v, &c, &mut society, &line);
+    assert_eq!(settle(&mut brain, &v, &mut society, request), Intent::Join);
+    assert_eq!(brain.group.unwrap().members.len(), 3);
+}
+
+#[test]
+fn whoever_may_not_come_along_is_told_the_true_reason() {
+    type Change = fn(&mut PlayerView, &mut Brain, &mut Society);
+    let cases: [(Change, &str); 4] = [
+        (
+            |v, _, _| v.objects[0].level = Some(3),
+            "because Rue is not strong enough for that: you want to farm gods",
+        ),
+        (
+            |v, _, _| v.objects[0].hp = 100,
+            "because Rue is hurt: you want to farm gods",
+        ),
+        (
+            |_, brain, _| brain.profile.seated = true,
+            "because you are trading here",
+        ),
+        (
+            |v, brain, society| {
+                let offer = Offer {
+                    from: member(1),
+                    to: Member {
+                        account: 60,
+                        name: "Jo".into(),
+                    },
+                    purpose: Purpose::Godlands,
+                    until: u64::MAX,
+                    answer_started: false,
+                };
+                society.apply(member(1), Plan::Answer(offer), true, v.elapsed_ms);
+                brain.group = society.group(1, v.elapsed_ms);
+            },
+            "because you are playing with Jo",
+        ),
+    ];
+    for (change, why) in cases {
+        let (c, mut v, mut brain, mut society) = scene();
+        change(&mut v, &mut brain, &mut society);
+        let line = format!("{} can i come", brain.profile.name);
+        let request = hear(&mut brain, &v, &c, &mut society, &line);
+        assert!(request.answer.is_none(), "the provider words it: {why}");
+        assert_eq!(
+            request.payload["allowed_intents"],
+            serde_json::json!(["talk", "decline"]),
+            "{why}"
+        );
+        let told = facts(&request);
+        assert!(told.contains("You won't, because"), "{told}");
+        assert!(told.contains(why), "{told}");
+        assert!(society.host(RUE).is_none() && society.offers.is_empty());
+    }
+}
+
+#[test]
+fn another_plan_is_refused_for_the_reason_it_fails() {
+    for (hurt, level, why) in [
+        (true, 20, "because Rue is hurt"),
+        (false, 5, "because Rue is not strong enough for that"),
+    ] {
+        let (c, mut v, mut brain, mut society) = scene();
+        v.character.level = 12;
+        v.objects[0].level = Some(5);
+        let plan = invitation(&brain, &v, &c, &mut society).unwrap();
+        society.apply(member(1), plan, false, v.elapsed_ms);
+        brain.offered = society.outgoing(1, v.elapsed_ms);
+        v.character.level = 20;
+        v.objects[0].level = Some(level);
+        if hurt {
+            v.objects[0].hp = 100;
+        }
+        let request = hear(&mut brain, &v, &c, &mut society, "nah lets do gods");
+        assert!(request.answer.is_none());
+        assert!(facts(&request).contains(why), "{}", facts(&request));
+    }
+}
+
+#[test]
 fn partners_walk_to_the_portal_together() {
     let (c, mut v, mut brain) = out_with_rue();
     enter(&mut v, &mut brain, NEXUS, "nexus");

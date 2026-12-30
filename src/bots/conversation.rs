@@ -1261,6 +1261,7 @@ mod tests {
                 why.to_owned()
             });
             assert_eq!(free, why.is_none(), "{facts}");
+            assert_eq!(free, facts.contains("don't say you are busy"), "{facts}");
             let allowed = brain.dialogue_allowed(v, "Rue");
             let answer = brain.plain_answer("wait", (v, &c, (50, "Rue")), &allowed, &[]);
             let answer = answer.unwrap().unwrap();
