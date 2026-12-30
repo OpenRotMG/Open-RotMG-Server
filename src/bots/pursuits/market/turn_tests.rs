@@ -684,7 +684,8 @@ fn half_the_bots_haggle_aloud_once_and_all_answer_people_in_private() {
     v.objects[0].position.x -= 15.;
     market.said_reply(&counter, v.elapsed_ms);
     let price = market.advertised(&v).expect("a price said aloud").0.clone();
-    assert_eq!(counter.text, format!("nty wts {}", terms(&price, &c)));
+    // Client, Dec 30 2026: "buying dhide" got "NO THX DHIDE FOR 1 SPD", with nothing to refuse.
+    assert_eq!(counter.text, format!("offer {}", terms(&price, &c)));
 
     market.outgoing = None;
     v.elapsed_ms += 30_000;

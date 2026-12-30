@@ -481,6 +481,17 @@ pub(in crate::bots) fn market_wording(
     if let Some(no) = line.strip_prefix("no: ") {
         return Ok(no.to_owned());
     }
+    if let Some(q) = line.strip_prefix("offer ").and_then(|s| parse_quote(s, c)) {
+        let give = spoken(&q[0], name, c)?;
+        let give = give.strip_prefix("1 ").unwrap_or(&give);
+        let opening = if habit(name, "offer") < 40 {
+            "can do "
+        } else {
+            ""
+        };
+        let said = format!("{opening}{give} for {}", spoken(&q[1], name, c)?);
+        return Ok(typed(name, said));
+    }
     let priced = [
         ("nty ", Intent::MarketCounter),
         ("brb vault ", Intent::MarketFetch),
@@ -835,6 +846,15 @@ mod tests {
                 assert!(known.contains(&said), "{said}");
             }
         }
+        let mut plain = 0;
+        for name in persona::PERSONAS.iter().map(|p| p.name) {
+            let said = say(name, "offer 1 gbow for 2 def", &[], &c).to_ascii_lowercase();
+            let offer = said.strip_prefix("can do ").unwrap_or(&said);
+            plain += usize::from(offer == said);
+            let read = parse_quote(offer, &c).unwrap_or_else(|| panic!("{said}"));
+            assert_eq!(read, [goods("gbow"), goods("2 def")], "{said}");
+        }
+        assert!((100..180).contains(&plain), "neither wears out: {plain}");
         let message = Message {
             text: "wtb life".into(),
             channel: Channel::Local,

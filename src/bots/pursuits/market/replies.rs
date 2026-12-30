@@ -6,6 +6,8 @@ pub(super) enum ReplyKind {
     Counter([Goods; 2]),
     /// Someone asked for it without naming a price, so there is nothing to refuse.
     Terms([Goods; 2]),
+    /// The same between traders, worded so that the other one reads it as an exchange.
+    Offer([Goods; 2]),
     Bank([Goods; 2]),
     Fetch([Goods; 2]),
     /// The offer is taken as it stands; the trade window follows.
@@ -57,6 +59,7 @@ impl Market {
         Ok(match kind {
             ReplyKind::Counter(q) | ReplyKind::Price(q) => format!("nty wts {}", terms(q)?),
             ReplyKind::Terms(q) => format!("price {}", terms(q)?),
+            ReplyKind::Offer(q) => format!("offer {}", terms(q)?),
             ReplyKind::No(line) => format!("no: {line}"),
             ReplyKind::Bank(_) => "full inv".into(),
             ReplyKind::Fetch(q) => format!("brb vault {}", terms(q)?),
@@ -79,7 +82,7 @@ impl Market {
             && style(&self.name).is_multiple_of(2)
             && v.elapsed_ms >= 60_000
             && match &kind {
-                ReplyKind::Counter(_) => self.errand.is_none(),
+                ReplyKind::Counter(_) | ReplyKind::Offer(_) => self.errand.is_none(),
                 ReplyKind::Thanks(w) => {
                     let who = format!("{}:{}", v.session.account, w.transaction);
                     (persona::seed(&who) >> 32).is_multiple_of(3)
@@ -96,6 +99,7 @@ impl Market {
         let reply_kind = match &kind {
             ReplyKind::Counter(_) => "counter",
             ReplyKind::Terms(_) => "terms",
+            ReplyKind::Offer(_) => "offer",
             ReplyKind::Bank(_) => "bank",
             ReplyKind::Fetch(_) => "fetch",
             ReplyKind::Deal(_) => "deal",
@@ -106,6 +110,7 @@ impl Market {
         };
         let quote = match &kind {
             ReplyKind::Counter(q)
+            | ReplyKind::Offer(q)
             | ReplyKind::Terms(q)
             | ReplyKind::Bank(q)
             | ReplyKind::Fetch(q)
@@ -143,7 +148,7 @@ impl Market {
         if self.told.0.len() > 16 {
             self.told.0.pop_front();
         }
-        if let ReplyKind::Counter(q) = &r.kind {
+        if let ReplyKind::Counter(q) | ReplyKind::Offer(q) = &r.kind {
             self.last_queued_ad = Some((q.clone(), now));
         }
     }
@@ -184,6 +189,7 @@ impl Market {
             "invalid bound market reply intent"
         );
         if let ReplyKind::Counter(q)
+        | ReplyKind::Offer(q)
         | ReplyKind::Terms(q)
         | ReplyKind::Bank(q)
         | ReplyKind::Fetch(q)
@@ -231,14 +237,14 @@ impl Market {
         }
         if message.channel == Channel::Local
             && (self.people.contains(&r.peer.0)
-                || matches!(r.kind, ReplyKind::Counter(_))
+                || matches!(r.kind, ReplyKind::Counter(_) | ReplyKind::Offer(_))
                     && (self.locked() || self.errand.is_some()))
         {
             return Ok(Some(false));
         }
         let answered = |kind: &ReplyKind| -> Result<bool> {
             Ok(match kind {
-                ReplyKind::Counter(q) | ReplyKind::Terms(q) => {
+                ReplyKind::Counter(q) | ReplyKind::Offer(q) | ReplyKind::Terms(q) => {
                     self.quote(v, c, future)?.as_ref() == Some(q)
                         && v.character
                             .items

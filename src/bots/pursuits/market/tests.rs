@@ -572,7 +572,8 @@ fn buy_order_is_answered_from_spare_stock_outside_own_quote() {
     assert_eq!(counter[0].kind, DEFENSE);
     assert!(fair(&counter, &c));
     let reply = m.outgoing.clone().unwrap();
-    assert_eq!(reply.text, format!("nty {}", wts(&counter, &c)));
+    let terms = wts(&counter, &c);
+    assert_eq!(reply.text, terms.replacen("wts", "offer", 1));
     assert!(m.message_current(&reply, &v, &c, None).unwrap());
 }
 

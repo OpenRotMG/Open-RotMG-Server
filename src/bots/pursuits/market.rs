@@ -1120,8 +1120,9 @@ impl Market {
             let also = self.also(v, c, future)?.into_iter();
             let mut on_offer = vec![quote.clone()];
             on_offer.extend(also.map(|more| [more, quote[1].clone()]));
-            let countered =
-                (self.reply.as_ref()).is_some_and(|r| r.kind == ReplyKind::Counter(quote.clone()));
+            let countered = (self.reply.as_ref()).is_some_and(
+                |r| matches!(&r.kind, ReplyKind::Counter(q) | ReplyKind::Offer(q) if q == quote),
+            );
             let buys = money(c, quote[0].kind) && !money(c, quote[1].kind) && !countered;
             taken = on_offer.iter().find_map(|q| turns::takes(body, q, buys, c));
         }
@@ -1387,10 +1388,10 @@ impl Market {
                     self.priced(account, v);
                 }
             }
-            let reply = if person && !matches!(ad, Advertisement::Quote(_)) {
-                ReplyKind::Terms(counter)
-            } else {
-                ReplyKind::Counter(counter)
+            let reply = match ad {
+                Advertisement::Quote(_) => ReplyKind::Counter(counter),
+                _ if person => ReplyKind::Terms(counter),
+                _ => ReplyKind::Offer(counter),
             };
             self.respond(v, (peer.id, account, name), reply, c)?;
         }
