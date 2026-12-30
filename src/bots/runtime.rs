@@ -289,6 +289,9 @@ async fn public_call(
         );
         brain.close_composition(app, false).await?;
     }
+    if brain.remark.is_some() {
+        brain.make_way(app).await?;
+    }
     // Reopening the composer for a queued remark would suppress the retreat or escape just chosen.
     if brain.draft.is_none() && !brain.hands_full() {
         let speech = if idle {
@@ -637,6 +640,7 @@ async fn answer(
         drop_reply(app, brain, waiting, "response_expired");
         return brain.drop_answer(app).await;
     }
+    brain.make_way(app).await?;
     if brain.still_talking_to(&request.name) && dialogue::out_of_earshot(request, reply, view) {
         request.whisper = true;
         brain.drop_answer(app).await?;

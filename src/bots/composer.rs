@@ -202,6 +202,16 @@ impl Brain {
                 || asked.is_some_and(|(who, at)| v.elapsed_ms < at + ANSWER_MS && here(who)))
     }
 
+    /// Drops a half typed line that no person waits for, when a person is to be answered.
+    pub(super) async fn make_way(&mut self, app: &crate::server::App) -> Result<()> {
+        let trade = self.mind.market.telling().is_none();
+        let idle = |d: &Draft| d.source == Source::Chatter || d.source == Source::Market && trade;
+        if self.draft.as_ref().is_some_and(idle) {
+            self.close_composition(app, false).await?;
+        }
+        Ok(())
+    }
+
     /// Forgets an answer that is not wanted any more.
     pub(super) async fn drop_answer(&mut self, app: &crate::server::App) -> Result<()> {
         if self
@@ -281,7 +291,12 @@ impl Brain {
         }
         if draft.source == Source::Market {
             if !sent {
-                self.mind.market.outgoing = None;
+                // The next line may already be an answer to a person.
+                let line = self.market_words.as_ref().map(|(message, _)| message);
+                self.mind
+                    .market
+                    .outgoing
+                    .take_if(|next| Some(&*next) == line);
             } else if !draft.private {
                 self.clipboard.clone_from(&draft.text);
             }
