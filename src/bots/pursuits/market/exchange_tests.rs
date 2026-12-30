@@ -276,3 +276,110 @@ fn a_buyer_whose_seller_left_offers_its_goods_to_everyone() {
     assert!(market.errand.is_none(), "nobody is left to return to");
     assert!(market.session.is_some(), "the trip becomes a market visit");
 }
+
+/// VPS client, Dec 30 2026: "sry cant do that trade", "Trade successful.", "tyvm".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trade_that_goes_through_while_the_bot_confirms_again_gets_thanks_and_no_apology() {
+    let (dir, app) = crate::server::test_app();
+    app.world.clock.set_paused(true);
+    let bag = [STAFF, STAFF, -1, -1, -1, -1, -1, -1];
+    let (_a, id, mut packets, mut brain) =
+        runtime::tests::actor(&app, "confirms", "Seller", bag).await;
+    let (_b, person, _output, _) = runtime::tests::actor(
+        &app,
+        "pays",
+        "Buyer",
+        [DEXTERITY, -1, -1, -1, -1, -1, -1, -1],
+    )
+    .await;
+    app.world
+        .for_player(id)
+        .call(move |w| {
+            let buyer = w.players.get_mut(&person).unwrap();
+            buyer.controller = crate::world::Controller::Human;
+            w.players.get_mut(&person).unwrap().pos = w.players[&id].pos;
+            w.updates(id, true)
+        })
+        .await
+        .unwrap();
+    let view = || async { app.world.player_view(id).await.unwrap() };
+    let v = view().await;
+    let account = app.world.player_view(person).await.unwrap().session.account;
+    let quote = [STAFF, DEXTERITY].map(|kind| Goods { kind, quantity: 1 });
+    brain.mind.market.people = [person].into();
+    brain.mind.market.incoming = Some(Incoming::outbound(
+        &v,
+        person,
+        account,
+        "Buyer".into(),
+        quote,
+    ));
+    app.world
+        .for_player(id)
+        .call(move |w| w.request_trade(person, "Seller".into()))
+        .await
+        .unwrap();
+    let pay = std::array::from_fn(|slot| slot == 4);
+    let mut offered = false;
+    app.world.clock.set_paused(false);
+    let accepted = tokio::time::timeout(Duration::from_secs(20), async {
+        while brain.mind.market.pending_trade.is_none() {
+            let v = view().await;
+            while let Ok(packet) = packets.try_recv() {
+                crate::bots::social::receive_market(&app, &mut brain, &packet, &v)
+                    .await
+                    .unwrap();
+            }
+            crate::bots::social::market(&app, &mut brain, &v)
+                .await
+                .unwrap();
+            if brain.mind.market.trade.is_some() && !offered {
+                offered = true;
+                app.world
+                    .for_player(id)
+                    .call(move |w| w.change_trade(person, pay))
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    accepted.await.expect("the bot never confirmed");
+    app.world.clock.set_paused(true);
+    // What it wants to say stays in `outgoing`.
+    brain.mind.market.outgoing = None;
+    brain.mind.market.next_message_ms = u64::MAX;
+    // The bot looks, the buyer confirms, and only then the bot confirms again.
+    let looked = view().await;
+    let mine = brain.mind.market.trade.as_ref().unwrap().offers[0];
+    let plan = app
+        .world
+        .for_player(id)
+        .call(move |w| Ok(w.accept_trade(person, pay, mine)?.unwrap()))
+        .await
+        .unwrap();
+    let mut confirm = async |when: &str| {
+        crate::bots::social::market(&app, &mut brain, &looked)
+            .await
+            .unwrap();
+        assert_eq!(brain.mind.market.outgoing, None, "{when}");
+        assert!(brain.mind.market.incoming.is_some(), "{when}");
+    };
+    confirm("while the trade is being saved").await;
+    crate::server::persist_trade(&app, plan).await.unwrap();
+    confirm("before it reads that the trade went through").await;
+    let v = view().await;
+    while let Ok(packet) = packets.try_recv() {
+        crate::bots::social::receive_market(&app, &mut brain, &packet, &v)
+            .await
+            .unwrap();
+    }
+    assert!(brain.mind.market.incoming.is_none());
+    crate::bots::social::market(&app, &mut brain, &v)
+        .await
+        .unwrap();
+    assert_eq!(brain.mind.market.outgoing.as_ref().unwrap().text, "ty");
+    assert!(v.character.items[4..].contains(&DEXTERITY));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
