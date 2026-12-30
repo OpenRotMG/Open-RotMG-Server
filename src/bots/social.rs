@@ -304,6 +304,7 @@ pub(super) async fn market(
                     let content = app.content.clone();
                     let future = brain.mind.future_class;
                     let received = app.world.clock.now();
+                    let original = message.clone();
                     let published = app
                         .world
                         .directory(move |d| {
@@ -326,6 +327,7 @@ pub(super) async fn market(
                     brain.market_words = None;
                     match published {
                         Ok(()) => {
+                            brain.mind.market.said_reply(&original, v.elapsed_ms);
                             brain.mind.market.outgoing = None;
                             brain.mind.market.next_message_ms = v.elapsed_ms + 1500;
                             tracing::info!(

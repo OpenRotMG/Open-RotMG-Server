@@ -150,6 +150,9 @@ pub(crate) struct Market {
     /// The price this player named to someone, and until when a "k" takes it.
     #[serde(skip)]
     bid: Unsaved<Option<(i32, [Goods; 2], u64)>>,
+    /// What this player said aloud to other bots, and to whom.
+    #[serde(skip)]
+    told: Unsaved<VecDeque<(i32, String)>>,
     /// The person who last offered something here, and when.
     #[serde(skip)]
     offered: Unsaved<Option<(String, u64)>>,
@@ -297,6 +300,7 @@ impl Market {
         self.next_deal_ms = previous.next_deal_ms;
         self.errand.clone_from(&previous.errand);
         self.bid.clone_from(&previous.bid);
+        self.told.clone_from(&previous.told);
         // Binding the item goal cleared the errand's quote.
         if let Some(e) = &self.errand {
             self.quote = Some(e.quote.clone());
@@ -1075,7 +1079,9 @@ impl Market {
         }
         let addressed = crate::bots::social::phrases::addressed(&text, &self.name);
         let body = addressed.as_deref().unwrap_or(&text);
-        let ad = if let Some(counter) = counter_body(&body.trim().to_ascii_lowercase()) {
+        let lower = body.trim().to_ascii_lowercase();
+        let counter = counter_body(&lower);
+        let ad = if let Some(counter) = counter {
             parse_advertisement(counter, |s| parse_goods(s, c))
                 .filter(|ad| matches!(ad, Advertisement::Quote(_)))
         } else {
@@ -1114,7 +1120,10 @@ impl Market {
             let also = self.also(v, c, future)?.into_iter();
             let mut on_offer = vec![quote.clone()];
             on_offer.extend(also.map(|more| [more, quote[1].clone()]));
-            taken = on_offer.iter().find_map(|q| turns::takes(body, q, c));
+            let countered =
+                (self.reply.as_ref()).is_some_and(|r| r.kind == ReplyKind::Counter(quote.clone()));
+            let buys = money(c, quote[0].kind) && !money(c, quote[1].kind) && !countered;
+            taken = on_offer.iter().find_map(|q| turns::takes(body, q, buys, c));
         }
         let took = taken.is_some();
         let ad = ad.or(taken);
@@ -1217,7 +1226,11 @@ impl Market {
         let free = if person {
             !matches!(&self.outgoing, Some(m) if m.channel != Channel::Local)
         } else {
-            self.outgoing.is_none() && v.elapsed_ms >= self.next_message_ms
+            // Everyone hears a counter now, and answering it with another would never end.
+            counter.is_none()
+                && matches!(channel, Channel::Local)
+                && self.outgoing.is_none()
+                && v.elapsed_ms >= self.next_message_ms
         };
         let objective = self.quote(v, c, future)?;
         let related = |o: &[Goods; 2]| match &ad {

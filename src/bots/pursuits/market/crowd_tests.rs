@@ -72,6 +72,8 @@ struct Crowd {
     ads: Vec<(u64, usize, [Goods; 2])>,
     trades: Vec<(u64, [Goods; 2])>,
     said: Vec<(usize, String)>,
+    /// Bots' answers to each other that everyone can hear.
+    haggles: usize,
     rng: rand::rngs::StdRng,
 }
 fn seen(id: i32, account: Option<i32>, name: &str, position: Pos) -> VisibleObject {
@@ -148,6 +150,7 @@ impl Crowd {
             ads: vec![],
             trades: vec![],
             said: vec![],
+            haggles: 0,
             rng,
         }
     }
@@ -198,6 +201,7 @@ impl Crowd {
             .collect();
     }
     fn say(&mut self, i: usize, message: &Message, now: u64) {
+        self.merchants[i].market.said_reply(message, now);
         let m = &self.merchants[i];
         let also = m.market.also(&m.view, &self.c, None).unwrap();
         let words =
@@ -223,6 +227,8 @@ impl Crowd {
         {
             self.ads.push((now, i, q));
             self.said.push((i, words));
+        } else {
+            self.haggles += usize::from(recipient.is_none());
         }
         for j in 0..self.merchants.len() {
             if j != i
@@ -488,13 +494,14 @@ fn a_full_crowd_keeps_trading_for_hours_with_varied_ads_around_the_arrival_point
         counts[counts.len() / 2]
     });
     let ads_a_minute = crowd.ads.len() as u64 / (hours * 60);
+    let haggles_a_minute = crowd.haggles as f64 / (hours * 60) as f64;
     on_screen.sort_unstable();
     let screen = on_screen[on_screen.len() / 2];
     let gear = |q: &[Goods; 2]| q.iter().any(|g| !money(&crowd.c, g.kind));
     let gear_ads = crowd.ads.iter().filter(|(_, _, q)| gear(q)).count();
     let gear_trades = crowd.trades.iter().filter(|(_, q)| gear(q)).count();
     let report = format!(
-        "potions provisioned {potions}, worth {} def; trades an hour {per_hour:?} ({gear_trades} for gear); ads a minute {ads_a_minute}, {} for gear, {} different offers, commonest {commonest:.3}; advertisers in 70/270 s {advertisers:?}; on screen {screen} (least {}); sharing a spot {:.1}; took {:?}",
+        "potions provisioned {potions}, worth {} def; trades an hour {per_hour:?} ({gear_trades} for gear); ads a minute {ads_a_minute}, answers {haggles_a_minute:.2}, {} for gear, {} different offers, commonest {commonest:.3}; advertisers in 70/270 s {advertisers:?}; on screen {screen} (least {}); sharing a spot {:.1}; took {:?}",
         worth.iter().sum::<u64>() / 144,
         gear_ads as f64 / crowd.ads.len() as f64,
         offers.len(),
@@ -520,6 +527,8 @@ fn a_full_crowd_keeps_trading_for_hours_with_varied_ads_around_the_arrival_point
     );
     assert!(commonest <= 0.2, "{report}");
     assert!((34..=77).contains(&ads_a_minute), "{report}");
+    // 2012 heard 9 to 14 a minute; more would mean bots answering each other's answers.
+    assert!(crowd.haggles > 0 && haggles_a_minute <= 14., "{report}");
     assert!(advertisers[0] >= 28 && advertisers[1] >= 35, "{report}");
     assert!(screen >= 28, "{report}");
 }
