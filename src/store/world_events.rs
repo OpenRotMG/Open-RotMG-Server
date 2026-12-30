@@ -10,11 +10,14 @@ pub(crate) const LIMITS: PlanningLimits = PlanningLimits {
     max_contributions: NonZeroUsize::new(4096).unwrap(),
 };
 const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
-// Origins are excluded while live, so this only bounds forensics: two days keeps each settled row in a nightly backup despite one failed run.
-pub(crate) const JOURNAL_RETENTION_S: i64 = 2 * 24 * 3600;
+// Origins are excluded while live, so this only bounds forensics: just over a day puts each settled row in one nightly backup.
+// These rows are most of the backup, which GitHub refuses above 100 MB.
+pub(crate) const JOURNAL_RETENTION_S: i64 = 26 * 3600;
 // Terminal ids are (instance, never-reused actor) and unreleased ids are excluded, so only a Store call queued before
 // release (10 s timeouts) can still replay a compacted progress-only row; an hour covers that without bot-kill audit volume.
 pub(crate) const PROGRESS_ONLY_RETENTION_S: i64 = 3600;
+// Rows with entitlements never become progress-only, so each is looked at for two hours, not on every pass of its retention.
+const PROGRESS_ONLY_WINDOW_S: i64 = 2 * 3600;
 pub(crate) const JOURNAL_PRUNE_BATCH: usize = 64;
 const PUBLISHED_UNIX: &str = "json_extract(result,'$.published_unix')";
 const COMPACTED_TYPE: &str = "json_type(payload,'$.compacted')";
@@ -46,7 +49,8 @@ pub(super) fn migrate(db: &Connection, version: i32) -> Result<()> {
     }
     db.execute_batch(&format!("
         CREATE INDEX IF NOT EXISTS world_events_uncompacted ON world_events(event) WHERE status=2 AND {COMPACTED_TYPE} IS NULL;
-        CREATE INDEX IF NOT EXISTS world_events_retention ON world_events(event,{PUBLISHED_UNIX},kind,{COMPACTED_TYPE},{PRUNE_ORIGIN}) WHERE status=2;
+        DROP INDEX IF EXISTS world_events_retention;
+        CREATE INDEX IF NOT EXISTS world_events_settled ON world_events({PUBLISHED_UNIX},event,kind,{COMPACTED_TYPE},{PRUNE_ORIGIN},status) WHERE status=2;
         CREATE INDEX IF NOT EXISTS world_events_pending ON world_events(event) WHERE status IN (0,1);
         CREATE INDEX IF NOT EXISTS world_entitlements_pending ON world_entitlements(event) WHERE status=0;"))?;
     Ok(())
@@ -1288,15 +1292,20 @@ fn compaction_candidates() -> String {
 }
 
 fn prune_candidates() -> String {
-    // Preserve event order without reading each payload and receipt from the table.
-    format!("SELECT event,progress_only FROM (
-        SELECT event,status,{PUBLISHED_UNIX} AS published,{PRUNE_ORIGIN} AS origin,
-            kind='terminal' AND {COMPACTED_TYPE} IS NOT NULL
-            AND NOT EXISTS(SELECT 1 FROM world_entitlements w WHERE w.event=e.event) AS progress_only
-        FROM world_events e INDEXED BY world_events_retention) e
-        WHERE published<=?5 AND (published<=?1 OR progress_only)
-        AND (origin NOT IN (SELECT value FROM json_each(?2)) OR progress_only)
-        AND event NOT IN (SELECT value FROM json_each(?3)) AND {SETTLED} ORDER BY event LIMIT ?4")
+    // Oldest first straight from the index: a pass reads what it can delete, not the whole journal.
+    format!(
+        "SELECT event,progress_only FROM (
+        SELECT event,0 AS progress_only FROM world_events e INDEXED BY world_events_settled
+            WHERE {PUBLISHED_UNIX}<=?1 AND {PRUNE_ORIGIN} NOT IN (SELECT value FROM json_each(?2))
+            AND event NOT IN (SELECT value FROM json_each(?3)) AND {SETTLED}
+        UNION ALL
+        SELECT event,1 FROM world_events e INDEXED BY world_events_settled
+            WHERE {PUBLISHED_UNIX}>max(?1,?5-{PROGRESS_ONLY_WINDOW_S}) AND {PUBLISHED_UNIX}<=?5
+            AND kind='terminal' AND {COMPACTED_TYPE} IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM world_entitlements w WHERE w.event=e.event)
+            AND event NOT IN (SELECT value FROM json_each(?3)) AND {SETTLED}
+        ) LIMIT ?4"
+    )
 }
 
 impl Store {
