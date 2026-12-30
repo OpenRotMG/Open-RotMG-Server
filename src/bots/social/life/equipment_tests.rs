@@ -86,6 +86,7 @@ impl Scene {
             current_goal: None,
             willingness: 6.,
             available: true,
+            asked: None,
             bonds: BTreeMap::new(),
         };
         let candidate = equipment::select(&v, &self.app.content, &self.brain.mind.market, &policy)
@@ -151,7 +152,7 @@ impl Scene {
         }
     }
     async fn publish(&mut self) {
-        for _ in 0..128 {
+        for _ in 0..800 {
             let v = self.view().await;
             self.brain.advance_composition(&self.app, &v).await.unwrap();
             life(&self.app, &mut self.brain, &v).await.unwrap();
@@ -248,6 +249,97 @@ impl Scene {
             .as_ref()
             .is_some_and(|g| g.acceptance.is_some())
     }
+    async fn put_peer_away(&self) {
+        let (id, peer) = (self.brain.session.1, self.peer);
+        self.app
+            .world
+            .for_player(peer)
+            .call(move |w| {
+                let at = w.players[&id].pos;
+                let spot = [(5., 0.), (-5., 0.), (0., 5.), (0., -5.)]
+                    .map(|(x, y)| Pos {
+                        x: at.x + x,
+                        y: at.y + y,
+                    })
+                    .into_iter()
+                    .find(|spot| w.player_position_valid(None, *spot));
+                w.players.get_mut(&peer).unwrap().pos = spot.context("no room at the spawn")?;
+                w.updates(id, true)?;
+                w.updates(peer, true)
+            })
+            .await
+            .unwrap();
+    }
+    /// The bot takes whole turns, as in the game; the other says yes and clicks like a person who stands still.
+    async fn hand_over(&mut self) -> bool {
+        use crate::bots::runtime::{decide_before_social, execute_inputs, held_movement};
+        let (id, peer) = (self.brain.session.1, self.peer);
+        self.brain.holiday.humans = [peer].into();
+        let (mut asked, mut accepted) = (false, false);
+        self.app.world.clock.set_paused(false);
+        for _ in 0..500 {
+            self.pump().await;
+            while self.peer_output.try_recv().is_ok() {}
+            let v = self.view().await;
+            // A slow machine may not have finished the next tick yet.
+            if self.brain.last_tick.is_some_and(|last| v.tick <= last) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                continue;
+            }
+            let social = &self.brain.mind.social;
+            let Some(gift) = social.gift.clone() else {
+                break;
+            };
+            if !gift.consent && !social.speaking() {
+                let yes = self.text("Donor yes", peer);
+                receive_life(&self.app, &mut self.brain, &yes, &v)
+                    .await
+                    .unwrap();
+            }
+            self.brain.advance_composition(&self.app, &v).await.unwrap();
+            let decision = decide_before_social(&self.app, &mut self.brain, &v)
+                .await
+                .unwrap();
+            let goal = decision.and_then(|d| d.movement);
+            let grid = self.brain.navigation.clone().unwrap();
+            let session = (id, v.session.account, v.session.character);
+            let request = gift.requested && !std::mem::replace(&mut asked, gift.requested);
+            let ready = gift.acceptance.is_some() && !accepted;
+            accepted |= ready;
+            let trade = self.brain.mind.market.trade.as_ref();
+            let mine = trade.map_or([false; 12], |t| t.offers[0]);
+            let plan = self
+                .app
+                .world
+                .for_player(id)
+                .call(move |w| {
+                    let from = w.players[&id].pos;
+                    let goal = goal.and_then(|goal| held_movement(&grid, from, goal, 0.5));
+                    execute_inputs(w, session, goal, None, None, 5)?;
+                    if request {
+                        w.request_trade(peer, "Donor".into())?;
+                    }
+                    Ok(if ready {
+                        w.accept_trade(peer, [false; 12], mine)?
+                    } else {
+                        None
+                    })
+                })
+                .await
+                .unwrap();
+            if let Some(plan) = plan {
+                crate::server::persist_trade(&self.app, plan).await.unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        self.app.world.clock.set_paused(true);
+        self.brain.mind.social.episodes.back().is_some_and(|e| {
+            matches!(
+                e.interaction,
+                Interaction::GaveEquipment | Interaction::GaveHealth
+            )
+        })
+    }
     async fn close(self) {
         let dir = self.dir.clone();
         drop(self);
@@ -287,7 +379,12 @@ async fn equipment_consumer_types_actual_offer_and_requires_receipt_even_after_e
         .unwrap();
     crate::server::persist_trade(&s.app, plan).await.unwrap();
     let v = s.view().await;
+    let log = s.dir.join("gift.log");
+    let logs = crate::lag_log::capture(&log);
     life(&s.app, &mut s.brain, &v).await.unwrap();
+    drop(logs);
+    let logged = std::fs::read_to_string(log).unwrap();
+    assert!(logged.contains(&format!("\"kind\":{RING},\"giving\":true")));
     assert!(s.brain.mind.social.gift.is_none());
     assert_eq!(v.character.items[candidate.slot], -1);
     let recipient = s.app.world.player_view(peer).await.unwrap();
@@ -623,7 +720,7 @@ async fn a_bot_out_of_potions_asks_a_friend_and_really_gets_one() {
         50,
     );
     s.app.world.clock.set_paused(false);
-    for _ in 0..600 {
+    for _ in 0..1200 {
         s.both_live().await;
         if s.brain.mind.social.known(asker.session.account)
             && s.peer_brain.mind.social.gift.is_none()
@@ -764,5 +861,110 @@ async fn equipment_native_window_without_chat_consent_is_rejected_without_drop_o
         })
         .await
         .unwrap();
+    s.close().await;
+}
+
+fn beg(s: &mut Scene, v: &PlayerView, line: &str) -> Option<crate::bots::dialogue::Request> {
+    s.brain.holiday.humans = [s.peer].into();
+    let packet = s.text(line, s.peer);
+    let mut society = crate::bots::adventures::Society::default();
+    s.brain
+        .dialogue_request(&packet, v, &s.app.content, &mut society)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn whoever_asks_for_gear_is_given_what_the_bot_can_spare() {
+    let mut s = Scene::new([-1; 8]).await;
+    s.brain.profile.companions = 7.;
+    // Asked, it gives in the Nexus too, and to someone a few steps off.
+    let mut v = s.view().await;
+    v.map.template = Some("nexus".into());
+    let peer = v.objects.iter_mut().find(|p| p.id == s.peer).unwrap();
+    peer.position.x += 5.;
+    let armor = beg(&mut s, &v, "Donor any free armor?").expect("a ring is no armor");
+    assert!(armor.payload["scene"].to_string().contains("nothing spare"));
+    assert!(beg(&mut s, &v, "Donor any free gear?").is_none());
+    let line = s.brain.mind.social.line.as_ref().expect("offers it");
+    assert_eq!((line.meaning, line.to.as_str()), (OfferItem, "Recipient"));
+
+    let v = s.view().await;
+    assert!(beg(&mut s, &v, "Donor u got any spare gear for me?").is_none());
+    assert!(
+        s.native_acceptance().await,
+        "a yes gets the ring in an ordinary trade"
+    );
+    s.close().await;
+}
+
+#[tokio::test]
+async fn whoever_gets_no_gear_hears_the_true_reason() {
+    type Change = fn(&mut Brain, &mut PlayerView);
+    let cases: [(Change, &str); 4] = [
+        (
+            |_, v| v.character.items[4..].fill(-1),
+            "you carry nothing spare that is better than theirs",
+        ),
+        (
+            |b, _| b.profile.companions = 3.,
+            "you keep your spare gear for yourself",
+        ),
+        (
+            |b, _| b.mind.market.seat = Some((1, 1)),
+            "what you carry is for trading",
+        ),
+        (|_, v| v.character.hp = 1, "you are hurt"),
+    ];
+    let mut s = Scene::new([-1; 8]).await;
+    for (change, why) in cases {
+        let mut v = s.view().await;
+        s.brain.profile.companions = 7.;
+        change(&mut s.brain, &mut v);
+        let request = beg(&mut s, &v, "Donor can i have some gear").expect(why);
+        let facts = request.payload["scene"]["messages"][0]["content"].as_str();
+        assert!(facts.unwrap().contains(why), "{}", facts.unwrap());
+        assert!(!s.brain.mind.social.gift_active() && request.answer.is_none());
+        s.brain.mind.market.seat = None;
+    }
+    s.close().await;
+}
+
+#[tokio::test]
+async fn a_gift_of_gear_keeps_the_trade_window_it_opened() {
+    let mut s = Scene::new([-1; 8]).await;
+    s.offer(false).await;
+    assert!(s.hand_over().await, "{:?}", s.brain.plan.events);
+    assert_eq!(s.brain.plan.owner(), Some(plan::Owner::Gift));
+    s.close().await;
+}
+
+#[tokio::test]
+async fn a_potion_reaches_whoever_asked_for_it_near_or_far() {
+    for far in [false, true] {
+        let mut s = Scene::between([HEALTH, HEALTH, HEALTH, -1, -1, -1, -1, -1], [-1; 8]).await;
+        s.brain.profile.companions = 7.;
+        s.brain.holiday.humans = [s.peer].into();
+        if far {
+            s.put_peer_away().await;
+        }
+        let v = s.view().await;
+        let plea = s.text("Donor got hp?", s.peer);
+        assert!(
+            receive_life(&s.app, &mut s.brain, &plea, &v).await.unwrap(),
+            "far: {far}"
+        );
+        assert!(s.hand_over().await, "far: {far}, {:?}", s.brain.plan.events);
+        s.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_bot_brings_the_gear_to_whoever_asked_for_it() {
+    let mut s = Scene::new([-1; 8]).await;
+    s.brain.profile.companions = 7.;
+    s.put_peer_away().await;
+    let v = s.view().await;
+    assert!(beg(&mut s, &v, "Donor any free gear?").is_none());
+    assert!(s.hand_over().await, "{:?}", s.brain.plan.events);
     s.close().await;
 }

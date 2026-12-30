@@ -59,7 +59,7 @@ struct Window {
     traders: [usize; 2],
     offers: [Option<[bool; 12]>; 2],
 }
-/// The 2012-sized crowd on the real Nexus map; only the server's sockets, database and spoken wording are left out.
+/// The 2012-sized crowd on the real Nexus map; only the server's sockets and database are left out.
 struct Crowd {
     c: Content,
     grid: Grid,
@@ -71,6 +71,7 @@ struct Crowd {
     partners: BTreeMap<[usize; 2], u64>,
     ads: Vec<(u64, usize, [Goods; 2])>,
     trades: Vec<(u64, [Goods; 2])>,
+    said: Vec<(usize, String)>,
     rng: rand::rngs::StdRng,
 }
 fn seen(id: i32, account: Option<i32>, name: &str, position: Pos) -> VisibleObject {
@@ -146,6 +147,7 @@ impl Crowd {
             partners: BTreeMap::new(),
             ads: vec![],
             trades: vec![],
+            said: vec![],
             rng,
         }
     }
@@ -196,6 +198,10 @@ impl Crowd {
             .collect();
     }
     fn say(&mut self, i: usize, message: &Message, now: u64) {
+        let m = &self.merchants[i];
+        let also = m.market.also(&m.view, &self.c, None).unwrap();
+        let words =
+            crate::bots::dialogue::market_wording(&m.market.name, message, &also, &self.c).unwrap();
         let text = |recipient: &str| {
             let mut w = Writer::new();
             w.utf(&self.merchants[i].market.name)
@@ -203,7 +209,7 @@ impl Crowd {
                 .i32(0)
                 .u8(5)
                 .utf(recipient)
-                .utf(&message.text)
+                .utf(&words)
                 .utf("");
             w.0
         };
@@ -216,6 +222,7 @@ impl Crowd {
             && let Some(q) = parse_quote(&message.text, &self.c)
         {
             self.ads.push((now, i, q));
+            self.said.push((i, words));
         }
         for j in 0..self.merchants.len() {
             if j != i
@@ -496,6 +503,14 @@ fn a_full_crowd_keeps_trading_for_hours_with_varied_ads_around_the_arrival_point
         start.elapsed(),
     );
     println!("{report}");
+    let share = |has: fn(&str) -> bool| {
+        let ads = crowd.said.iter().filter(|(_, line)| has(line)).count();
+        ads as f64 / crowd.said.len() as f64
+    };
+    let lists = share(|line| line.to_lowercase().contains(" and "));
+    let trading = share(|line| line.to_lowercase().starts_with("trading"));
+    println!("ads naming several goods {lists:.2}, trading {trading:.2}");
+    assert!((0.05..=0.35).contains(&lists) && trading <= 0.1);
     assert_eq!(stock(&crowd), goods, "goods are conserved: {report}");
     assert_eq!(worths(&crowd), worth, "nobody gains on anybody: {report}");
     assert!(per_hour.iter().all(|n| *n >= 30), "{report}");

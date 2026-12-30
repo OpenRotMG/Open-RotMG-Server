@@ -4,6 +4,8 @@ use crate::store::TradeWitness;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ReplyKind {
     Counter([Goods; 2]),
+    /// Someone asked for it without naming a price, so there is nothing to refuse.
+    Terms([Goods; 2]),
     Bank([Goods; 2]),
     Fetch([Goods; 2]),
     /// The offer is taken as it stands; the trade window follows.
@@ -18,12 +20,12 @@ pub(super) enum ReplyKind {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BoundReply {
-    message: Message,
+    pub(super) message: Message,
     kind: ReplyKind,
     session: [i32; 3],
     account: i32,
     revision: i32,
-    peer: (i32, i32, String),
+    pub(super) peer: (i32, i32, String),
     until: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +56,7 @@ impl Market {
         };
         Ok(match kind {
             ReplyKind::Counter(q) | ReplyKind::Price(q) => format!("nty wts {}", terms(q)?),
+            ReplyKind::Terms(q) => format!("price {}", terms(q)?),
             ReplyKind::No(line) => format!("no: {line}"),
             ReplyKind::Bank(_) => "full inv".into(),
             ReplyKind::Fetch(q) => format!("brb vault {}", terms(q)?),
@@ -75,6 +78,7 @@ impl Market {
         };
         let reply_kind = match &kind {
             ReplyKind::Counter(_) => "counter",
+            ReplyKind::Terms(_) => "terms",
             ReplyKind::Bank(_) => "bank",
             ReplyKind::Fetch(_) => "fetch",
             ReplyKind::Deal(_) => "deal",
@@ -85,6 +89,7 @@ impl Market {
         };
         let quote = match &kind {
             ReplyKind::Counter(q)
+            | ReplyKind::Terms(q)
             | ReplyKind::Bank(q)
             | ReplyKind::Fetch(q)
             | ReplyKind::Price(q)
@@ -103,7 +108,7 @@ impl Market {
             account: v.session.account,
             revision: v.character.inventory_revision,
             peer,
-            until: v.elapsed_ms + 20_000,
+            until: v.elapsed_ms + 40_000,
         });
         self.outgoing = Some(message);
         Ok(())
@@ -145,6 +150,7 @@ impl Market {
             "invalid bound market reply intent"
         );
         if let ReplyKind::Counter(q)
+        | ReplyKind::Terms(q)
         | ReplyKind::Bank(q)
         | ReplyKind::Fetch(q)
         | ReplyKind::Price(q)
@@ -191,7 +197,7 @@ impl Market {
         }
         let answered = |kind: &ReplyKind| -> Result<bool> {
             Ok(match kind {
-                ReplyKind::Counter(q) => {
+                ReplyKind::Counter(q) | ReplyKind::Terms(q) => {
                     self.quote(v, c, future)?.as_ref() == Some(q)
                         && v.character
                             .items
