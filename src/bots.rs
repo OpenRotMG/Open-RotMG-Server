@@ -2469,10 +2469,13 @@ impl Brain {
         {
             return Ok(true);
         }
-        // By the time a player is gone everyone in reach has fired again. Tomb, Castle and Cellar have retreats of their own.
+        // By the time a player is gone everyone in reach has fired again. Not everywhere: maxed bots that clear a Manor
+        // left it, because its bats look as deadly from close up as four Brutes.
         let crowd = if Self::raiding(v)
-            && !(tomb::here(v) || cellar::here(v) || oryx::castle(v) || oryx::chamber(v))
-        {
+            && matches!(
+                v.map.template.as_deref(),
+                Some("abyss-of-demons" | "undead-lair")
+            ) {
             (dodge::exposure(&dodge::foes(v, content, enemies), v.position) * 0.7) as i32
         } else {
             0

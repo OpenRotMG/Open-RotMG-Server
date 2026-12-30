@@ -1691,6 +1691,13 @@ fn a_crowd_in_a_dungeon_is_left_before_its_next_volley_kills() {
         ("Abyss of Demons", "abyss-of-demons", 3, 300, true),
         ("Abyss of Demons", "abyss-of-demons", 1, 300, false),
         ("Abyss of Demons", "abyss-of-demons", 3, 500, false),
+        (
+            "Manor of the Immortals",
+            "manor-of-the-immortals",
+            3,
+            300,
+            false,
+        ),
         ("Realm", "realm", 3, 300, false),
     ] {
         let (c, mut v) = fixture();
