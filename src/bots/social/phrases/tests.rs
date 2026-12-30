@@ -168,3 +168,26 @@ fn asking_for_company_is_told_from_other_questions() {
         assert_eq!(asks_along(text), asks, "{text}");
     }
 }
+
+#[test]
+fn begging_for_gear_is_told_from_trading_and_talk() {
+    for (text, begs) in [
+        ("any free armor?", true),
+        ("free stuff plz", true),
+        ("any gear for me", true),
+        // Live, Dec 28 2026: one newcomer asked this about ten times and got one reply.
+        ("anyone have gear xoxo", true),
+        ("anyone have spare wizard gear", true),
+        ("any one have low tier wizard gear", true),
+        ("can i have a weapon", true),
+        ("i need a better staff", true),
+        ("free robe", false),
+        ("nice gear", false),
+        ("how do i get better gear", false),
+        ("got a new staff", false),
+        ("need robe for 1 spd", false),
+        ("what gear do u have", false),
+    ] {
+        assert_eq!(asks_gear(text), begs, "{text}");
+    }
+}

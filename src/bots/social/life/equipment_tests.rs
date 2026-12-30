@@ -86,6 +86,7 @@ impl Scene {
             current_goal: None,
             willingness: 6.,
             available: true,
+            asked: None,
             bonds: BTreeMap::new(),
         };
         let candidate = equipment::select(&v, &self.app.content, &self.brain.mind.market, &policy)
@@ -764,5 +765,68 @@ async fn equipment_native_window_without_chat_consent_is_rejected_without_drop_o
         })
         .await
         .unwrap();
+    s.close().await;
+}
+
+fn beg(s: &mut Scene, v: &PlayerView, line: &str) -> Option<crate::bots::dialogue::Request> {
+    s.brain.holiday.humans = [s.peer].into();
+    let packet = s.text(line, s.peer);
+    let mut society = crate::bots::adventures::Society::default();
+    s.brain
+        .dialogue_request(&packet, v, &s.app.content, &mut society)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn whoever_asks_for_gear_is_given_what_the_bot_can_spare() {
+    let mut s = Scene::new([-1; 8]).await;
+    s.brain.profile.companions = 7.;
+    // Asked, it gives in the Nexus too, and to someone a few steps off.
+    let mut v = s.view().await;
+    v.map.template = Some("nexus".into());
+    let peer = v.objects.iter_mut().find(|p| p.id == s.peer).unwrap();
+    peer.position.x += 5.;
+    assert!(beg(&mut s, &v, "Donor any free gear?").is_none());
+    let line = s.brain.mind.social.line.as_ref().expect("offers it");
+    assert_eq!((line.meaning, line.to.as_str()), (OfferItem, "Recipient"));
+
+    let v = s.view().await;
+    assert!(beg(&mut s, &v, "Donor u got any spare gear for me?").is_none());
+    assert!(
+        s.native_acceptance().await,
+        "a yes gets the ring in an ordinary trade"
+    );
+    s.close().await;
+}
+
+#[tokio::test]
+async fn whoever_gets_no_gear_hears_the_true_reason() {
+    type Change = fn(&mut Brain, &mut PlayerView);
+    let cases: [(Change, &str); 4] = [
+        (
+            |_, v| v.character.items[4..].fill(-1),
+            "you carry nothing spare that is better than theirs",
+        ),
+        (
+            |b, _| b.profile.companions = 3.,
+            "you keep your spare gear for yourself",
+        ),
+        (
+            |b, _| b.mind.market.seat = Some((1, 1)),
+            "what you carry is for trading",
+        ),
+        (|_, v| v.character.hp = 1, "you are hurt"),
+    ];
+    let mut s = Scene::new([-1; 8]).await;
+    for (change, why) in cases {
+        let mut v = s.view().await;
+        s.brain.profile.companions = 7.;
+        change(&mut s.brain, &mut v);
+        let request = beg(&mut s, &v, "Donor can i have some gear").expect(why);
+        let facts = request.payload["scene"]["messages"][0]["content"].as_str();
+        assert!(facts.unwrap().contains(why), "{}", facts.unwrap());
+        assert!(!s.brain.mind.social.gift_active() && request.answer.is_none());
+        s.brain.mind.market.seat = None;
+    }
     s.close().await;
 }
