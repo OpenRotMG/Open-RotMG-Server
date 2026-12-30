@@ -780,3 +780,66 @@ fn nobody_else_steps_in_while_someone_repeats_an_offer() {
         assert_eq!(told(&crowd)[1], None, "after {repeat} repeats");
     }
 }
+
+/// In the client, Dec 30 2026: a bot in a trade was about to say so, and its thanks for that trade took the line's place.
+#[test]
+fn what_a_bot_owes_a_person_is_said_whatever_its_own_trade_does_meanwhile() {
+    let [dhide, speed] = [(DHIDE, 1), (SPEED, 1)].map(|(kind, quantity)| Goods { kind, quantity });
+    let q = [dhide, speed.clone()];
+    let witness = crate::store::TradeWitness {
+        transaction: "a".repeat(32),
+        writes: vec![],
+    };
+    let bot = (8, 3, "Other".to_owned());
+    for kind in [
+        ReplyKind::No("sry already trading".into()),
+        ReplyKind::Ask(speed),
+        ReplyKind::Price(q.clone()),
+        ReplyKind::Terms(q.clone()),
+        ReplyKind::Counter(q.clone()),
+        ReplyKind::Deal(q.clone()),
+        ReplyKind::Fetch(q.clone()),
+    ] {
+        let (c, mut v, mut market) = trader(12, 1., DHIDE, -1);
+        market.quote = Some(q.clone());
+        match kind {
+            ReplyKind::Deal(_) => {
+                market.incoming = Some(Incoming::outbound(&v, 9, 2, "Peer".into(), q.clone()))
+            }
+            ReplyKind::Fetch(_) => market.begin_errand(&v, 2, q.clone()),
+            _ => {}
+        }
+        market
+            .respond(&v, (9, 2, "Peer".into()), kind.clone(), &c)
+            .unwrap();
+        let owed = market.outgoing.clone().unwrap();
+        // Its trade with the other bot goes through.
+        v.character.inventory_revision += 1;
+        market.settled();
+        let thanks = ReplyKind::Thanks(witness.clone());
+        market.respond(&v, bot.clone(), thanks, &c).unwrap();
+        assert_eq!(market.outgoing.as_ref(), Some(&owed), "{kind:?}");
+        let current = market.message_current(&owed, &v, &c, None).unwrap();
+        assert!(current, "{kind:?} still holds");
+        v.character.items[4..].fill(-1);
+        let goods = !matches!(kind, ReplyKind::No(_) | ReplyKind::Ask(_));
+        if goods && market.promised().is_none() {
+            let current = market.message_current(&owed, &v, &c, None).unwrap();
+            assert!(!current, "{kind:?} without the dhide");
+        }
+    }
+
+    // The other way round the person comes first.
+    let (c, v, market) = trader(12, 1., DHIDE, -1);
+    let mut crowd = [(c, v, market)];
+    let mut society = Society::default();
+    let (c, v, market) = &mut crowd[0];
+    market
+        .respond(v, bot, ReplyKind::Thanks(witness), c)
+        .unwrap();
+    market
+        .receive(&peer_said("wtb dhide for 1 spd"), v, c, None)
+        .unwrap();
+    wait(&mut crowd, &mut society, 5);
+    assert_eq!(told(&crowd), [Some("deal 1 dhide for 1 spd")]);
+}

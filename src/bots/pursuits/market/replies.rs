@@ -75,6 +75,15 @@ impl Market {
         kind: ReplyKind,
         c: &Content,
     ) -> Result<()> {
+        if !self.may_write(&peer.2) {
+            tracing::info!(
+                account = v.session.account,
+                peer = peer.1,
+                ?kind,
+                "market line left out: a person is being answered"
+            );
+            return Ok(());
+        }
         let text = Self::reply_text(&kind, c)?;
         // As in 2012 some haggle where everyone hears it and others only write. After a restart all log in and answer at
         // once, which gave one listener 40 of these lines in the first minute.
@@ -206,6 +215,7 @@ impl Market {
                 c.get(u16::try_from(g.kind)?)?;
             }
         }
+        let person = self.people.contains(&r.peer.0);
         let revision_current = if let ReplyKind::Thanks(witness) = &r.kind {
             witness.validate()?;
             let own = witness
@@ -224,7 +234,8 @@ impl Market {
                     .checked_add(1)
                     .context("invalid market receipt revision")?
         } else {
-            v.character.inventory_revision == r.revision
+            // What the bag must hold for a person's answer is looked up below.
+            person || v.character.inventory_revision == r.revision
         };
         if r.session != [v.session.world, v.session.player, v.session.character]
             || r.account != v.session.account
@@ -244,6 +255,10 @@ impl Market {
         }
         let answered = |kind: &ReplyKind| -> Result<bool> {
             Ok(match kind {
+                // Another trade may settle while this is typed; the price stands as long as the goods are there.
+                ReplyKind::Counter(q) | ReplyKind::Terms(q) if person => {
+                    self.spare(v, c, future, q[0].kind)? >= q[0].quantity
+                }
                 ReplyKind::Counter(q) | ReplyKind::Offer(q) | ReplyKind::Terms(q) => {
                     self.quote(v, c, future)?.as_ref() == Some(q)
                         && v.character
@@ -272,7 +287,7 @@ impl Market {
             })
         };
         // A person who wrote from across the Nexus reads the answer there.
-        if self.people.contains(&r.peer.0)
+        if person
             && v.player_markers
                 .iter()
                 .any(|m| m.id == r.peer.0 && m.account == r.peer.1 && m.name == r.peer.2)

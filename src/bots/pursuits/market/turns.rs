@@ -209,6 +209,15 @@ impl Market {
         let (player, account, name) = &reply.peer;
         (current && self.people.contains(player)).then(|| (*account, name.clone()))
     }
+    /// Whether it is writing to a person right now.
+    pub(in crate::bots) fn answering(&self) -> bool {
+        self.telling().is_some() || self.outgoing.as_ref().is_some_and(|m| m.text == SORRY)
+    }
+    /// Nothing takes the place of a line a person is waiting for, except the next line to them.
+    pub(super) fn may_write(&self, name: &str) -> bool {
+        let to = self.outgoing.as_ref().map(|m| &m.channel);
+        !self.answering() || to == Some(&Channel::Tell(name.into()))
+    }
     /// The price told to `account` can be read now, so a "k" and the wait for it count from here.
     pub(in crate::bots) fn price_read(&mut self, account: i32, now: u64) {
         if let Some((_, _, until)) = self.bid.0.as_mut().filter(|bid| bid.0 == account) {
@@ -377,7 +386,9 @@ impl Market {
     }
     pub(super) fn excuse(&mut self, account: i32, name: String) {
         self.released = Some(account);
-        self.queue(SORRY.into(), Channel::Tell(name));
+        if self.may_write(&name) {
+            self.queue(SORRY.into(), Channel::Tell(name));
+        }
     }
     pub(in crate::bots) fn excuse_window(&mut self) {
         let window = self.incoming.as_ref();
@@ -413,7 +424,9 @@ impl Market {
         if self.promised().is_none() {
             society.end_terms(me);
         }
-        let Some(mut call) = self.called.0.take_if(|call| now >= call.due) else {
+        // One person after the other.
+        let answering = self.answering();
+        let Some(mut call) = (self.called.0).take_if(|call| now >= call.due && !answering) else {
             return Ok(());
         };
         let taken = society.dealer(call.account, &call.text, now);
@@ -444,7 +457,6 @@ impl Market {
             && self.locked()
             && self.advertised(v).is_some()
             && call.offers.iter().all(|(_, ad)| ad.is_none())
-            && self.outgoing.is_none()
         {
             let mut next = self.clone();
             let no = ReplyKind::No("sry already trading".into());
