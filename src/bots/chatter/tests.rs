@@ -686,12 +686,15 @@ fn a_realm_talks_about_one_death_every_two_minutes_at_most() {
     let mut crowd = Crowd::new(6);
     crowd.stage.scenes = &DEATHS;
     crowd.bond = 3;
-    let mut talks = Vec::new();
-    for second in 0..3600 {
-        if second % 15 == 0 {
+    let (mut talks, mut lines) = (Vec::new(), 0);
+    let log = std::env::temp_dir().join(format!("openrotmg-deaths-{}", std::process::id()));
+    let logs = crate::lag_log::capture(&log);
+    for second in 0..3660 {
+        if second % 15 == 0 && second < 3600 {
             crowd.death(20, true, [-1; 4]);
         }
         let said = crowd.run(1);
+        lines += said.len() as u64;
         if !said.is_empty() && talks.last().is_none_or(|last| second > last + 30) {
             talks.push(second);
         }
@@ -704,6 +707,16 @@ fn a_realm_talks_about_one_death_every_two_minutes_at_most() {
     assert!((10..=30).contains(&talks.len()), "{talks:?}");
     assert!(talks.windows(2).all(|t| t[1] - t[0] >= 120), "{talks:?}");
     assert!(crowd.asked < 100, "{}", crowd.asked);
+    drop(logs);
+    let logged = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_file(log).unwrap();
+    let ends = logged.lines().map(|line| {
+        let line: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(line["fields"]["level"], 20);
+        line["fields"]["lines"].as_u64().unwrap()
+    });
+    assert_eq!(ends.sum::<u64>(), lines, "{logged}");
+    assert!(!logged.contains("noo"), "{logged}");
 }
 
 #[tokio::test]

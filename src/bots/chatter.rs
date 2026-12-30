@@ -388,7 +388,8 @@ enum Proof {
     Visible(i32),
     Gone(u16),
     Worn(i32, i32),
-    Death(String),
+    /// The victim and its level.
+    Death(String, i32),
 }
 #[derive(Clone, Debug)]
 struct Fact {
@@ -730,7 +731,11 @@ impl Watch {
             };
             // The whole world reads the notice; strangers far away only care when a level 20 dies.
             if death.seen.is_some() || death.bond > 0 || level == 20 {
-                let mut fact = Fact::new(Trigger::Death, Proof::Death(death.victim.clone()), []);
+                let mut fact = Fact::new(
+                    Trigger::Death,
+                    Proof::Death(death.victim.clone(), level),
+                    [],
+                );
                 fact.stir = death.stir(c);
                 self.recent.push((at, fact));
                 now.death = Some(death);
@@ -1111,7 +1116,7 @@ impl Stage {
         });
         let holds = match p.fact.proof {
             Proof::Standing => true,
-            Proof::Death(ref victim) => self.watches[&account].death.as_ref().is_some_and(|d| {
+            Proof::Death(ref victim, _) => self.watches[&account].death.as_ref().is_some_and(|d| {
                 &d.victim == victim && (d.seen.is_some() || d.bond > 0 || p.turn < 2)
             }),
             Proof::Holds(kind) => opener.items.contains(&kind),
@@ -1231,6 +1236,9 @@ impl Stage {
             self.quiet.push((p.session.0, p.last.1, now + gap));
         }
         *self.counts.entry(reason).or_default() += 1;
+        if let Proof::Death(_, level) = p.fact.proof {
+            tracing::info!(target: crate::lag_log::OUTCOME, account=p.cast[&Role::Opener], world=p.session.0, level, reason, lines=p.turn, "bot talk about a death ended");
+        }
         tracing::info!(scene=p.scene.id, reason, lines=p.turn, world=p.session.0, totals=?self.counts, "bot chatter ended");
     }
 }
