@@ -1685,6 +1685,41 @@ fn escape_forecast_counts_djinn_projectiles_only_once_per_player() {
 }
 
 #[test]
+fn a_crowd_in_a_dungeon_is_left_before_its_next_volley_kills() {
+    // Dec 29 2026: 26 of 612 entries to an Abyss or Undead Lair ended in death, all without trying to leave.
+    for (map, template, brutes, hp, leaves) in [
+        ("Abyss of Demons", "abyss-of-demons", 3, 300, true),
+        ("Abyss of Demons", "abyss-of-demons", 1, 300, false),
+        ("Abyss of Demons", "abyss-of-demons", 3, 500, false),
+        ("Realm", "realm", 3, 300, false),
+    ] {
+        let (c, mut v) = fixture();
+        v.map.name = map.into();
+        v.map.template = Some(template.into());
+        v.character.level = 20;
+        v.character.hp = hp;
+        for id in 3..3 + brutes {
+            v.objects.push(VisibleObject {
+                id,
+                kind: 0x671,
+                position: Pos { x: 11.5, y: 10.5 },
+                hp: 500,
+                max_hp: 500,
+                ..v.objects[0].clone()
+            });
+        }
+        let mut brain = Brain::new(ARCHETYPES[1], &v);
+        let d = brain.decide(&v, &c).unwrap();
+        assert_eq!(
+            matches!(d.journey, Some(Journey::Nexus)),
+            leaves,
+            "{brutes} Brutes at {hp} HP in {map}: {:?}",
+            d.goal
+        );
+    }
+}
+
+#[test]
 fn low_health_requires_an_attacker_nearby_to_use_the_reserve() {
     let (c, mut v) = fixture();
     v.quest = None;
