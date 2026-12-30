@@ -166,6 +166,8 @@ struct Crowd {
     regret: Option<String>,
     company: Option<String>,
     memory: Option<String>,
+    /// What the first bot wants.
+    wish: Option<String>,
     /// Who was asked for words about whose news.
     news: Vec<(i32, i32, String)>,
 }
@@ -195,6 +197,7 @@ impl Crowd {
             regret: None,
             company: None,
             memory: None,
+            wish: None,
             news: Vec::new(),
         };
         crowd.tick();
@@ -238,6 +241,7 @@ impl Crowd {
                 died: self.died,
                 heard: self.heard,
                 leisure: &|| self.leisure,
+                wish: self.wish.clone().filter(|_| v.session.account == 1),
             };
             let free = if calm(v, &self.c) {
                 Free::Yes
@@ -718,16 +722,10 @@ fn a_realm_talks_about_one_death_every_two_minutes_at_most() {
     assert!(crowd.asked < 100, "{}", crowd.asked);
 }
 
-#[tokio::test]
-async fn bots_beside_a_death_find_their_own_words_in_what_they_saw_and_heard() {
+/// A stand-in for the model that says "noo 1", "noo 2" and so on, and what it was asked.
+async fn model(app: &mut crate::server::App) -> Arc<Mutex<Vec<String>>> {
     use axum::{Json, Router, routing::post};
     use serde_json::json;
-    let (dir, mut app) = crate::server::test_app();
-    app.world.clock.set_paused(true);
-    let (_a, first, mut heard, one) = actor(&app, "mourner-a", "Biceps", [-1; 8]).await;
-    let (_b, second, _out, two) = actor(&app, "mourner-b", "Triceps", [-1; 8]).await;
-    let (_c, third, _other, victim) = actor(&app, "mourner-c", "Kadabu", [-1; 8]).await;
-    let mut brains = [one, two];
     let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
     let provider = Router::new().route(
         "/",
@@ -752,6 +750,18 @@ async fn bots_beside_a_death_find_their_own_words_in_what_they_saw_and_heard() {
     app.dialogue = Some(Arc::new(
         dialogue::Service::new("unused", &endpoint, std::time::Duration::from_secs(5)).unwrap(),
     ));
+    prompts
+}
+
+#[tokio::test]
+async fn bots_beside_a_death_find_their_own_words_in_what_they_saw_and_heard() {
+    let (dir, mut app) = crate::server::test_app();
+    app.world.clock.set_paused(true);
+    let (_a, first, mut heard, one) = actor(&app, "mourner-a", "Biceps", [-1; 8]).await;
+    let (_b, second, _out, two) = actor(&app, "mourner-b", "Triceps", [-1; 8]).await;
+    let (_c, third, _other, victim) = actor(&app, "mourner-c", "Kadabu", [-1; 8]).await;
+    let mut brains = [one, two];
+    let prompts = model(&mut app).await;
     app.society.lock().unwrap().chatter.scenes = Box::leak(
         parse(r#"[{"id":"mourning","on":"death","turns":[{"by":"opener"},{"by":"other"}]}]"#)
             .unwrap()
@@ -1094,4 +1104,85 @@ fn a_bad_deal_a_lost_partner_a_known_face_and_a_nearly_full_stat_are_news() {
         );
         assert!(crowd.stage.watches[&2].news.is_none());
     }
+}
+
+#[test]
+fn a_bot_says_what_it_needs_now_and_then_while_a_person_can_hear() {
+    let asks = |heard: bool, leisure: bool, place: &str| {
+        let mut crowd = Crowd::new(2);
+        crowd.play(r#"[{"id":"wish","on":"wish","turns":[{"by":"opener"}]}]"#);
+        (crowd.heard, crowd.leisure) = (heard, leisure);
+        crowd.wish = Some("Doom Bow".into());
+        crowd.travel(place, -2);
+        let said = crowd.run(40 * 60);
+        assert!(said.iter().all(|(account, _)| *account == 1), "{said:?}");
+        let now = crowd.views[0].elapsed_ms;
+        let known = crowd.stage.wishes.get(&1).map(|(item, _)| item.as_str());
+        assert_eq!(known, (!said.is_empty()).then_some("Doom Bow"));
+        assert!(crowd.stage.wish(1, now + WISH_MS).is_none());
+        said.len()
+    };
+    assert!((2..=4).contains(&asks(true, true, "nexus")));
+    assert_eq!(asks(false, true, "nexus"), 0);
+    assert_eq!(asks(true, false, "nexus"), 0);
+    assert_eq!(asks(true, true, "vault"), 0);
+}
+
+#[tokio::test]
+async fn nobody_walks_off_while_telling_something() {
+    let (dir, mut app) = crate::server::test_app();
+    app.world.clock.set_paused(true);
+    let (_a, id, mut heard, mut brain) = actor(&app, "teller", "Biceps", [-1; 8]).await;
+    let (_b, person, _out, _) = actor(&app, "listener", "Rue", [-1; 8]).await;
+    let _prompts = model(&mut app).await;
+    app.society.lock().unwrap().chatter.scenes = Box::leak(parse(NEWS).unwrap().into_boxed_slice());
+    let chatty = (0..).map(|n| format!("chatty{n}"));
+    let chatty = chatty.into_iter().find(|name| talkativeness(name) == 1.);
+    brain.profile.identity = chatty.unwrap().leak();
+    brain.holiday.humans = [person].into();
+    let nothing = Decision {
+        goal: Goal::Wait,
+        movement: None,
+        aim: None,
+        item: None,
+        journey: None,
+        chat: None,
+    };
+    let (mut stayed, mut said) = (0, None);
+    for tick in 0..6000 {
+        let v = app
+            .world
+            .directory(move |d| {
+                d.tick += 1;
+                d.worlds.get_mut(&-2).unwrap().step();
+                d.player_view(id)
+            })
+            .await
+            .unwrap();
+        assert!(tick > 100 || !brain.awaits_answer(&v), "free to go");
+        if tick % 800 == 0 && said.is_none() {
+            brain.mind.market.regret = Some("You traded too cheap.".into());
+        }
+        brain.advance_composition(&app, &v).await.unwrap();
+        perform(&app, &mut brain, &v, &nothing, true).await.unwrap();
+        if brain.mourning.is_some() || brain.composing(Source::Chatter).is_some() {
+            stayed += 1;
+            assert!(brain.awaits_answer(&v), "tick {tick}");
+        }
+        while let Ok(packet) = heard.try_recv() {
+            if packet.id == wire::TEXT {
+                said.get_or_insert(tick);
+            }
+        }
+        if said.is_some_and(|at| tick > at + 60) {
+            assert!(!brain.awaits_answer(&v), "news needs no answer");
+            break;
+        }
+        if brain.mourning.is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+    assert!(said.is_some() && stayed > 20, "{said:?}, {stayed}");
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
 }

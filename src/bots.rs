@@ -282,6 +282,8 @@ struct Brain {
     attention: composer::Attention,
     /// Whoever this player last asked something, and when that line appeared.
     asked: Option<(String, u64)>,
+    /// Until when it stays in the Nexus to tell something or to be answered.
+    telling_until: u64,
     clipboard: String,
     call_goal: Option<Goal>,
     aftermath: Option<events::Speech>,
@@ -442,6 +444,7 @@ impl Brain {
             draft: None,
             attention: composer::Attention::default(),
             asked: None,
+            telling_until: 0,
             clipboard: String::new(),
             call_goal: None,
             aftermath: None,
