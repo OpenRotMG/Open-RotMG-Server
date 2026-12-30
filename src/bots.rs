@@ -2541,6 +2541,7 @@ impl Brain {
                 );
                 self.plan
                     .record(plan::now(), plan::Kind::Escape, None, reason.into());
+                self.escort.told = false;
                 decision.journey = Some(Journey::Nexus);
                 return Ok(true);
             }

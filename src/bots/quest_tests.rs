@@ -1699,17 +1699,14 @@ fn a_crowd_in_a_dungeon_is_left_before_its_next_volley_kills() {
         v.character.level = 20;
         v.character.hp = hp;
         for id in 3..3 + brutes {
-            v.objects.push(VisibleObject {
-                id,
-                kind: 0x671,
-                position: Pos { x: 11.5, y: 10.5 },
-                hp: 500,
-                max_hp: 500,
-                ..v.objects[0].clone()
-            });
+            let mut brute = fixture().1.objects.remove(0);
+            (brute.id, brute.kind, brute.position) = (id, 0x671, Pos { x: 11.5, y: 10.5 });
+            v.objects.push(brute);
         }
         let mut brain = Brain::new(ARCHETYPES[1], &v);
+        brain.escort.told = true;
         let d = brain.decide(&v, &c).unwrap();
+        assert_eq!(brain.escort.told, !leaves, "a partner is told");
         assert_eq!(
             matches!(d.journey, Some(Journey::Nexus)),
             leaves,

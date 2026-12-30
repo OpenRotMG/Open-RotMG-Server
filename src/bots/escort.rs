@@ -17,7 +17,8 @@ pub(super) struct Escort {
     started: u64,
     stalled: Option<(u64, Option<Pos>)>,
     limit: Option<u8>,
-    told: bool,
+    /// The partner has heard why this player is not beside it.
+    pub told: bool,
     pub died: bool,
     /// The dungeon portal they went through or stand at.
     door: Option<i32>,
