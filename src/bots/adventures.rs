@@ -300,6 +300,12 @@ impl Society {
         let deal = self.deals.get(&(person, text.to_owned()));
         deal.filter(|deal| deal.until > now)
     }
+    /// They are still at it, so nobody else takes the offer up.
+    pub(super) fn keep_deal(&mut self, person: i32, text: &str, until: u64) {
+        if let Some(deal) = self.deals.get_mut(&(person, text.to_owned())) {
+            deal.until = until.max(deal.until);
+        }
+    }
     /// The last offer of the person called `name` that a bot is dealing with.
     pub(super) fn deal_with(&self, name: &str, now: u64) -> Option<&Deal> {
         let deals = self.deals.values();

@@ -764,3 +764,19 @@ fn a_person_can_take_a_price_the_bots_said_to_each_other() {
     hear(&mut crowd, &mut society, "ill take it", 10);
     assert_eq!(told(&crowd), [Some("no: sry already trading")]);
 }
+
+/// Client, Dec 30 2026: "DONT GOT MAGUS" from the next bot while the seller was handing the robe over.
+#[test]
+fn nobody_else_steps_in_while_someone_repeats_an_offer() {
+    let mut society = Society::default();
+    let mut crowd = [trader(11, 1., -1, MOON_ROBE), trader(12, 6., -1, MOON_ROBE)];
+    // The second one hears it only once the first has named its price.
+    hear(&mut crowd[..1], &mut society, ROBE, 5);
+    assert!(crowd[0].2.outgoing.take().is_some());
+    crowd[1].1.elapsed_ms = crowd[0].1.elapsed_ms;
+    for repeat in 0..12 {
+        hear(&mut crowd, &mut society, ROBE, 10);
+        crowd[0].2.outgoing = None;
+        assert_eq!(told(&crowd)[1], None, "after {repeat} repeats");
+    }
+}

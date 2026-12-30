@@ -515,6 +515,7 @@ impl Market {
                     "repeated offer not answered again"
                 );
                 self.bid = next.bid;
+                society.keep_deal(call.account, &call.text, now + STANDBY_MS);
                 return Ok(());
             }
         }
