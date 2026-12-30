@@ -3045,7 +3045,7 @@ fn a_way_round_is_sought_to_a_last_hero_in_a_tower_nearby() {
 #[test]
 fn a_realms_last_heroes_are_set_off_for_at_once_but_attacked_together() {
     let far = Pos { x: 10.5, y: 90.5 };
-    for (kind, party) in [(0x928, 3), (0xd5f, 4)] {
+    for (kind, party) in [(0x928, 1), (0xd5f, 4), (0xd59, 3)] {
         for (left, sets_off) in [(10, true), (11, false)] {
             let (c, mut v) = hero_fixture(kind, far);
             v.player_markers.clear();
@@ -3054,11 +3054,31 @@ fn a_realms_last_heroes_are_set_off_for_at_once_but_attacked_together() {
             brain.weigh_rally(&v, &c);
             assert_eq!(brain.rally.joins(2), sets_off, "{kind:#x} {left} left");
             v.position.y = far.y - 25.;
-            for (present, waits) in [(party - 1, sets_off), (party, false)] {
+            for present in 1..=party {
+                let waits = sets_off && present < party;
                 v.player_markers = (1..present).map(|id| marker(id, v.position)).collect();
                 brain.weigh_rally(&v, &c);
                 assert_eq!(brain.rally.holding, waits, "{kind:#x} {left} {present}");
             }
         }
+    }
+}
+
+#[test]
+fn a_ghost_kings_master_is_shot_while_the_king_cannot_be_hurt() {
+    let (c, mut v) = hero_fixture(0x928, Pos { x: 10.5, y: 14.5 });
+    v.player_markers.clear();
+    v.objects[0].condition_mask = Some(crate::condition::bit(crate::condition::INVULNERABLE));
+    let mut master = hero_fixture(0x929, Pos { x: 13.5, y: 11.5 })
+        .1
+        .objects
+        .remove(0);
+    master.id = 3;
+    v.objects.push(master);
+    for (left, shoots) in [(10, true), (11, false)] {
+        v.map.heroes_left = Some(left);
+        let d = Brain::new(ARCHETYPES[1], &v).decide(&v, &c).unwrap();
+        let aims = matches!(d.goal, Goal::Hunt(3) | Goal::Fight(3)) && d.aim.is_some();
+        assert_eq!(aims, shoots, "{left} left: {:?} {:?}", d.goal, d.journey);
     }
 }

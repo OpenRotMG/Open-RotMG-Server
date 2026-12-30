@@ -971,7 +971,7 @@ fn hero_falls(kind: u16, heroes_left: usize, wizards: i32, limit_ms: u64) -> Opt
 #[ignore = "minutes of a real Realm; run with --release"]
 fn a_crowd_finishes_a_last_pentaract_and_ghost_king() {
     std::thread::scope(|s| {
-        for (kind, wizards, falls) in [(0xd5f, 6, true), (0x928, 5, true), (0x928, 1, false)] {
+        for (kind, wizards, falls) in [(0xd5f, 6, true), (0x928, 5, true), (0x928, 1, true)] {
             s.spawn(move || {
                 let at = hero_falls(kind, 10, wizards, 400_000);
                 eprintln!("{kind:#x} against {wizards} fell at {at:?} ms");

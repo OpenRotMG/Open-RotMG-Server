@@ -245,6 +245,7 @@ pub(super) fn vulnerable(enemy: &crate::world::view::VisibleObject) -> bool {
     })
 }
 
+const GHOST_MASTER: u16 = 0x929;
 /// One of the last heroes, for a player with the level and gear to help kill it.
 pub(super) fn last_hero(
     v: &PlayerView,
@@ -254,7 +255,8 @@ pub(super) fn last_hero(
     v.map
         .heroes_left
         .is_some_and(|left| left <= crate::world::LAST_HEROES)
-        && crate::quest::hero(enemy.kind)
+        // A Ghost King cannot be hurt before his Master has been; it hits softly, but its 100000 health scared bots off.
+        && (crate::quest::hero(enemy.kind) || enemy.kind == GHOST_MASTER)
         && events::equipped(v, content)
 }
 
