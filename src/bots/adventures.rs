@@ -77,6 +77,23 @@ impl Purpose {
             Self::Equipment | Self::Experience => true,
         }
     }
+    /// Why this player and `person` can't do this together, for the one who has to say so.
+    pub(super) fn obstacle(
+        self,
+        v: &PlayerView,
+        c: &Content,
+        person: &VisibleObject,
+    ) -> Option<String> {
+        if !self.suits(v, c) {
+            Some("you are not ready for that yet".into())
+        } else if self == Self::Experience || self.public_ready(person, c) {
+            None
+        } else if person.hp * 4 < person.max_hp * 3 {
+            Some(format!("{} is hurt", person.name))
+        } else {
+            Some(format!("{} is not strong enough for that", person.name))
+        }
+    }
     pub(super) fn portal(self) -> Option<u16> {
         match self {
             Self::Equipment | Self::Experience => Some(0x717),
@@ -373,6 +390,37 @@ impl Society {
             .iter()
             .find(|o| o.from.account == account)
             .cloned()
+    }
+    /// What this player would do with a person who asks to come along, or why it won't, for it to say.
+    pub(super) fn takes_along(
+        &self,
+        brain: &Brain,
+        v: &PlayerView,
+        c: &Content,
+        person: &VisibleObject,
+    ) -> Result<std::result::Result<Purpose, String>> {
+        if let Some(why) = brain.promised(v, &person.name) {
+            return Ok(Err(why));
+        }
+        let own = |t: &&Adventure| {
+            !t.finished && (t.members.iter()).any(|m| m.account == v.session.account)
+        };
+        let trip = self.trips.iter().find(own);
+        if let Some(trip) = trip {
+            let guest = trip.members.iter().find(|m| Some(m.account) == trip.guest);
+            if let Some(guest) = guest.filter(|g| Some(g.account) != person.account) {
+                return Ok(Err(format!("you are playing with {}", guest.name)));
+            }
+        }
+        // Whoever needs nothing more still farms.
+        let purpose = match trip {
+            Some(trip) => trip.purpose,
+            None => brain.ambition(v, c)?.unwrap_or(Purpose::Godlands),
+        };
+        Ok(match purpose.obstacle(v, c, person) {
+            Some(why) => Err(format!("{why}: you want to {}", purpose.describe(c))),
+            None => Ok(purpose),
+        })
     }
     /// The invitation the two are talking about, kept open while they do, and where they would rather go.
     pub(super) fn discuss(

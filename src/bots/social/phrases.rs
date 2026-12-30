@@ -559,6 +559,32 @@ fn around_dungeon(text: &str) -> Option<(u16, String)> {
 const COMPANY: &str = "here tp open opened up now rn come lets go do doing any1 every1 all guys want wanna who to join \
     me us at in im is theres popped dropped on ppl people hurry fast quick quickly yes yo hey run pit world near with go";
 
+/// Asking to come along or play together, in words of their own: "can i follow u", "wanna play together".
+pub(in crate::bots) fn asks_along(text: &str) -> bool {
+    let line = plain(text);
+    let line = ["hey ", "yo ", "hi ", "yes "]
+        .iter()
+        .find_map(|hail| line.strip_prefix(hail))
+        .unwrap_or(&line);
+    let line = line.strip_prefix("any1 ").unwrap_or(line);
+    let among = |list: &str, word: &str| list.split(' ').any(|w| w == word);
+    ASKING_ALONG.split('|').any(|ask| {
+        let Some(rest) = line.strip_prefix(ask).and_then(|r| r.strip_prefix(' ')) else {
+            return false;
+        };
+        let words: Vec<_> = rest.split(' ').collect();
+        // "can i go" asks for leave, "can i go with u" for company.
+        let shared = ask.ends_with("me") || words.contains(&"with") || words.contains(&"together");
+        (among("come follow join play team tag party group with", words[0])
+            || shared && among("go run lvl level quest farm fight stay stick", words[0]))
+            && words.iter().skip(1).all(|word| among(AROUND_ALONG, word))
+    })
+}
+const ASKING_ALONG: &str = "can i|can we|could i|could we|may i|mind if i|do u mind if i|let me|lemme|lets|wanna|want to|\
+    u wanna|u want to|do u wanna|do u want to|i wanna|i want to|take me|help me|can u help me|can u take me";
+const AROUND_ALONG: &str = "with u me us my ur together along to too up now rn here group team party lol pls man bro dude \
+    guys then level lvl";
+
 /// Taking the price someone named.
 pub(in crate::bots) fn agrees(text: &str) -> bool {
     understand(text) == Some(Accept)
