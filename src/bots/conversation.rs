@@ -686,6 +686,47 @@ impl Brain {
             .is_some_and(|t| t.account == account && t.until > now)
     }
 
+    /// A line for someone in this world that no model needs to word.
+    pub(super) fn words_for(
+        &self,
+        person: &crate::world::view::PlayerMarker,
+        heard: &str,
+        line: &str,
+    ) -> dialogue::Request {
+        dialogue::Request {
+            speaker: person.id,
+            name: person.name.clone(),
+            session: self.session,
+            created: std::time::Instant::now(),
+            payload: serde_json::json!({"allowed_intents":[Intent::Talk],"message":heard}),
+            plan: None,
+            answer: Some(self.typed(Intent::Talk, line)),
+            whisper: false,
+        }
+    }
+    /// Chat reaches the whole Realm, so a person may name this player, or be out with it, and ask it along from anywhere.
+    fn asked_from_afar(
+        &mut self,
+        line: &Line,
+        v: &PlayerView,
+        content: &Content,
+        society: &mut adventures::Society,
+    ) -> Result<Option<dialogue::Request>> {
+        let Some(person) = v.player_markers.iter().find(|m| {
+            m.id == line.actor && m.name == line.name && self.mind.market.people.contains(&m.id)
+        }) else {
+            return Ok(None);
+        };
+        let named = phrases::addressed(&line.text, self.mind.market.name.as_str());
+        let partner = self.guest() == Some(person.account);
+        let words = named.or_else(|| partner.then(|| line.text.clone()));
+        let Some(portal) = words.and_then(|words| phrases::asked_dungeon(&words)) else {
+            return Ok(None);
+        };
+        let answer = self.asked_along(v, content, (person.account, &line.name), portal, society)?;
+        Ok(Some(self.words_for(person, &line.text, &answer)))
+    }
+
     /// Hears one line and asks for an answer when it was meant for this player.
     pub(super) fn dialogue_request(
         &mut self,
@@ -759,7 +800,7 @@ impl Brain {
                 && p.hp > 0
                 && p.position.distance(v.position) <= 12.
         }) else {
-            return Ok(None);
+            return self.asked_from_afar(&line, v, content, society);
         };
         let account = peer.account.expect("filtered account");
         let named = addresses(&line.text, self.mind.market.name.as_str());
@@ -784,15 +825,22 @@ impl Brain {
         });
         let partner = host.or(society.partner(account, now));
         let continued = partner == Some(me) && (host.is_some() || self.conversing(account, now));
-        let to_all = phrases::understand(&line.text) == Some(Meaning::AnyoneReal);
+        let words = phrases::addressed(&line.text, self.mind.market.name.as_str())
+            .unwrap_or_else(|| line.text.clone());
+        let asked = phrases::asked_dungeon(&words);
+        let to_all =
+            asked.is_some() || phrases::understand(&line.text) == Some(Meaning::AnyoneReal);
         // Someone talking to nobody in particular gets the closest bot free to stay, unless other people are around.
         let approached = partner.is_none()
             && !society.leaving(me)
+            && !(asked.is_some() && self.profile.seated)
             && (to_all || distance <= 5.)
             && !v.objects.iter().any(|p| {
                 p.id != peer.id
                     && p.hp > 0
-                    && p.account.is_some_and(|a| !society.leaving(a))
+                    && p.account.is_some_and(|a| {
+                        !society.leaving(a) && (asked.is_none() || !society.seated(a))
+                    })
                     && p.position.distance(peer.position)
                         < if to_all || society.inhabitant(p.account.expect("checked account")) {
                             distance
@@ -800,10 +848,9 @@ impl Brain {
                             8.
                         }
             });
-        // "lets do abyss" is a call to everyone, but from someone on an outing it is meant for the others on it.
-        let ours = host == Some(me) && phrases::called_dungeon(&line.text).is_some();
         let meant = continued || approached;
-        if !named && !invited && !ours && (broadcast(&line.text) || !meant) {
+        // Live, Dec 29 2026: "come sprite with me" to one bot was small talk by name and a call to everyone without it.
+        if !named && !invited && (asked.is_none() && broadcast(&line.text) || !meant) {
             return Ok(None);
         }
         tracing::info!(
@@ -823,11 +870,15 @@ impl Brain {
             now,
         );
         society.talk(account, me, now + LULL);
-        let name = self.mind.market.name.as_str();
-        let words = phrases::addressed(&line.text, name).unwrap_or_else(|| line.text.clone());
         let elsewhere = phrases::suggestion(&words)
             .and_then(adventures::Purpose::suggested)
-            .filter(|_| invited || self.guest() == Some(account));
+            .filter(|_| asked.is_none() && (invited || self.guest() == Some(account)));
+        let along = match asked {
+            Some(portal) => {
+                Some(self.asked_along(v, content, (account, &peer.name), portal, society)?)
+            }
+            None => None,
+        };
         let agreed = elsewhere.filter(|p| p.suits(v, content) && p.public_ready(peer, content));
         let offered = society.discuss(me, account, agreed, now);
         let mut extra = None;
@@ -842,7 +893,9 @@ impl Brain {
         };
         let memories = self.memories(account, society.friend(me, account));
         let seen = Peer::seen(peer)?;
-        let answer = if agreed.is_some() && offered.is_some() {
+        let answer = if let Some(line) = along {
+            Some(self.typed(Intent::Talk, &line))
+        } else if agreed.is_some() && offered.is_some() {
             Some(self.reply(Intent::Join, answers(Intent::Join, Meaning::Accept)))
         } else if let Some(purpose) = agreed {
             society.redirect(me, purpose);
@@ -892,18 +945,16 @@ impl Brain {
         v: &PlayerView,
         content: &Content,
         friend: bool,
+        society: &mut adventures::Society,
     ) -> Result<dialogue::Request> {
         let allowed = [Intent::Talk, Intent::Decline, Intent::Silent];
         let memories = self.memories(peer.account, friend);
-        let call = self.private_call(v, content, (peer.account, &peer.name), text)?;
-        let answer = match call.map(|line| self.typed(Intent::Talk, &line)) {
-            None => self.plain_answer(
-                text,
-                (v, content, (peer.account, &peer.name)),
-                &allowed,
-                &memories,
-            )?,
-            answer => answer,
+        let from = (peer.account, peer.name.as_str());
+        let answer = if let Some(portal) = phrases::asked_dungeon(text) {
+            let line = self.asked_along(v, content, from, portal, society)?;
+            Some(self.typed(Intent::Talk, &line))
+        } else {
+            self.plain_answer(text, (v, content, from), &allowed, &memories)?
         };
         let answer = match answer {
             None => self.item_answer(text, peer, (v, content), true)?,
@@ -1070,11 +1121,7 @@ mod tests {
                 (false, "Rue: oh i was following u".into()),
             ]
         );
-        for (speaker, text) in [
-            (jo, "how do u know me"),
-            (rue, "wts def"),
-            (rue, "snake pit"),
-        ] {
+        for (speaker, text) in [(jo, "how do u know me"), (rue, "wts def")] {
             assert!(
                 hear(&mut brain, &v, &c, &mut society, speaker, text).is_none(),
                 "{text}"
@@ -1332,7 +1379,15 @@ mod tests {
         for near in [true, false] {
             v.objects[0].position.x += if near { 0. } else { 20. };
             let peer = Peer::online(&v, "Rue".into(), online);
-            let request = (brain.whisper_request("where r u", &peer, &v, &c, false)).unwrap();
+            let request = (brain.whisper_request(
+                "where r u",
+                &peer,
+                &v,
+                &c,
+                false,
+                &mut adventures::Society::default(),
+            ))
+            .unwrap();
             let facts = facts(&request.payload["scene"]);
             assert!(facts.contains("You are in Realm now."), "{facts}");
             assert!(facts.contains("writing you a private message"), "{facts}");

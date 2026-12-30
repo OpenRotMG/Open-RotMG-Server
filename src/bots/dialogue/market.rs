@@ -906,7 +906,14 @@ mod tests {
         let peer = conversation::Peer::online(&v, name, (person, account, v.character.class, 1));
         brain.mind.market.people.insert(person);
         let request = brain
-            .whisper_request(&text, &peer, &v, &app.content, false)
+            .whisper_request(
+                &text,
+                &peer,
+                &v,
+                &app.content,
+                false,
+                &mut app.society.lock().unwrap(),
+            )
             .unwrap();
         assert_eq!(request.payload["market_translation"], true);
         let mut pending = Pending::start(service.clone(), request, brain.profile);

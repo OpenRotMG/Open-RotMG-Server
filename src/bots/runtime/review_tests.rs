@@ -572,7 +572,14 @@ async fn a_private_message_gets_a_private_answer_that_remembers_the_sender() {
         near: false,
     };
     let request = brain
-        .whisper_request("do i know u", &asker, &view, &app.content, true)
+        .whisper_request(
+            "do i know u",
+            &asker,
+            &view,
+            &app.content,
+            true,
+            &mut app.society.lock().unwrap(),
+        )
         .unwrap();
     let answer = request.answer.unwrap().reply;
     assert_eq!(answer.to_lowercase(), "we did a dungeon together");
@@ -587,7 +594,14 @@ async fn a_private_message_gets_a_private_answer_that_remembers_the_sender() {
         Some(("Trader".into(), answer))
     );
     let follow_up = brain
-        .whisper_request("lol which one", &asker, &view, &app.content, true)
+        .whisper_request(
+            "lol which one",
+            &asker,
+            &view,
+            &app.content,
+            true,
+            &mut app.society.lock().unwrap(),
+        )
         .unwrap();
     let scene = &follow_up.payload["scene"]["messages"];
     assert_eq!(scene[1]["content"], "Peer: do i know u");

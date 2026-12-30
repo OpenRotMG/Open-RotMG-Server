@@ -499,6 +499,37 @@ fn anyone_fit_for_the_dungeon_can_find_a_far_caller_and_everyone_else_says_no_fo
     assert!(b.reachable(&v, &c, snake, far), "or from where snakes live");
 }
 
+/// Live, Dec 29 2026: beginners who can't read the minimap answered "train here" 14 times in three hours.
+#[test]
+fn only_those_fit_for_the_godlands_answer_a_call_from_there() {
+    let accepted = |level, text: &str, minimap| {
+        (1..=30).any(|account| {
+            let (c, mut v, mut b) = sprite_scene(account);
+            v.character.level = level;
+            b.profile.recovery = 0.3;
+            b.profile.companions = 9.;
+            b.crowd.knows_minimap = minimap;
+            for id in 11..=13 {
+                v.player_markers.push(PlayerMarker {
+                    id,
+                    account: 200 + id,
+                    name: format!("Farmer{id}"),
+                    position: v.player_markers[0].position,
+                });
+            }
+            decided(&mut b, &v, &c, text).unwrap().0 == "accepted"
+        })
+    };
+    for text in ["train here", "tp"] {
+        for minimap in [true, false] {
+            for (level, fit) in [(5, false), (13, false), (16, true), (20, true)] {
+                let went = accepted(level, text, minimap);
+                assert_eq!(went, fit, "{text}, level {level}, minimap {minimap}");
+            }
+        }
+    }
+}
+
 #[test]
 fn people_call_dungeons_in_their_own_words_and_bots_do_not() {
     for (text, call) in [
@@ -574,12 +605,18 @@ fn called(
     crowd: &mut [(Content, PlayerView, Brain)],
     seconds: u64,
 ) -> (BTreeSet<i32>, Vec<String>) {
-    let mut society = adventures::Society::default();
-    let (mut gone, mut said) = (BTreeSet::new(), vec![]);
     for (c, v, b) in &mut *crowd {
         b.receive_call(v, c, 3, "GuestObserved", "", "sprite")
             .unwrap();
     }
+    act(crowd, &mut adventures::Society::default(), seconds)
+}
+fn act(
+    crowd: &mut [(Content, PlayerView, Brain)],
+    society: &mut adventures::Society,
+    seconds: u64,
+) -> (BTreeSet<i32>, Vec<String>) {
+    let (mut gone, mut said) = (BTreeSet::new(), vec![]);
     for _ in 0..seconds * 5 {
         for (c, v, b) in &mut *crowd {
             v.elapsed_ms += 200;
@@ -587,11 +624,36 @@ fn called(
             if b.call_target(v, c).unwrap().is_some() {
                 gone.insert(v.session.account);
             }
-            b.own_up(v, &mut society);
+            b.own_up(v, c, society).unwrap();
             said.extend(b.remark.take().map(|(line, _)| line.to_lowercase()));
         }
     }
     (gone, said)
+}
+
+/// Live, Dec 29 2026: 40 hurt bots accepted and 47 stayed in reserve, and two set off in an hour.
+#[test]
+fn the_hurt_do_not_keep_the_ready_at_home_and_join_only_while_there_is_room() {
+    for first in 1..=30 {
+        for (ready, late) in [(3, 0), (1, 1), (0, 2)] {
+            let mut crowd: Vec<_> = (0..ready + 4).map(|n| sprite_scene(first + n)).collect();
+            let hurt = first + ready;
+            for (c, v, b) in &mut crowd {
+                v.character.hp /= if v.session.account < hurt { 1 } else { 2 };
+                b.receive_call(v, c, 3, "GuestObserved", "", "sprite")
+                    .unwrap();
+            }
+            let mut society = adventures::Society::default();
+            let (gone, _) = act(&mut crowd, &mut society, 6);
+            assert!(gone.iter().all(|account| *account < hurt), "hurt: {gone:?}");
+            assert!(gone.len() >= ready.min(2) as usize, "{gone:?} of {ready}");
+            for (_, v, _) in &mut crowd {
+                v.character.hp = v.character.stats[0];
+            }
+            let (healed, _) = act(&mut crowd, &mut society, 10);
+            assert_eq!(healed.len(), late, "{gone:?}, then {healed:?}");
+        }
+    }
 }
 
 #[test]
@@ -625,26 +687,4 @@ fn when_nobody_wants_it_one_sometimes_says_the_true_reason() {
     }
     let true_ones = ["", "maxed dex already", "alrdy maxed dex", "dont need dex"];
     assert_eq!(said, true_ones.map(str::to_owned).into(), "mostly nothing");
-}
-
-#[test]
-fn a_private_call_is_answered_with_what_the_bot_then_does() {
-    let caller = (200, "GuestObserved");
-    for account in 1..=20 {
-        for wants in [true, false] {
-            let (c, mut v, mut b) = sprite_scene(account);
-            if !wants {
-                v.character.base_stats = c.classes[&v.character.class].caps;
-            }
-            let line = b.private_call(&v, &c, caller, "come sprite").unwrap();
-            let line = line.unwrap();
-            assert_eq!(line.contains("omw"), wants, "{line}");
-            assert_eq!(b.call_target(&v, &c).unwrap() == Some(3), wants);
-        }
-    }
-    let (c, mut v, mut b) = sprite_scene(1);
-    assert_eq!(b.private_call(&v, &c, caller, "nice staff").unwrap(), None);
-    v.player_markers.clear();
-    let line = b.private_call(&v, &c, caller, "sprite").unwrap().unwrap();
-    assert!(line.contains("realm"), "{line}");
 }

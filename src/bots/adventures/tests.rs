@@ -701,3 +701,380 @@ fn member(account: i32) -> Member {
         name: name.into(),
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Named,
+    Near,
+    Private,
+}
+/// Rue says this to the bot; returns what it answers by itself.
+fn ask(
+    way: Way,
+    text: &str,
+    (c, v): (&Content, &PlayerView),
+    brain: &mut Brain,
+    society: &mut Society,
+) -> String {
+    let request = match way {
+        Way::Named => {
+            let text = format!("{} {text}", brain.mind.market.name);
+            hear(brain, v, c, society, &text)
+        }
+        Way::Near => hear(brain, v, c, society, text),
+        Way::Private => {
+            let peer = conversation::Peer::seen(&v.objects[0]).unwrap();
+            brain
+                .whisper_request(text, &peer, v, c, false, society)
+                .unwrap()
+        }
+    };
+    let reply = request.answer.map(|a| a.reply.to_lowercase());
+    brain.group = society.group(1, v.elapsed_ms);
+    reply.unwrap_or_else(|| panic!("{way:?} {text:?} is left to the model"))
+}
+/// The scene, with Dexterity still to gain.
+fn wanting_dexterity() -> (Content, PlayerView, Brain, Society) {
+    let (c, mut v, mut brain, society) = scene();
+    v.character.base_stats[5] = 10;
+    v.session.world = 1;
+    brain.session.0 = 1;
+    brain.nexus_until = 0;
+    observe(&mut brain, &v, &c);
+    (c, v, brain, society)
+}
+
+/// Daniel, Dec 29 2026: "I told this bot to come sprite with me and it didn't".
+#[test]
+fn whoever_is_asked_along_to_a_dungeon_says_yes_and_goes_in() {
+    let lines = [
+        "come sprite with me",
+        "sprite?",
+        "wanna do sprite",
+        "can u help me do sprite",
+        "lets go sprite world",
+    ];
+    for text in lines {
+        for way in [Way::Named, Way::Near, Way::Private] {
+            for (nexus, open, hurt) in [
+                (false, true, false),
+                (false, true, true),
+                (false, false, false),
+                (true, false, false),
+            ] {
+                let case = format!("{way:?} {text:?} nexus {nexus} open {open} hurt {hurt}");
+                let (c, mut v, mut brain, mut society) = wanting_dexterity();
+                if nexus {
+                    enter(&mut v, &mut brain, NEXUS, "nexus");
+                    portal(&mut v, 7, 0x712, 11.5);
+                    v.objects.last_mut().unwrap().name = "Medusa (3/85)".into();
+                }
+                if open {
+                    portal(&mut v, 8, 0x70c, 11.5);
+                }
+                let max = v.character.stats[0];
+                v.character.hp = if hurt { max / 2 } else { max };
+                let reply = ask(way, text, (&c, &v), &mut brain, &mut society);
+                assert_eq!(
+                    reply.contains("hp") || reply.contains("heal"),
+                    hurt,
+                    "{reply}"
+                );
+                assert_eq!(brain.guest(), Some(RUE), "{case}: {reply}");
+                let goes = |v: &mut PlayerView, brain: &mut Brain, id: i32| {
+                    (0..60).any(|_| {
+                        brain.escort(v);
+                        brain.meet_guest(v);
+                        let d = decide(brain, v, &c);
+                        v.elapsed_ms += 250;
+                        // The call at the door has been typed.
+                        if d.chat.is_some() {
+                            brain.portal = Some((id, v.time_ms));
+                        }
+                        v.position = d.movement.unwrap_or(v.position);
+                        stand(v, v.position);
+                        brain.goal = d.goal;
+                        matches!(d.journey, Some(Journey::Portal(to)) if to == id)
+                    })
+                };
+                if nexus {
+                    assert!(goes(&mut v, &mut brain, 7), "{case}: to the Realm");
+                    enter(&mut v, &mut brain, 1, "realm");
+                    v.objects.pop();
+                }
+                if !open {
+                    assert!(!goes(&mut v, &mut brain, 8), "{case}: no door yet");
+                    let x = v.position.x + 3.;
+                    portal(&mut v, 8, 0x70c, x);
+                    v.objects.last_mut().unwrap().position.y = v.position.y;
+                }
+                if hurt {
+                    assert!(!goes(&mut v, &mut brain, 8), "{case}: heals first");
+                    v.character.hp = max;
+                }
+                assert!(goes(&mut v, &mut brain, 8), "{case}: into the Sprite World");
+            }
+        }
+    }
+}
+
+#[test]
+fn whoever_does_not_go_says_the_true_reason() {
+    type Change = fn(&mut PlayerView, &mut Brain, &mut Society);
+    let cases: [(&str, Change); 8] = [
+        ("dex", |v, _, _| v.character.base_stats[5] = 75),
+        ("lvl 12", |v, _, _| v.character.level = 12),
+        ("hp is 2 low", |v, _, _| v.character.stats[0] = 300),
+        ("full", |v, _, _| v.character.items[4..].fill(0xae9)),
+        ("trading", |_, b, s| {
+            b.profile.seated = true;
+            s.cooldown.insert(1, u64::MAX);
+        }),
+        ("lvl 8", |v, _, _| v.character.level = 8),
+        ("some1", |v, b, s| {
+            s.come_along(
+                member(1),
+                Member {
+                    account: 60,
+                    name: "Jo".into(),
+                },
+                Purpose::Godlands,
+                v.elapsed_ms,
+            );
+            b.group = s.group(1, v.elapsed_ms);
+        }),
+        ("dungeon", |v, _, _| {
+            v.map.template = Some("undead-lair".into())
+        }),
+    ];
+    for (reason, change) in cases {
+        for nexus in [false, true] {
+            if nexus && reason == "dungeon" {
+                continue;
+            }
+            let (c, mut v, mut brain, mut society) = wanting_dexterity();
+            if nexus {
+                enter(&mut v, &mut brain, NEXUS, "nexus");
+            }
+            change(&mut v, &mut brain, &mut society);
+            let reply = ask(
+                Way::Named,
+                "come sprite with me",
+                (&c, &v),
+                &mut brain,
+                &mut society,
+            );
+            assert!(reply.contains(reason), "{reason}, nexus {nexus}: {reply}");
+            assert_ne!(brain.guest(), Some(RUE));
+        }
+    }
+    let (c, mut v, mut brain, mut society) = wanting_dexterity();
+    v.player_markers.clear();
+    let reply = ask(Way::Private, "sprite?", (&c, &v), &mut brain, &mut society);
+    assert!(
+        reply.contains("realm") && brain.guest().is_none(),
+        "{reply}"
+    );
+}
+
+#[test]
+fn a_yes_reaches_someone_far_off_in_the_godlands_and_a_trader_leaves_it_to_the_next_bot() {
+    let (c, mut v, mut brain, mut society) = wanting_dexterity();
+    let at = Pos { x: 90.5, y: 90.5 };
+    v.map.godland_tiles = Arc::new([tile(at)].into());
+    v.map.godlands = Arc::new(vec![at]);
+    v.map.allow_teleport = true;
+    let mut god = quest_tests::fixture().1.objects.remove(0);
+    god.kind = c
+        .objects
+        .values()
+        .find(|o| o.enemy && bands::tier(o.terrain) == 4)
+        .unwrap()
+        .kind;
+    god.position = at;
+    v.objects.push(god);
+    observe(&mut brain, &v, &c);
+    v.objects.pop();
+    let peer = conversation::Peer::seen(&v.objects[0]).unwrap();
+    v.objects.clear();
+    stand_far(&mut v, at);
+    let request = brain.whisper_request("come sprite with me", &peer, &v, &c, false, &mut society);
+    assert!(
+        request
+            .unwrap()
+            .answer
+            .unwrap()
+            .reply
+            .to_lowercase()
+            .contains("omw")
+    );
+    brain.group = society.group(1, v.elapsed_ms);
+    brain.crowd.bands.limit = 3;
+    let went = (0..60).any(|_| {
+        v.elapsed_ms += 250;
+        let mut d = decide(&mut brain, &mut v, &c);
+        // The "omw" is still being typed.
+        runtime::hold_still(&brain, &mut d, true);
+        brain.crowd.bands.limit = 3;
+        matches!(d.journey, Some(Journey::Regroup(2)))
+    });
+    assert!(went);
+
+    let (c, mut v, mut brain, mut society) = wanting_dexterity();
+    let trader = quest_tests::fixture().1.objects.remove(0);
+    v.objects.push(VisibleObject {
+        id: 5,
+        account: Some(9),
+        kind: v.character.class,
+        name: "Shop".into(),
+        position: Pos { x: 12.5, y: 11.5 },
+        equipped: vec![-1; 4],
+        ..trader
+    });
+    society.actors.insert(9);
+    society.cooldown.insert(9, u64::MAX);
+    ask(
+        Way::Near,
+        "any1 wanna do sprite",
+        (&c, &v),
+        &mut brain,
+        &mut society,
+    );
+    assert_eq!(brain.guest(), Some(RUE));
+}
+fn stand_far(v: &mut PlayerView, position: Pos) {
+    v.player_markers = vec![PlayerMarker {
+        id: 2,
+        account: RUE,
+        name: "Rue".into(),
+        position,
+    }];
+}
+
+/// Daniel, Dec 29 2026: his level 16 partner answered "omw" to a Sprite World call and stayed outside, twice, without a word.
+#[test]
+fn a_partner_comes_into_any_dungeon_it_is_up_to_and_says_beforehand_when_it_is_not() {
+    use crate::world::view::ObservedDungeonEntry;
+    let (c, v, ..) = scene();
+    let weapon = |tier| {
+        (c.objects.values())
+            .find(|o| {
+                o.slot_type == c.objects[&v.character.class].slots[0]
+                    && o.tier == Some(tier)
+                    && !o.projectiles.is_empty()
+            })
+            .unwrap()
+            .kind
+    };
+    for kind in [0x70c, 0x71a] {
+        for (level, tier, why) in [
+            (8, 5, Some("lvl 8")),
+            (16, 1, Some("is t1, ill wait")),
+            (16, 2, (kind == 0x71a).then_some("is t2, ill wait")),
+            (16, 4, None),
+            (20, 8, None),
+        ] {
+            for asked in [false, true] {
+                let case = format!("{kind:#x}, level {level}, tier {tier}, asked {asked}");
+                let (c, mut v, mut brain) = out_with_rue();
+                let mut society = Society::default();
+                society.actors.insert(1);
+                society.trips.push(brain.group.clone().unwrap());
+                enter(&mut v, &mut brain, 1, "realm");
+                v.character.level = level;
+                v.character.items[0] = weapon(tier).into();
+                assert!(brain.escort(&v).is_none());
+                portal(&mut v, 8, kind, 14.5);
+                if asked {
+                    let name = if kind == 0x70c { "sprite" } else { "udl" };
+                    let reply = ask(Way::Private, name, (&c, &v), &mut brain, &mut society);
+                    let said = why.map_or(
+                        ["k", "sure", "lets go"].iter().any(|w| reply.contains(w)),
+                        |w| reply.contains(w),
+                    );
+                    assert!(said, "{case}: {reply}");
+                }
+                let walks = quest_tests::adventure(&mut brain, &v, &c).goal == Goal::Portal(8);
+                assert_eq!(walks, asked && why.is_none(), "{case}: goes in first");
+                stand(&mut v, Pos { x: 13.5, y: 14.5 });
+                let word = brain.at_their_door(&v, &c);
+                assert_eq!(word.is_some(), why.is_some() && !asked, "{case}: {word:?}");
+                assert!(
+                    word.is_none_or(|word| word.contains(why.unwrap())),
+                    "{case}"
+                );
+                assert_eq!(brain.at_their_door(&v, &c), None, "once");
+
+                v.objects.remove(0);
+                v.player_markers.clear();
+                v.dungeon_entries.push(ObservedDungeonEntry {
+                    source_world: 1,
+                    sequence: 2,
+                    entrant: 2,
+                    account: RUE,
+                    name: "Rue".into(),
+                    portal: 8,
+                    portal_kind: kind,
+                    observed_ms: v.elapsed_ms,
+                    expires_ms: v.elapsed_ms + 10_000,
+                });
+                let goal = quest_tests::adventure(&mut brain, &v, &c).goal;
+                assert_eq!(goal == Goal::Portal(8), why.is_none(), "{case}: {goal:?}");
+                if why.is_none() {
+                    // Hurt, it heals first and still knows the door it was asked through.
+                    v.dungeon_entries.clear();
+                    let goal = quest_tests::adventure(&mut brain, &v, &c).goal;
+                    assert_eq!(goal == Goal::Portal(8), asked, "{case}: {goal:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn someone_heard_only_after_going_in_is_followed_through_the_door() {
+    use crate::world::view::ObservedDungeonEntry;
+    let (c, mut v, mut brain, mut society) = wanting_dexterity();
+    portal(&mut v, 8, 0x70c, 11.5);
+    let peer = conversation::Peer::seen(&v.objects[0]).unwrap();
+    v.objects.remove(0);
+    v.player_markers.clear();
+    v.dungeon_entries.push(ObservedDungeonEntry {
+        source_world: 1,
+        sequence: 2,
+        entrant: 2,
+        account: RUE,
+        name: "Rue".into(),
+        portal: 8,
+        portal_kind: 0x70c,
+        observed_ms: v.elapsed_ms - 1000,
+        expires_ms: v.elapsed_ms + 9000,
+    });
+    let request = brain.whisper_request("come sprite", &peer, &v, &c, false, &mut society);
+    request.unwrap().answer.expect("a yes");
+    brain.group = society.group(1, v.elapsed_ms);
+    assert!(brain.escort(&v).is_none());
+    assert_eq!(
+        quest_tests::adventure(&mut brain, &v, &c).goal,
+        Goal::Portal(8)
+    );
+}
+
+#[test]
+fn a_bot_named_from_across_the_realm_hears_that_it_is_asked_along() {
+    let (c, mut v, mut brain, mut society) = wanting_dexterity();
+    stand(&mut v, Pos { x: 30.5, y: 10.5 });
+    brain.mind.market.people = [2].into();
+    let reply = ask(
+        Way::Named,
+        "come sprite with me",
+        (&c, &v),
+        &mut brain,
+        &mut society,
+    );
+    assert!(reply.contains("omw"), "{reply}");
+    assert_eq!(brain.guest(), Some(RUE));
+    v.character.level = 8;
+    let partner = ask(Way::Near, "udl", (&c, &v), &mut brain, &mut society);
+    assert!(partner.contains("lvl 8, ill wait"), "{partner}");
+}
