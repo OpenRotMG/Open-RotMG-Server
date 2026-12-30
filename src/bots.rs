@@ -324,6 +324,8 @@ struct Brain {
     loot_starts: BTreeMap<i32, (f32, u32, u64)>,
     /// The rest of the dungeon route being walked.
     trip: Vec<TilePoint>,
+    /// Sprite World ground this player has looked at; the rest of its minimap might as well be black. None elsewhere.
+    noticed: Option<Scratch>,
     /// The route is taking this player through damaging ground.
     wading: bool,
     hazard_movement: Option<Arc<Grid>>,
@@ -470,6 +472,8 @@ impl Brain {
             loot_crossing: None,
             loot_starts: BTreeMap::new(),
             trip: Vec::new(),
+            noticed: (view.map.template.as_deref() == Some("sprite-world"))
+                .then(|| Scratch::new(view.tiles.dimensions())),
             wading: false,
             hazard_movement: None,
             shield: bosses::Shield::default(),
@@ -577,6 +581,29 @@ impl Brain {
         Ok(())
     }
 
+    /// Beginners know a Sprite World from the screen; the more someone has played, and played here, the further ahead they
+    /// read the minimap, up to all of what a step reveals.
+    fn look_around(&mut self, v: &PlayerView) {
+        const SCREEN: i32 = 8;
+        const REVEALED: i32 = 20;
+        let Some(noticed) = &mut self.noticed else {
+            return;
+        };
+        let mut r = SCREEN;
+        if self.crowd.knows_minimap {
+            let here = |d: &(u16, &str, &str, u16)| d.1 == "sprite-world";
+            let here = crate::dungeon::DUNGEONS.iter().position(here);
+            let clears = v.character.clears[here.expect("Sprite World registered")].min(6);
+            r += (REVEALED - SCREEN) * self.profile.stars / 65 + clears as i32;
+        }
+        let ((x, y), r) = (tile(v.position), r.min(REVEALED) as i16);
+        for (dx, dy) in (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (dx, dy))) {
+            let at = (x + dx, y + dy);
+            if dx * dx + dy * dy <= r * r && v.tiles.contains(&at) {
+                noticed.insert(at);
+            }
+        }
+    }
     fn navigation_grid(&mut self, v: &PlayerView, content: &Content, avoid: &[Pos]) -> Arc<Grid> {
         let measuring = crate::performance::Measure::start();
         let observed: BTreeMap<_, _> = v
@@ -974,6 +1001,10 @@ impl Brain {
         let covered =
             |p: &TilePoint| (self.turrets.iter()).any(|t| center(*t).distance(center(*p)) < 6.5);
         let through = |p: &TilePoint| {
+            // Only an arrow makes players hurry past their minimap; without one they search all of it for a way on.
+            if v.quest.is_some() && self.noticed.as_ref().is_some_and(|map| !map.contains(p)) {
+                return Some(2);
+            }
             // A turret's room, like others `turrets` remembers, is worth a long way round.
             (grid.walkable.contains(p) && covered(p))
                 .then_some(8)
@@ -1003,7 +1034,11 @@ impl Brain {
         self.trip.drain(..beside.unwrap_or(0));
         let kept = self.trip.first().is_some_and(next)
             && self.trip.last() == Some(&finish)
-            && (self.trip.iter()).all(|p| grid.walkable.contains(p) || !grid.known.contains(p))
+            && (self.trip.iter()).all(|p| {
+                let seen =
+                    (self.noticed.as_ref()).map_or(grid.known.contains(p), |map| map.contains(p));
+                grid.walkable.contains(p) || !seen
+            })
             && (self.trip.iter().take(12))
                 .filter_map(|p| self.perils.get(p))
                 .map(|p| p.0)
@@ -2595,6 +2630,7 @@ impl Brain {
         mut decision: Decision,
     ) -> Result<Decision> {
         self.expire_cover_attempt(v);
+        self.look_around(v);
         let steering = self.steering.take();
         let (enemies, grid, perception) = (&s.enemies, &s.grid, &s.perception);
         let (nearest, quarry, range, health) = (s.nearest, s.quarry, s.range, s.health);
