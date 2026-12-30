@@ -108,13 +108,10 @@ pub(super) fn swamped(
     if !alone(v, enemies) {
         return false;
     }
-    let share = if retreating { 0.08 } else { 0.2 };
     let crowd: Vec<_> = (enemies.iter().copied())
-        .filter(|e| !matches!(e.kind, BOMB | FLOOR) && near(v, e, 10.))
-        .filter(|e| shot_clear(v, grid, e.position, false))
+        .filter(|e| !matches!(e.kind, BOMB | FLOOR))
         .collect();
-    dodge::exposure(&dodge::foes(v, content, &crowd), v.position)
-        > v.character.stats[0] as f32 * share
+    dodge::pressure(v, content, grid, &crowd) > if retreating { 0.08 } else { 0.2 }
 }
 /// A Brute sleeps until it is hit or somebody comes within six tiles.
 fn asleep(e: &VisibleObject) -> bool {

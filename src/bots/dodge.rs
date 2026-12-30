@@ -224,6 +224,20 @@ pub(super) fn exposure(foes: &[Foe], at: Pos) -> f32 {
         .sum()
 }
 
+/// The share of its health a player standing here can expect to lose each second to those near enough to shoot it.
+pub(super) fn pressure(
+    v: &PlayerView,
+    content: &Content,
+    grid: &Grid,
+    enemies: &[&VisibleObject],
+) -> f32 {
+    let crowd: Vec<_> = (enemies.iter().copied())
+        .filter(|e| e.position.distance(v.position) < 10.)
+        .filter(|e| shot_clear(v, grid, e.position, false))
+        .collect();
+    exposure(&foes(v, content, &crowd), v.position) / v.character.stats[0] as f32
+}
+
 /// Where a short press of the keys pointing nearest to `at` lines a player up with it.
 fn press(from: Pos, at: Pos) -> Pos {
     let (x, y) = (at.x - from.x, at.y - from.y);

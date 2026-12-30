@@ -2850,3 +2850,89 @@ fn an_empty_belt_makes_a_health_potion_worth_a_detour() {
         assert_eq!(d.goal, goal, "held {held} danger {danger}");
     }
 }
+
+/// Night Elves close ahead on the Highlands.
+fn elves(n: i32, potion: bool, level: i32) -> (Content, PlayerView, Brain) {
+    let (c, mut v) = fixture();
+    v.quest = None;
+    v.character.level = level;
+    (v.character.hp, v.character.stats[0], v.character.stats[3]) = (480, 480, 1);
+    if potion {
+        v.character.items[4] = 0xa22;
+    }
+    v.position = Pos { x: 60.5, y: 60.5 };
+    v.objects = (0..n)
+        .map(|i| {
+            let a = (i - n / 2) as f32 * 0.2;
+            let at = (60.5 + 3.5 * a.cos(), 60.5 + 3.5 * a.sin());
+            thing(&c, 10 + i, [0x64a, 0x64b, 0x64c][i as usize % 3], at)
+        })
+        .collect();
+    let mut brain = Brain::new(ARCHETYPES[0], &v);
+    look(&mut brain, &v, &c);
+    (c, v, brain)
+}
+
+#[test]
+fn a_beginner_without_a_health_potion_backs_away_from_a_pack_before_it_is_hurt() {
+    for (n, potion, level, backs) in [
+        (3, false, 15, false),
+        (8, false, 15, true),
+        (8, true, 15, false),
+        (8, false, 20, false),
+    ] {
+        let (c, v, mut brain) = elves(n, potion, level);
+        let d = brain.decide(&v, &c).unwrap();
+        assert_eq!(
+            d.goal == Goal::Recover,
+            backs,
+            "{n} elves potion {potion} level {level}: {:?}",
+            d.goal
+        );
+        if backs {
+            assert!(d.movement.is_some_and(|p| p.x < v.position.x));
+            assert!(d.aim.is_some(), "shoots while it backs away");
+        }
+    }
+}
+
+#[test]
+fn a_beginner_backing_away_from_a_pack_stays_near_its_company() {
+    let (c, mut v, mut brain) = elves(8, false, 15);
+    let friend = Pos { x: 62.5, y: 60.5 };
+    let mut rue = thing(&c, 2, v.character.class, (friend.x, friend.y));
+    (rue.account, rue.name, rue.hp, rue.level) = (Some(50), "Rue".into(), 500, Some(20));
+    v.objects.push(rue);
+    v.player_markers = vec![PlayerMarker {
+        id: 2,
+        account: 50,
+        name: "Rue".into(),
+        position: friend,
+    }];
+    brain.group = Some(adventures::Adventure {
+        members: vec![],
+        purpose: adventures::Purpose::Experience,
+        until: u64::MAX,
+        finished: false,
+        guest: Some(50),
+        host: 1,
+    });
+    let (mut backed, mut farthest) = (0, 0f32);
+    for _ in 0..240 {
+        look(&mut brain, &v, &c);
+        let was = brain.goal.clone();
+        let d = brain.decide(&v, &c).unwrap();
+        assert!(d.journey.is_none(), "leaves the person: {:?}", d.journey);
+        backed += u32::from(d.goal == Goal::Recover && was != Goal::Recover);
+        if let Some(to) = d.movement {
+            let part = (1.25 / v.position.distance(to)).min(1.);
+            v.position.x += (to.x - v.position.x) * part;
+            v.position.y += (to.y - v.position.y) * part;
+        }
+        farthest = farthest.max(v.position.distance(friend));
+        v.tick += 5;
+        v.time_ms += 250;
+        v.elapsed_ms += 250;
+    }
+    assert!(backed > 0 && farthest < 16., "{backed} {farthest}");
+}

@@ -82,6 +82,10 @@ impl Profile {
     }
 }
 
+/// The share of its health each second that makes a beginner without a potion back away from a pack, and what it calls clear.
+/// Five Night Elves in a level 15's face come to 8%, eight at arm's length to 3%; dodging is already allowed for.
+const PACK: (f32, f32) = (0.06, 0.03);
+
 #[cfg(test)]
 const ARCHETYPES: [Profile; 6] = [
     Profile {
@@ -1632,7 +1636,28 @@ impl Brain {
             // Turning back the moment it was out of sight met it at the corner.
             self.recover_until = self.recover_until.max(v.tick + 20);
         }
+        // Paired runs, Dec 29 2026: 36 of 46 deaths below level 20 came in a pack up there, the first alarm mostly
+        // under 2 seconds before the end.
+        let packed = v.character.level < 20
+            && combat::health_potion(v, content).is_none()
+            && self.crowd.bands.steep(v.position)
+            && self
+                .guest_seen(v)
+                .is_none_or(|m| m.position.distance(v.position) < 12.)
+            && dodge::pressure(v, content, &grid, &enemies)
+                > if recovering { PACK.1 } else { PACK.0 };
+        if packed && !recovering {
+            tracing::info!(
+                account = v.session.account,
+                level = v.character.level,
+                hp = v.character.hp,
+                world = v.session.world,
+                at = ?tile(v.position),
+                "autonomous beginner without a health potion backed away from a pack"
+            );
+        }
         let retreat = retreat
+            || packed
             || hunted
             || (recovering || !pressed) && oryx::winded(v, content, &enemies)
             || oryx::swamped(v, content, &grid, &enemies, recovering);
