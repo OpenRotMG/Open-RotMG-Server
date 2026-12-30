@@ -26,10 +26,8 @@ const GHOST_SHIP: u16 = 0xe37;
 
 /// How many it takes, from fights of geared bots in a simulated Realm. Live: lone bots circled Pentaracts for an hour,
 /// whose towers grow back unless all five fall within 15 seconds.
-fn party(v: &PlayerView, kind: u16) -> usize {
+fn party(kind: u16) -> usize {
     match kind {
-        // Rarely more than three fit bots are in a Realm this empty; three of them lost nobody to it.
-        CUBE_GOD if progression::dying(v) => 3,
         SKULL_SHRINE | SPHINX | PENTARACT | PENTARACT_TOWER => 4,
         CUBE_GOD => 5,
         HERMIT | LOST_LANDS => 6,
@@ -69,7 +67,7 @@ impl Brain {
     }
     /// Enough players stand here for this boss, or somebody is fighting it whom one more helps.
     pub(super) fn party_met(&self, v: &PlayerView, boss: &VisibleObject) -> bool {
-        self.arrived(v, boss.position) + 1 >= party(v, boss.kind)
+        self.arrived(v, boss.position) + 1 >= party(boss.kind)
             || self.crowd.markers(v).any(|p| {
                 (wears_down(boss.kind) || self.mind.market.people.contains(&p.id))
                     && p.position.distance(boss.position) < FIGHTING
@@ -77,7 +75,7 @@ impl Brain {
     }
     /// Whoever passes such a boss, or waits for the others, does not start on it alone.
     pub(super) fn leaves_alone(&self, v: &PlayerView, enemy: &VisibleObject) -> bool {
-        party(v, enemy.kind) > 1
+        party(enemy.kind) > 1
             && (self.rally.holding || !self.rally.going)
             && !self.party_met(v, enemy)
     }
@@ -151,7 +149,7 @@ impl Brain {
         };
         self.rally.going = v.time_ms >= due
             && there < CROWD
-            && (party(v, boss.kind) <= CROWD || self.party_met(v, boss))
+            && (party(boss.kind) <= CROWD || self.party_met(v, boss))
             && events::ready(v, c)
             && !self.promised(v)
             && !self.unreachable.contains_key(&boss.id)

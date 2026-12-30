@@ -3080,7 +3080,7 @@ fn a_way_round_is_sought_to_a_last_hero_in_a_tower_nearby() {
 #[test]
 fn a_realms_last_heroes_are_set_off_for_at_once_but_attacked_together() {
     let far = Pos { x: 10.5, y: 90.5 };
-    for (kind, party) in [(0x928, 1), (0xd5f, 4), (0xd59, 3)] {
+    for (kind, party) in [(0x928, 1), (0xd5f, 4)] {
         for (left, sets_off) in [(10, true), (11, false)] {
             let (c, mut v) = hero_fixture(kind, far);
             v.player_markers.clear();
