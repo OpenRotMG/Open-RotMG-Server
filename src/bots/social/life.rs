@@ -249,6 +249,33 @@ impl Life {
             gift.cancelled = true;
         }
     }
+    /// Says yes to gear someone offers; the trade that follows is the giver's.
+    pub(super) fn take_gear(
+        &mut self,
+        v: &PlayerView,
+        from: &crate::world::view::VisibleObject,
+        kind: i32,
+        people: &BTreeSet<i32>,
+    ) -> Result<()> {
+        self.gift = Some(Gift {
+            account: from.account.context("gear offered by nobody")?,
+            player: from.id,
+            name: from.name.clone(),
+            giving: false,
+            kind,
+            item_name: String::new(),
+            equipment: None,
+            until: v.elapsed_ms + 30_000,
+            reach: reach(people, from.id),
+            session: [v.session.world, v.session.player, v.session.character],
+            requested: false,
+            consent: true,
+            acceptance: None,
+            cancelled: false,
+        });
+        self.speak(v, Accept, &from.name, false);
+        Ok(())
+    }
     /// Where the other stands, while an agreed gift still has to be brought there.
     pub(in crate::bots) fn bring_to(&self, v: &PlayerView) -> Option<Pos> {
         let g = (self.gift.as_ref()).filter(|g| g.consent && g.acceptance.is_none())?;
@@ -378,6 +405,8 @@ impl Life {
                     && v.position.distance(p.position) < reach
                     && if g.giving {
                         g.equipment.is_some() || self.generous(v, p, willingness)
+                    } else if g.kind != HEALTH {
+                        v.character.items[4..].contains(&-1)
                     } else {
                         Self::wants_health(v)
                     }
@@ -915,14 +944,15 @@ pub(in crate::bots) async fn receive_life(
             return Ok(false);
         }
     }
-    brain.mind.social.receive(
+    let handled = brain.mind.social.receive(
         packet,
         v,
         &brain.mind.market.name,
         brain.profile.companions,
         &brain.holiday.humans,
         brain.mind.market.incoming.is_some(),
-    )
+    )?;
+    Ok(handled || brain.take_offered(packet, v, &app.content)?)
 }
 
 pub(in crate::bots) async fn cancel_gift(

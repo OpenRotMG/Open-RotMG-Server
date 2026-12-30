@@ -159,13 +159,13 @@ pub(super) fn whispered(packet: &Packet, me: &str) -> Result<Option<(String, Str
         .map(|l| (l.name, l.text)))
 }
 
-struct Line {
-    name: String,
-    actor: i32,
+pub(super) struct Line {
+    pub name: String,
+    pub actor: i32,
     recipient: String,
-    text: String,
+    pub text: String,
 }
-fn spoken(packet: &Packet) -> Result<Option<Line>> {
+pub(super) fn spoken(packet: &Packet) -> Result<Option<Line>> {
     if packet.id != wire::TEXT {
         return Ok(None);
     }

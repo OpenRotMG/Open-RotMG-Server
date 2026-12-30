@@ -591,6 +591,20 @@ pub(in crate::bots) enum Gear {
     Slot(usize),
 }
 
+/// The item in "u want t2 robe?", which bots also type as "WNAT T2 ROBE".
+pub(in crate::bots) fn offered_item(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let mended = lower.split(' ').map(|word| {
+        let typo = TYPOS.iter().find(|(_, typo)| *typo == word);
+        typo.map_or(word, |(meant, _)| meant)
+    });
+    let text = mended.collect::<Vec<_>>().join(" ");
+    ["u want ", "want ", "u need ", "free "]
+        .iter()
+        .find_map(|offer| text.strip_prefix(offer))
+        .map(|item| item.trim_end_matches('?').trim().to_owned())
+}
+
 /// Begging for equipment without offering anything for it: "any free armor?", "anyone have spare wizard gear".
 pub(in crate::bots) fn asks_gear(text: &str) -> Option<Gear> {
     let raw = text.to_lowercase();

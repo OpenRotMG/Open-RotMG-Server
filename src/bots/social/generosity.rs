@@ -112,6 +112,43 @@ impl Brain {
         self.mind.social.offer_equipment(v, c, candidate, drop)?;
         Ok(true)
     }
+    /// Takes gear someone offers by name when it is better than what this player wears.
+    pub(super) fn take_offered(
+        &mut self,
+        packet: &Packet,
+        v: &PlayerView,
+        c: &Content,
+    ) -> Result<bool> {
+        let Some(line) = conversation::spoken(packet)? else {
+            return Ok(false);
+        };
+        let words = phrases::addressed(&line.text, &self.mind.market.name);
+        let offered = words.and_then(|words| phrases::offered_item(&words));
+        let goods = offered.and_then(|item| pursuits::market::parse_goods(&item, c));
+        let Some(kind) = goods.filter(|g| g.quantity == 1).map(|g| g.kind) else {
+            return Ok(false);
+        };
+        let giver = (v.objects.iter()).find(|p| p.id == line.actor && p.name == line.name);
+        let better = progression::priority(v, c, kind, false, self.mind.future_class)?
+            == progression::WORN_AT_ONCE;
+        let Some(giver) = giver.filter(|_| {
+            better
+                && v.character.items[4..].contains(&-1)
+                && equipment::steady(v)
+                && !self.mind.social.gift_active()
+                && !self.mind.market.engaged()
+        }) else {
+            return Ok(false);
+        };
+        tracing::info!(
+            account = v.session.account,
+            giver = giver.account,
+            kind,
+            "offered gear accepted; not delivery"
+        );
+        (self.mind.social).take_gear(v, giver, kind, &self.holiday.humans)?;
+        Ok(true)
+    }
     /// What this player would give someone who asks for gear, or why it gives nothing, for it to say.
     pub(in crate::bots) fn gear_for(
         &self,

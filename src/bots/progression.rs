@@ -451,6 +451,8 @@ pub(super) fn bank(
     }))
 }
 
+/// Gear better than what is worn.
+pub(super) const WORN_AT_ONCE: i32 = 140;
 pub(super) fn priority(
     v: &PlayerView,
     content: &Content,
@@ -510,7 +512,7 @@ pub(super) fn priority(
         .position(|s| *s == item.slot_type)
         && quality(v, content, kind)? > quality(v, content, v.character.items[slot])?
     {
-        return Ok(140);
+        return Ok(WORN_AT_ONCE);
     }
     if let Some(class) = future
         && item.tier.is_some_and(|t| t >= 3)

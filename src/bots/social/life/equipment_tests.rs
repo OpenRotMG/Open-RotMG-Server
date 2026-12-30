@@ -989,3 +989,25 @@ async fn a_bot_takes_the_better_gear_another_bot_offers() {
     );
     s.close().await;
 }
+
+#[tokio::test]
+async fn an_offer_of_no_use_gets_no_yes() {
+    // Donor wears nothing in the ring slot, but these are not for it or no better than its robe.
+    for (line, worn, taken) in [
+        ("Donor u want t2 robe?", -1, true),
+        ("Donor u want t2 robe?", 0xa80, false),
+        ("Donor u want t2 heavy?", -1, false),
+        ("Donor u want a gf?", -1, false),
+    ] {
+        let mut s = Scene::new([-1; 8]).await;
+        let mut v = s.view().await;
+        v.character.items[2] = worn;
+        let packet = s.text(line, s.peer);
+        let said = receive_life(&s.app, &mut s.brain, &packet, &v)
+            .await
+            .unwrap();
+        assert_eq!(said, taken, "{line} over {worn}");
+        assert_eq!(s.brain.mind.social.gift.is_some(), taken, "{line}");
+        s.close().await;
+    }
+}

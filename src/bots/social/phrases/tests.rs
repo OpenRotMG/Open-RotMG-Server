@@ -235,3 +235,16 @@ fn a_question_to_everyone_is_told_from_talk_between_two() {
         assert_eq!(asks_everyone(text), everyone, "{text}");
     }
 }
+
+#[test]
+fn an_offered_item_is_read_however_a_bot_types_it() {
+    for (text, item) in [
+        ("u want t2 robe?", Some("t2 robe")),
+        ("U WNAT RING OF DEFENSE", Some("ring of defense")),
+        ("free leather armor", Some("leather armor")),
+        ("i want t2 robe", None),
+        ("nice robe", None),
+    ] {
+        assert_eq!(offered_item(text).as_deref(), item, "{text}");
+    }
+}
