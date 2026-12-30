@@ -908,8 +908,8 @@ impl Brain {
     }
     /// Why this player can't follow or wait for `name` now, in words it can say.
     pub(super) fn tied(&self, v: &PlayerView, name: &str) -> Option<String> {
-        if self.profile.seated {
-            return Some("you are trading here".into());
+        if let Some(why) = self.promised(v, name) {
+            return Some(why);
         }
         if let Some(g) = self.group.as_ref().filter(|g| !g.finished)
             && !self.grouped(v, name)
@@ -921,6 +921,21 @@ impl Brain {
             } else {
                 format!("you are playing with {}", others.join(", "))
             });
+        }
+        if (v.character.hp as f32 / v.character.stats[0] as f32) < self.profile.recovery + 0.1 {
+            return Some("you are hurt".into());
+        }
+        (!v.lifecycle.alive
+            || v.lifecycle.busy
+            || v.lifecycle.departing
+            || v.lifecycle.quarantined
+            || v.character.conditions & (1 << 20) != 0)
+            .then(|| "you are busy for a moment".into())
+    }
+    /// What this player already does with someone other than `name`, or for a living.
+    pub(super) fn promised(&self, v: &PlayerView, name: &str) -> Option<String> {
+        if self.profile.seated {
+            return Some("you are trading here".into());
         }
         if let Some(o) = &self.offered
             && o.until > v.elapsed_ms
@@ -939,15 +954,7 @@ impl Brain {
             };
             return Some(format!("you are {what} {}", a.partner));
         }
-        if (v.character.hp as f32 / v.character.stats[0] as f32) < self.profile.recovery + 0.1 {
-            return Some("you are hurt".into());
-        }
-        (!v.lifecycle.alive
-            || v.lifecycle.busy
-            || v.lifecycle.departing
-            || v.lifecycle.quarantined
-            || v.character.conditions & (1 << 20) != 0)
-            .then(|| "you are busy for a moment".into())
+        None
     }
     pub(super) fn dialogue_allowed(&self, v: &PlayerView, name: &str) -> Vec<Intent> {
         let mut allowed = vec![Intent::Talk, Intent::Decline];

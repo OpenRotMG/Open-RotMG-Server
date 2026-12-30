@@ -51,7 +51,6 @@ thx / silent:
 (Pip just said to everyone: my cat ate my homework) lol same / talk: ur cat too?
 how do i get def / talk: gods drop it
 oh i thought u were following me / talk: nah just same way lol
-can i come / talk: ye keep up
 come help with this boss / follow: omw
 hold on / wait: k
 stop following me / stop: fine
@@ -828,6 +827,28 @@ impl Brain {
         let elsewhere = phrases::suggestion(&words)
             .and_then(adventures::Purpose::suggested)
             .filter(|_| invited || self.guest() == Some(account));
+        let along = phrases::asks_along(&words);
+        let mut refusal = None;
+        if along && !invited && self.guest() != Some(account) {
+            match society.takes_along(self, v, content, peer)? {
+                Ok(purpose) => {
+                    let member = |account, name: &str| adventures::Member {
+                        account,
+                        name: name.into(),
+                    };
+                    let own = member(me, &self.mind.market.name);
+                    society.open_to(own, member(account, &peer.name), purpose, now);
+                    // The outing replaces an earlier "follow me".
+                    (self.agreement, self.companion) = (None, None);
+                }
+                Err(why) => {
+                    refusal = Some(format!(
+                        "{} wants to come along or play together. You won't, because {why}. Decline and tell them why.\n",
+                        peer.name
+                    ));
+                }
+            }
+        }
         let agreed = elsewhere.filter(|p| p.suits(v, content) && p.public_ready(peer, content));
         let offered = society.discuss(me, account, agreed, now);
         let mut extra = None;
@@ -840,13 +861,19 @@ impl Brain {
             allowed.push(Intent::Silent);
             allowed
         };
+        if refusal.is_some() {
+            allowed = vec![Intent::Talk, Intent::Decline];
+            extra = refusal;
+        }
         let memories = self.memories(account, society.friend(me, account));
         let seen = Peer::seen(peer)?;
-        let answer = if agreed.is_some() && offered.is_some() {
+        let answer = if (agreed.is_some() || along) && offered.is_some() {
             Some(self.reply(Intent::Join, answers(Intent::Join, Meaning::Accept)))
         } else if let Some(purpose) = agreed {
             society.redirect(me, purpose);
             Some(self.reply(Intent::Talk, answers(Intent::Join, Meaning::Accept)))
+        } else if along && self.guest() == Some(account) {
+            Some(self.reply(Intent::Talk, answers(Intent::Talk, Meaning::LetsGo)))
         } else if elsewhere.is_some() {
             allowed.retain(|i| *i != Intent::Join);
             *extra.get_or_insert_default() +=

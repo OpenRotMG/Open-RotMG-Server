@@ -143,3 +143,28 @@ fn another_plan_is_told_from_talk_about_a_place() {
         assert_eq!(suggestion(text), activity, "{text}");
     }
 }
+
+#[test]
+fn asking_for_company_is_told_from_other_questions() {
+    for (text, asks) in [
+        ("can i come", true),
+        ("can i come 2??", true),
+        ("can i follow you", true),
+        ("mind if i tag along", true),
+        ("wanna play together", true),
+        ("do you want to team up", true),
+        ("anyone wanna party up", true),
+        ("can i go with u", true),
+        ("take me with u pls", true),
+        ("help me lvl", true),
+        ("can i go", false),
+        ("lets go", false),
+        ("can i have hp", false),
+        ("wanna play minecraft", false),
+        ("can i join ur guild", false),
+        ("help me", false),
+        ("i wanna play alone", false),
+    ] {
+        assert_eq!(asks_along(text), asks, "{text}");
+    }
+}
