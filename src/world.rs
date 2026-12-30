@@ -4602,22 +4602,23 @@ impl World {
             .get_key_value(&None)
             .into_iter()
             .chain(levels);
-        // A Pentaract alone outlasts whoever comes alone, so bots finish a Realm's last heroes together.
-        let gathers = inputs.is_some() && self.heroes_left.is_some_and(|left| left <= LAST_HEROES);
-        let helpers = |e: &Entity| {
+        // Those few heroes are finished together, the easy ones first.
+        let gathers = inputs.is_some()
+            && level == 20
+            && self.heroes_left.is_some_and(|left| left <= LAST_HEROES);
+        let rank = |e: &Entity| {
             let there =
                 |p: &&Player| p.controller == Controller::Autonomous && p.pos.distance(e.pos) < 30.;
-            if gathers {
-                self.players.values().filter(there).count()
-            } else {
-                0
-            }
+            gathers.then(|| {
+                let helpers = self.players.values().filter(there).count();
+                (crate::quest::turn(e.kind), std::cmp::Reverse(helpers))
+            })
         };
         let mut best: Option<&Entity> = None;
         let mut difference = u32::MAX;
         for (&quest_level, ids) in levels {
             let delta = quest_level.map_or(0, |quest_level| quest_level.abs_diff(level));
-            if delta > difference {
+            if delta > difference && !gathers {
                 break;
             }
             // Equally suitable levels on both sides must compete on distance, not iteration order.
@@ -4627,8 +4628,8 @@ impl World {
                     continue;
                 }
                 if best.is_none_or(|b| {
-                    helpers(b)
-                        .cmp(&helpers(e))
+                    rank(e)
+                        .cmp(&rank(b))
                         .then_with(|| {
                             e.pos
                                 .distance(player.pos)

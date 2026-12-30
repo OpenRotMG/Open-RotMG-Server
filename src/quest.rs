@@ -53,6 +53,16 @@ pub fn window(kind: u16) -> (u8, u8) {
         .find(|(k, _, _)| *k == kind)
         .map_or((1, 20), |(_, min, max)| (*min, *max))
 }
+/// When bots take this on in a Realm with few heroes left: what one can finish comes before what takes a party, and
+/// nothing they have never beaten, the Ghost Ship, keeps them from the others.
+pub fn turn(kind: u16) -> u8 {
+    match kind {
+        0xe37 => 3,
+        _ if EVENT_BOSSES.contains(&kind) => 1,
+        _ if hero(kind) => 0,
+        _ => 2,
+    }
+}
 /// Whatever keeps a Realm open, in any of its forms.
 pub fn hero(kind: u16) -> bool {
     root(kind) || final_root(kind) || crate::endgame::HEROES.contains(&kind)
