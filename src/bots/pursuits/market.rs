@@ -1116,7 +1116,10 @@ impl Market {
             let also = self.also(v, c, future)?.into_iter();
             let mut on_offer = vec![quote.clone()];
             on_offer.extend(also.map(|more| [more, quote[1].clone()]));
-            taken = on_offer.iter().find_map(|q| turns::takes(body, q, c));
+            let countered =
+                (self.reply.as_ref()).is_some_and(|r| r.kind == ReplyKind::Counter(quote.clone()));
+            let buys = money(c, quote[0].kind) && !money(c, quote[1].kind) && !countered;
+            taken = on_offer.iter().find_map(|q| turns::takes(body, q, buys, c));
         }
         let took = taken.is_some();
         let ad = ad.or(taken);

@@ -736,6 +736,28 @@ fn a_person_can_take_a_price_the_bots_said_to_each_other() {
         assert_eq!(told(&crowd), [None, answer], "{line}");
     }
 
+    // Client run, Dec 30 2026: the bot whose "buying dhide" the seller had answered took "ill take it" for itself.
+    let bought = || {
+        let [dhide, speed] = quote();
+        [speed, dhide]
+    };
+    for (line, sold, asked) in [
+        ("ill take it", true, None),
+        ("ill take it", false, None),
+        ("i got a dhide", false, Some("deal 1 spd for 1 dhide")),
+    ] {
+        let mut crowd = [trader(11, 1., SPEED, -1), trader(12, 1., DHIDE, -1)];
+        for (_, v, _) in &mut crowd {
+            v.elapsed_ms = 100_000;
+            v.character.items[2] = -1;
+        }
+        crowd[0].2.last_queued_ad = Some((bought(), 99_000));
+        crowd[1].2.last_queued_ad = sold.then(|| (quote(), 95_000));
+        hear(&mut crowd, &mut Society::default(), line, 10);
+        let seller = sold.then_some("deal 1 dhide for 1 spd");
+        assert_eq!(told(&crowd), [asked, seller], "{line}");
+    }
+
     let mut society = Society::default();
     let mut crowd = [trader(12, 1., DHIDE, -1)];
     let (_, v, market) = &mut crowd[0];

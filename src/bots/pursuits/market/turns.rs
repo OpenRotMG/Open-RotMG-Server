@@ -98,7 +98,12 @@ pub(in crate::bots) fn price_question(text: &str, c: &Content) -> Option<String>
 
 /// What someone answers to this player's ad in ordinary words, "ill take it", "k ill buy ur dhide" or "i got 2 spd",
 /// as the offer it is. A price of their own stays theirs, to be haggled over.
-pub(super) fn takes(text: &str, [give, want]: &[Goods; 2], c: &Content) -> Option<Advertisement> {
+pub(super) fn takes(
+    text: &str,
+    [give, want]: &[Goods; 2],
+    buys: bool,
+    c: &Content,
+) -> Option<Advertisement> {
     let text = crate::content::item_values::plain_name(text);
     let after = |words: &[&str], text: &str| {
         let hit = words
@@ -111,8 +116,10 @@ pub(super) fn takes(text: &str, [give, want]: &[Goods; 2], c: &Content) -> Optio
     if ["deal", "sold"].contains(&text.as_str()) || parse_goods(&named, c).as_ref() == Some(give) {
         return Some(Advertisement::Quote([want.clone(), give.clone()]));
     }
-    let goods = after(
-        &[
+    // "ill take it" is no answer to someone who only said what they are buying.
+    let theirs = after(&["i got", "i have", "ill give", "ill pay"], &text);
+    let goods = theirs.or_else(|| {
+        let taken = [
             "ill take",
             "ill buy",
             "i take",
@@ -120,16 +127,12 @@ pub(super) fn takes(text: &str, [give, want]: &[Goods; 2], c: &Content) -> Optio
             "i want",
             "can i buy",
             "can i get",
-            "i got",
-            "i have",
-            "ill give",
-            "ill pay",
-        ],
-        &text,
-    )?;
+        ];
+        after(&taken, &text).filter(|_| !buys)
+    })?;
     let goods = after(&["u"], &goods).unwrap_or(goods);
     let (goods, price) = goods.split_once(" for ").unwrap_or((&goods, ""));
-    let goods = after(&["ur", "the", "that", "one", "it"], goods).unwrap_or(goods.into());
+    let goods = after(&["ur", "the", "that", "one", "it", "a"], goods).unwrap_or(goods.into());
     let same = |text: &str| match text {
         "" | "it" | "that" | "one" => None,
         text => Some(parse_goods(text, c)),

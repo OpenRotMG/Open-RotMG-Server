@@ -19,7 +19,7 @@ pub(super) enum ReplyKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BoundReply {
     message: Message,
-    kind: ReplyKind,
+    pub(super) kind: ReplyKind,
     session: [i32; 3],
     account: i32,
     revision: i32,
