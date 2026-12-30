@@ -970,24 +970,30 @@ async fn a_bot_brings_the_gear_to_whoever_asked_for_it() {
 }
 
 #[tokio::test]
-async fn a_bot_takes_the_better_gear_another_bot_offers() {
-    let mut s = Scene::new([-1; 8]).await;
-    s.offer(false).await;
-    s.app.world.clock.set_paused(false);
-    for _ in 0..600 {
-        s.both_live().await;
-        if s.brain.mind.social.gift.is_none() {
-            break;
+async fn a_bot_takes_the_better_gear_it_is_offered_and_thanks_a_person() {
+    for person in [false, true] {
+        let mut s = Scene::new([-1; 8]).await;
+        s.offer(false).await;
+        if person {
+            s.peer_brain.holiday.humans = [s.brain.session.1].into();
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        s.app.world.clock.set_paused(false);
+        for _ in 0..600 {
+            s.both_live().await;
+            if s.brain.mind.social.gift.is_none() && s.peer_brain.mind.social.gift.is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        s.app.world.clock.set_paused(true);
+        let taker = s.app.world.player_view(s.peer).await.unwrap();
+        assert!(taker.character.items.contains(&RING), "person: {person}");
+        let line = s.peer_brain.mind.social.line.as_ref();
+        if person {
+            assert_eq!(line.expect("says thanks").meaning, Thanks);
+        }
+        s.close().await;
     }
-    s.app.world.clock.set_paused(true);
-    let taker = s.app.world.player_view(s.peer).await.unwrap();
-    assert!(
-        taker.character.items.contains(&RING),
-        "offered and never answered"
-    );
-    s.close().await;
 }
 
 #[tokio::test]
