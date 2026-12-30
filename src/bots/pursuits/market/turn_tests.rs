@@ -570,3 +570,36 @@ fn an_ad_is_taken_up_in_ordinary_words() {
         assert_eq!(crowd[1].2.incoming.is_some(), expected.starts_with("deal"));
     }
 }
+
+#[test]
+fn someone_can_pick_any_item_from_a_list_and_a_window_without_a_word_gets_the_first() {
+    const RED_AGENT: i32 = 2649;
+    let speed = Goods {
+        kind: SPEED,
+        quantity: 1,
+    };
+    for (line, item) in [
+        ("red agent", "red agent"),
+        ("the t4 cloak", "red agent"),
+        ("ill take the red agent", "red agent"),
+        ("ill take the dhide", "dhide"),
+        ("ill take it", "dhide"),
+    ] {
+        let mut crowd = [trader(11, 1., DHIDE, -1)];
+        let (c, v, market) = &mut crowd[0];
+        v.elapsed_ms = 100_000;
+        v.character.items[5] = RED_AGENT;
+        let offer = [goods("dhide", c), speed.clone()];
+        market.quote = Some(offer.clone());
+        market.last_queued_ad = Some((offer.clone(), 97_000));
+        assert_eq!(market.also(v, c, None).unwrap(), [goods("red agent", c)]);
+        let mut silent = market.clone();
+        silent.incoming_request("Peer".into(), v);
+        assert_eq!(silent.incoming.unwrap().quote, Some(offer));
+        hear(&mut crowd, &mut Society::default(), line, 5);
+        let deal = format!("deal 1 {item} for 1 spd");
+        assert_eq!(told(&crowd), [Some(deal.as_str())], "{line}");
+        let window = crowd[0].2.incoming.as_ref().unwrap();
+        assert_eq!(window.quote.as_ref().unwrap()[0], goods(item, &crowd[0].0));
+    }
+}

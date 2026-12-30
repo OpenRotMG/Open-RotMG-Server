@@ -105,7 +105,8 @@ pub(super) fn takes(text: &str, [give, want]: &[Goods; 2], c: &Content) -> Optio
         Some(text[hit.len()..].trim_start().to_owned())
     };
     let text = after(&["ok", "k", "ya", "yes", "sure"], &text).unwrap_or(text);
-    if ["deal", "sold"].contains(&text.as_str()) {
+    let named = after(&["ur", "the"], &text).unwrap_or(text.clone());
+    if ["deal", "sold"].contains(&text.as_str()) || parse_goods(&named, c).as_ref() == Some(give) {
         return Some(Advertisement::Quote([want.clone(), give.clone()]));
     }
     let goods = after(

@@ -1101,10 +1101,17 @@ impl Market {
                 Advertisement::Buying(give.clone())
             })
         });
-        // "ill take it" is for whoever advertised last, like "how much?".
-        let taken = (ad.is_none() && person)
-            .then(|| turns::takes(body, &self.advertised(v)?.0, c))
-            .flatten();
+        // "ill take it" is for whoever advertised last, like "how much?"; "gbow" for whoever just listed one.
+        let mut taken = None;
+        if ad.is_none()
+            && person
+            && let Some((quote, _)) = self.advertised(v)
+        {
+            let also = self.also(v, c, future)?.into_iter();
+            let mut on_offer = vec![quote.clone()];
+            on_offer.extend(also.map(|more| [more, quote[1].clone()]));
+            taken = on_offer.iter().find_map(|q| turns::takes(body, q, c));
+        }
         let took = taken.is_some();
         let ad = ad.or(taken);
         let price = turns::open_price(body, c);
