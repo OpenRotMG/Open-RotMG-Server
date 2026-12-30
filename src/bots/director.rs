@@ -767,6 +767,7 @@ fn can_finish(brain: &Brain, v: &PlayerView) -> bool {
     !v.lifecycle.busy
         && !brain.mind.social.gift_active()
         && !brain.mind.market.engaged()
+        && !brain.awaits_answer(v)
         && brain.agreement.is_none()
         && (brain.companion.is_none() || brain.invitation_until <= v.time_ms)
         && brain

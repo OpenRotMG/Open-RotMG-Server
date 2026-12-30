@@ -4,6 +4,10 @@ use crate::store::TradeWitness;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ReplyKind {
     Counter([Goods; 2]),
+    /// Someone asked for it without naming a price, so there is nothing to refuse.
+    Terms([Goods; 2]),
+    /// The same between traders, worded so that the other one reads it as an exchange.
+    Offer([Goods; 2]),
     Bank([Goods; 2]),
     Fetch([Goods; 2]),
     /// The offer is taken as it stands; the trade window follows.
@@ -18,12 +22,12 @@ pub(super) enum ReplyKind {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BoundReply {
-    message: Message,
-    kind: ReplyKind,
+    pub(super) message: Message,
+    pub(super) kind: ReplyKind,
     session: [i32; 3],
     account: i32,
     revision: i32,
-    peer: (i32, i32, String),
+    pub(super) peer: (i32, i32, String),
     until: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +58,8 @@ impl Market {
         };
         Ok(match kind {
             ReplyKind::Counter(q) | ReplyKind::Price(q) => format!("nty wts {}", terms(q)?),
+            ReplyKind::Terms(q) => format!("price {}", terms(q)?),
+            ReplyKind::Offer(q) => format!("offer {}", terms(q)?),
             ReplyKind::No(line) => format!("no: {line}"),
             ReplyKind::Bank(_) => "full inv".into(),
             ReplyKind::Fetch(q) => format!("brb vault {}", terms(q)?),
@@ -69,12 +75,31 @@ impl Market {
         kind: ReplyKind,
         c: &Content,
     ) -> Result<()> {
-        let message = Message {
-            text: Self::reply_text(&kind, c)?,
-            channel: Channel::Tell(peer.2.clone()),
+        let text = Self::reply_text(&kind, c)?;
+        // As in 2012 some haggle where everyone hears it and others only write. After a restart all log in and answer at
+        // once, which gave one listener 40 of these lines in the first minute.
+        let aloud = !self.people.contains(&peer.0)
+            && style(&self.name).is_multiple_of(2)
+            && v.elapsed_ms >= 60_000
+            && match &kind {
+                ReplyKind::Counter(_) | ReplyKind::Offer(_) => self.errand.is_none(),
+                ReplyKind::Thanks(w) => {
+                    let who = format!("{}:{}", v.session.account, w.transaction);
+                    (persona::seed(&who) >> 32).is_multiple_of(3)
+                }
+                _ => false,
+            }
+            && !self.told.0.contains(&(peer.1, text.clone()));
+        let channel = if aloud {
+            Channel::Local
+        } else {
+            Channel::Tell(peer.2.clone())
         };
+        let message = Message { text, channel };
         let reply_kind = match &kind {
             ReplyKind::Counter(_) => "counter",
+            ReplyKind::Terms(_) => "terms",
+            ReplyKind::Offer(_) => "offer",
             ReplyKind::Bank(_) => "bank",
             ReplyKind::Fetch(_) => "fetch",
             ReplyKind::Deal(_) => "deal",
@@ -85,6 +110,8 @@ impl Market {
         };
         let quote = match &kind {
             ReplyKind::Counter(q)
+            | ReplyKind::Offer(q)
+            | ReplyKind::Terms(q)
             | ReplyKind::Bank(q)
             | ReplyKind::Fetch(q)
             | ReplyKind::Price(q)
@@ -95,7 +122,7 @@ impl Market {
             ReplyKind::Thanks(w) => Some(w.transaction.as_str()),
             _ => None,
         };
-        tracing::info!(account=v.session.account,session=?v.session,revision=v.character.inventory_revision,?peer,reply_kind,transaction,?quote,capacity=v.character.items.iter().skip(4).filter(|k| **k<0).count(),"market state-bound reply queued");
+        tracing::info!(account=v.session.account,session=?v.session,revision=v.character.inventory_revision,?peer,reply_kind,transaction,?quote,aloud,capacity=v.character.items.iter().skip(4).filter(|k| **k<0).count(),"market state-bound reply queued");
         self.reply = Some(BoundReply {
             message: message.clone(),
             kind,
@@ -103,10 +130,27 @@ impl Market {
             account: v.session.account,
             revision: v.character.inventory_revision,
             peer,
-            until: v.elapsed_ms + 20_000,
+            until: v.elapsed_ms + 40_000,
         });
         self.outgoing = Some(message);
         Ok(())
+    }
+    /// A withdrawn draft is not a price anyone can take up.
+    pub(in crate::bots) fn said_reply(&mut self, message: &Message, now: u64) {
+        let Some(r) = self
+            .reply
+            .as_ref()
+            .filter(|r| &r.message == message && message.channel == Channel::Local)
+        else {
+            return;
+        };
+        self.told.0.push_back((r.peer.1, message.text.clone()));
+        if self.told.0.len() > 16 {
+            self.told.0.pop_front();
+        }
+        if let ReplyKind::Counter(q) | ReplyKind::Offer(q) = &r.kind {
+            self.last_queued_ad = Some((q.clone(), now));
+        }
     }
     pub(super) fn response_current(
         &self,
@@ -140,11 +184,13 @@ impl Market {
                 && !r.peer.2.is_empty()
                 && r.peer.2.len() <= 16
                 && r.peer.2.bytes().all(|b| b.is_ascii_alphanumeric())
-                && message.channel == Channel::Tell(r.peer.2.clone())
+                && [Channel::Local, Channel::Tell(r.peer.2.clone())].contains(&message.channel)
                 && message.text == Self::reply_text(&r.kind, c)?,
             "invalid bound market reply intent"
         );
         if let ReplyKind::Counter(q)
+        | ReplyKind::Offer(q)
+        | ReplyKind::Terms(q)
         | ReplyKind::Bank(q)
         | ReplyKind::Fetch(q)
         | ReplyKind::Price(q)
@@ -189,9 +235,16 @@ impl Market {
         {
             return Ok(Some(false));
         }
+        if message.channel == Channel::Local
+            && (self.people.contains(&r.peer.0)
+                || matches!(r.kind, ReplyKind::Counter(_) | ReplyKind::Offer(_))
+                    && (self.locked() || self.errand.is_some()))
+        {
+            return Ok(Some(false));
+        }
         let answered = |kind: &ReplyKind| -> Result<bool> {
             Ok(match kind {
-                ReplyKind::Counter(q) => {
+                ReplyKind::Counter(q) | ReplyKind::Offer(q) | ReplyKind::Terms(q) => {
                     self.quote(v, c, future)?.as_ref() == Some(q)
                         && v.character
                             .items
