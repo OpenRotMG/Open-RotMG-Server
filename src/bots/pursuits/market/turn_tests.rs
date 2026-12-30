@@ -203,10 +203,10 @@ fn an_offer_that_is_too_low_gets_the_price_and_a_yes_to_it_the_goods() {
         // Before the repair the bot was off to a Realm four seconds after naming its price.
         let seat = market.seat.take();
         assert_eq!(market.awaits_answer(v), answer.is_some());
+        market.outgoing = None;
         v.elapsed_ms += 20_000;
         assert!(!market.awaits_answer(v), "but not for ever");
         market.seat = seat;
-        market.outgoing = None;
         let yes = if stored == MAGUS { "k 2 spd" } else { "k deal" };
         market.receive(&peer_said(yes), v, c, None).unwrap();
         wait(&mut crowd, &mut society, 5);

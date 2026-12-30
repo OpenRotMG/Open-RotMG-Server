@@ -279,6 +279,9 @@ struct Scene<'a> {
 }
 struct Brain {
     draft: Option<composer::Draft>,
+    attention: composer::Attention,
+    /// Whoever this player last asked something, and when that line appeared.
+    asked: Option<(String, u64)>,
     clipboard: String,
     call_goal: Option<Goal>,
     aftermath: Option<events::Speech>,
@@ -389,6 +392,8 @@ struct Brain {
     /// Since when each person has stayed close by.
     company: BTreeMap<i32, u64>,
     bonds: social::Bonds,
+    /// The words it is looking for after a death.
+    mourning: Option<dialogue::Pending>,
     invitation_until: u64,
     next_decision: u64,
     recover_until: u64,
@@ -435,6 +440,8 @@ impl Brain {
         mind.events.knows_blue = profile.knows_blue;
         Self {
             draft: None,
+            attention: composer::Attention::default(),
+            asked: None,
             clipboard: String::new(),
             call_goal: None,
             aftermath: None,
@@ -516,6 +523,7 @@ impl Brain {
             remark: None,
             company: BTreeMap::new(),
             bonds: social::Bonds::default(),
+            mourning: None,
             invitation_until: 0,
             next_decision: view.tick + seed % profile.reaction,
             recover_until: 0,
@@ -2061,7 +2069,9 @@ impl Brain {
                 .offered
                 .as_ref()
                 .is_some_and(|o| o.until > v.elapsed_ms)
-            || self.agreement.is_none() && self.guest().is_none() && self.chatting(v.elapsed_ms))
+            || self.agreement.is_none()
+                && self.guest().is_none()
+                && (self.awaits_answer(v) || self.chatting(v.elapsed_ms)))
             && peaceful(&s.enemies, v.position)
         {
             self.destination = None;
@@ -2157,6 +2167,11 @@ impl Brain {
             chat: None,
         };
         Ok(match owner {
+            plan::Owner::Trade | plan::Owner::Bank | plan::Owner::Gift
+                if peaceful && self.awaits_answer(v) =>
+            {
+                Yield
+            }
             // Someone is waiting to set off.
             plan::Owner::Trade | plan::Owner::Bank
                 if self.guest().is_some() && !self.mind.market.engaged() =>

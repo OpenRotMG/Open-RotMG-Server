@@ -32,20 +32,11 @@ impl PublicSpeech {
     }
 }
 
-fn publication_at(created: Instant, profile: Profile, incoming: &str) -> Instant {
-    let slot = persona::seed(profile.name) % 20;
-    // Keep speaker phasing, but let the real composer account for outgoing typing time.
-    created
-        + Duration::from_millis(
-            750 + slot * 60 + profile.reaction * 5 + incoming.chars().count().min(80) as u64 * 5,
-        )
-}
-
 pub const MODEL: &str = "nvidia/nemotron-3.5-lightning-free";
 const ENDPOINT: &str = "https://ai-gateway.vercel.sh/v1/chat/completions";
 const DEADLINE: Duration = Duration::from_secs(8);
 pub(super) const LEFT: &str = "speaker_left_perception";
-/// How long a person's line stays worth an answer.
+/// How long a person's line stays worth starting an answer.
 pub(super) const PATIENCE: Duration = Duration::from_secs(15);
 fn reply_schema(payload: &Value) -> Value {
     let reply_limit = if payload["market_translation"] == true {
@@ -161,6 +152,8 @@ pub(super) struct Request {
     pub name: String,
     pub(super) session: (i32, i32, i32),
     pub(super) created: Instant,
+    /// When this player has read the line and starts to type, by its `Attention`.
+    pub(super) heard: u64,
     pub(super) payload: Value,
     pub(super) plan: Option<adventures::Plan>,
     /// Settled without the provider: plain commands, and facts it must not get wrong.
@@ -676,7 +669,6 @@ impl Pending {
         let log_id = id.clone();
         let bot = request.session.1;
         let speaker = request.speaker;
-        let created = request.created;
         let task = tokio::spawn(async move {
             let start = Instant::now();
             let mut result = service.ask(&payload, &log_id).await;
@@ -719,17 +711,6 @@ impl Pending {
                 Err(error) => {
                     tracing::error!(request=%log_id,player=bot,speaker,model=MODEL,elapsed_ms=start.elapsed().as_millis(),%error,"bot dialogue interaction failed")
                 }
-            }
-            if result.is_ok() {
-                let at = publication_at(
-                    created,
-                    profile,
-                    payload["message"]
-                        .as_str()
-                        .expect("dialogue message missing"),
-                );
-                tracing::info!(request=%log_id,player=bot,wait_ms=at.saturating_duration_since(Instant::now()).as_millis(),"bot dialogue publication scheduled");
-                tokio::time::sleep_until(at.into()).await;
             }
             result
         });
@@ -831,6 +812,7 @@ pub(super) async fn publish(
             }
         })?;
     if published && request.plan.is_none() {
+        brain.replied(v.elapsed_ms);
         brain.apply_dialogue(request, reply, v);
     }
     Ok(published)
@@ -847,7 +829,6 @@ fn reads_chat(request: &Request, v: &PlayerView) -> Option<bool> {
 pub(super) fn out_of_earshot(request: &Request, reply: &Reply, v: &PlayerView) -> bool {
     !request.whisper
         && request.plan.is_none()
-        && request.created.elapsed() <= PATIENCE
         && matches!(reply.intent, Intent::Talk | Intent::Decline)
         && !reply.wordless()
         && reads_chat(request, v) == Some(false)
@@ -976,11 +957,10 @@ impl Brain {
                 && (v.session.world, v.session.player, v.session.character) == request.session,
             Obsolete("session_changed")
         );
-        // Once typing starts the line is on its way, however slowly it is typed.
+        ensure!(!self.expired(request, reply), Obsolete("response_expired"));
         ensure!(
-            self.composing(composer::Source::Dialogue).is_some()
-                || request.created.elapsed() <= PATIENCE,
-            Obsolete("response_expired")
+            reply.intent == Intent::Invite || self.still_talking_to(&request.name),
+            Obsolete("conversation_moved_on")
         );
         ensure!(
             v.lifecycle.alive
@@ -1186,6 +1166,7 @@ mod reply_tests {
             name: "Rue".into(),
             session: (1, 1, 1),
             created: Instant::now() - Duration::from_secs(5),
+            heard: 0,
             payload: json!({"scene":{"messages":turns,"said":["where do i go","ya its me"]},
                 "allowed_intents":["talk","follow","silent"],"message":"where do i go"}),
             plan: None,

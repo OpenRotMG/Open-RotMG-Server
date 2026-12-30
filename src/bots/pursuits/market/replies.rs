@@ -20,12 +20,12 @@ pub(super) enum ReplyKind {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BoundReply {
-    message: Message,
+    pub(super) message: Message,
     kind: ReplyKind,
     session: [i32; 3],
     account: i32,
     revision: i32,
-    peer: (i32, i32, String),
+    pub(super) peer: (i32, i32, String),
     until: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +108,7 @@ impl Market {
             account: v.session.account,
             revision: v.character.inventory_revision,
             peer,
-            until: v.elapsed_ms + 20_000,
+            until: v.elapsed_ms + 40_000,
         });
         self.outgoing = Some(message);
         Ok(())

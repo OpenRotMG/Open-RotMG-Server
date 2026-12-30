@@ -1015,6 +1015,7 @@ impl Brain {
             name: peer.name.clone(),
             session: self.session,
             created: std::time::Instant::now(),
+            heard: self.attention.spent,
             payload,
             plan: Some(plan),
             answer: None,

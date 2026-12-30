@@ -863,7 +863,7 @@ fn an_outing_keeps_to_ground_the_weaker_partner_survives_and_ends_with_their_dea
     }
     v.objects[0].hp = 0;
     let word = brain.escort(&v).unwrap();
-    assert_eq!((word.over, word.lines[0]), (Some("person_died"), "rip"));
+    assert_eq!((word.over, word.lines.len()), (Some("person_died"), 0));
 }
 
 #[test]

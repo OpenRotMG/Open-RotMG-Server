@@ -281,19 +281,22 @@ pub(super) async fn market(
                 dialogue::market_wording(&market.name, &message, &also, &app.content)
             };
             match words {
-                Ok(words) => {
+                Ok(words) => 'line: {
                     brain.market_words = Some((message.clone(), words.clone()));
                     let mut generated = message.clone();
                     generated.text = words;
+                    if !brain
+                        .compose(app, v, composer::Source::Market, &generated.text)
+                        .await?
+                    {
+                        if brain.typing() {
+                            return Ok(true);
+                        }
+                        // A half typed line must not hold up a trade under way.
+                        break 'line;
+                    }
                     let text = generated.chat();
                     let public = matches!(message.channel, pursuits::market::Channel::Local);
-                    if public
-                        && !brain
-                            .compose(app, v, composer::Source::Market, &text)
-                            .await?
-                    {
-                        return Ok(brain.composing(composer::Source::Market).is_some());
-                    }
                     let id = v.session.player;
                     let session = [v.session.world, id, v.session.character];
                     let revision = v.character.inventory_revision;
@@ -319,9 +322,7 @@ pub(super) async fn market(
                             }
                         })
                         .await;
-                    if public {
-                        brain.close_composition(app, published.is_ok()).await?;
-                    }
+                    brain.close_composition(app, published.is_ok()).await?;
                     brain.market_words = None;
                     match published {
                         Ok(()) => {

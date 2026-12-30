@@ -7,8 +7,6 @@ const LOADING_MS: u64 = 20_000;
 const OUTING_MS: u64 = 1_200_000;
 const BESIDE: f32 = 5.;
 const HANDOUT_MS: u64 = 30_000;
-/// How long someone who asked waits while this player only dodges or drinks; the model takes up to 3 seconds of it anyway.
-const DODGING: std::time::Duration = std::time::Duration::from_secs(4);
 pub(super) const HEALTH: i32 = 0xa22;
 
 #[derive(Clone, Default)]
@@ -111,7 +109,7 @@ impl Brain {
             })
         };
         if escort.died {
-            return over("person_died", &["rip", "noo rip", "aw rip"]);
+            return over("person_died", &[]);
         }
         if now - escort.started > OUTING_MS && !Self::in_dungeon(v) {
             return over("outing_over", &["gtg gg", "gg gtg", "k gtg was fun"]);
@@ -154,12 +152,6 @@ impl Brain {
     pub(super) fn hands_full(&self) -> bool {
         let company = self.guest().is_some() || self.holding_door() || self.agreement.is_some();
         self.in_danger() || self.pressed && company
-    }
-    /// Nobody can steer while the chat box is open, so a dodge or a potion comes before a reply. Where shots never stop
-    /// that ate the whole answer, so it is typed anyway once `DODGING` is over, unless this player is hurt.
-    pub(super) fn holds(&self, request: &dialogue::Request) -> bool {
-        let hurt = self.last_tick.is_some_and(|tick| tick < self.recover_until);
-        self.in_danger() || self.pressed && (hurt || request.created.elapsed() < DODGING)
     }
     /// Who drops out of the outing on a "bye": the person, for all bots with them, or else just this bot.
     pub(super) fn parting(&self, v: &PlayerView, speaker: i32) -> i32 {
