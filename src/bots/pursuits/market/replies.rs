@@ -70,10 +70,13 @@ impl Market {
         c: &Content,
     ) -> Result<()> {
         let text = Self::reply_text(&kind, c)?;
+        // As in 2012 some haggle where everyone hears it and others only write. After a restart all log in and answer at
+        // once, which gave one listener 40 of these lines in the first minute.
         let aloud = !self.people.contains(&peer.0)
+            && style(&self.name).is_multiple_of(2)
+            && v.elapsed_ms >= 60_000
             && match &kind {
                 ReplyKind::Counter(_) => self.errand.is_none(),
-                ReplyKind::Fetch(_) | ReplyKind::Bank(_) => true,
                 ReplyKind::Thanks(w) => {
                     let who = format!("{}:{}", v.session.account, w.transaction);
                     (persona::seed(&who) >> 32).is_multiple_of(3)

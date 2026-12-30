@@ -1,6 +1,6 @@
 use super::*;
 use crate::bots::pursuits::market::{
-    Advertisement, Channel, Goods, Message, SORRY, alternatives, counter_body, goods_text,
+    Advertisement, Goods, Message, SORRY, alternatives, counter_body, goods_text,
     parse_advertisement, parse_goods, parse_quote, tier_name, too_many_choices,
 };
 use rand::{Rng, seq::SliceRandom};
@@ -476,11 +476,6 @@ pub(in crate::bots) fn market_wording(
     let line = message.text.as_str();
     if let Some(no) = line.strip_prefix("no: ") {
         return Ok(no.to_owned());
-    }
-    if message.channel == Channel::Local && line.starts_with("brb vault ") {
-        // No terms: nobody else can have what is fetched for one buyer.
-        let words = ["brb vault", "1 sec vault", "sec, vault"];
-        return Ok(typed(name, words[habit(name, "fetch") as usize % 3].into()));
     }
     let priced = [
         ("nty ", Intent::MarketCounter),
