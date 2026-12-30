@@ -995,6 +995,10 @@ impl Brain {
             match self.gear_for(v, content, account, gear)? {
                 Ok(candidate) => {
                     self.mind.social.give_asked(v, content, candidate)?;
+                    if self.plan.idle() {
+                        let asked = "asked for gear".into();
+                        self.plan.start(plan::now(), plan::Owner::Gift, asked);
+                    }
                     return Ok(None);
                 }
                 Err(why) => {

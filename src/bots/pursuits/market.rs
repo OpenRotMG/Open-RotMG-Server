@@ -674,7 +674,11 @@ impl Market {
         self.session.as_ref().and(self.quote.as_ref())
     }
     pub(in crate::bots) fn locked(&self) -> bool {
-        self.reserved_bargain() || self.incoming.is_some() || self.trade.is_some()
+        self.claimed() || self.trade.is_some()
+    }
+    /// Promised to one peer, so an open trade window is the market's and not a gift's.
+    pub(in crate::bots) fn claimed(&self) -> bool {
+        self.reserved_bargain() || self.incoming.is_some()
     }
     fn stock(&self, v: &PlayerView, c: &Content, future: Option<u16>) -> Result<Vec<Goods>> {
         let mut goods = Vec::new();

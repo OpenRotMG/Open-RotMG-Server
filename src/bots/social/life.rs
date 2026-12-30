@@ -140,7 +140,7 @@ fn health(v: &PlayerView) -> usize {
         .filter(|k| **k == HEALTH)
         .count()
 }
-/// People walk over to a trade; bots stand still for one.
+/// Bots only trade with whoever is beside them; a person may be a few steps off and is walked to.
 fn reach(people: &BTreeSet<i32>, player: i32) -> f32 {
     if people.contains(&player) { 8. } else { 2. }
 }
@@ -208,7 +208,7 @@ impl Life {
             self.drop = Some(candidate);
             return Ok(());
         }
-        let item_name = c.get(u16::try_from(candidate.kind)?)?.name.clone();
+        let item_name = pursuits::market::short_name(candidate.kind, c)?;
         self.speak(v, OfferItem, &candidate.recipient_name, true);
         self.line.as_mut().expect("spoken above").item = Some(item_name.clone());
         self.gift = Some(Gift {
@@ -239,6 +239,12 @@ impl Life {
         if let Some(gift) = &mut self.gift {
             gift.cancelled = true;
         }
+    }
+    /// Where the other stands, while an agreed gift still has to be brought there.
+    pub(in crate::bots) fn bring_to(&self, v: &PlayerView) -> Option<Pos> {
+        let g = (self.gift.as_ref()).filter(|g| g.consent && g.acceptance.is_none())?;
+        let at = v.objects.iter().find(|p| p.id == g.player)?.position;
+        (at.distance(v.position) >= 1.5).then_some(at)
     }
     pub(in crate::bots) fn gift_active(&self) -> bool {
         self.gift.is_some() || self.drop.is_some()
@@ -576,7 +582,10 @@ impl Life {
                     return Ok(true);
                 }
                 Accept if g.giving && (g.equipment.is_none() || !speaking) => {
-                    g.consent = true;
+                    if !std::mem::replace(&mut g.consent, true) {
+                        // Walking over and the clicks of a person take longer than the offer may have left.
+                        g.until = v.elapsed_ms + 30_000;
+                    }
                     return Ok(true);
                 }
                 _ => {}
@@ -1201,7 +1210,10 @@ pub(in crate::bots) async fn life(
             return cancel_gift(app, brain, v).await;
         }
     }
-    Ok(brain.mind.social.gift.is_some())
+    let walking = brain.plan.owner() == Some(plan::Owner::Gift)
+        && brain.mind.market.trade.is_none()
+        && brain.mind.social.bring_to(v).is_some();
+    Ok(brain.mind.social.gift.is_some() && !walking)
 }
 
 #[cfg(test)]

@@ -110,7 +110,8 @@ pub(super) async fn decide_before_social(
     } else if brain.hands_full() {
         false
     } else {
-        social::life(app, brain, view).await? || social::market(app, brain, view).await?
+        social::life(app, brain, view).await?
+            || !brain.mind.social.gift_active() && social::market(app, brain, view).await?
     };
     if !held {
         let current = app.world.player_view(view.session.player).await?;
