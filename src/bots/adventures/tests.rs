@@ -395,57 +395,6 @@ fn partners_stay_together_and_the_outing_ends() {
     assert!(society.trips.is_empty(), "Rue alone is not an outing");
 }
 
-#[test]
-fn bots_in_a_dungeon_go_where_the_one_who_brought_them_goes() {
-    let (c, mut v, mut brain) = out_with_rue();
-    enter(&mut v, &mut brain, 5, "sprite-world");
-    (v.map.name, v.map.allow_teleport) = ("Sprite World".into(), false);
-    // The boss is east, and whoever leads took the corridor west.
-    let mut boss = quest_tests::fixture().1.objects.remove(0);
-    (boss.id, boss.kind, boss.position) = (9, 0xd06, Pos { x: 60.5, y: 40.5 });
-    v.objects.push(boss);
-    v.quest = Some(9);
-    v.position = Pos { x: 40.5, y: 40.5 };
-    stand(&mut v, Pos { x: 25.5, y: 40.5 });
-    for (host, goal) in [(RUE, Goal::Follow(2)), (1, Goal::Hunt(9))] {
-        let group = brain.group.as_mut().unwrap();
-        (group.guest, group.host) = (None, host);
-        assert_eq!(quest_tests::adventure(&mut brain, &v, &c).goal, goal);
-    }
-    // With a person the bot walks ahead, until they stride off another way.
-    brain.group.as_mut().unwrap().guest = Some(RUE);
-    let went = [33.5, 33.5, 28.5].map(|x| {
-        v.time_ms += 2000;
-        stand(&mut v, Pos { x, y: 40.5 });
-        quest_tests::adventure(&mut brain, &v, &c).goal
-    });
-    assert_eq!(went, [Goal::Hunt(9), Goal::Hunt(9), Goal::Follow(2)]);
-
-    // Don't wait for a healthy companion to lose half their health before helping.
-    let mut foe = quest_tests::fixture().1.objects.remove(0);
-    (foe.id, foe.kind, foe.position) = (8, 0x225, center((36, 40)));
-    v.objects.push(foe);
-    stand(&mut v, center((35, 40)));
-    assert_eq!(
-        quest_tests::adventure(&mut brain, &v, &c).goal,
-        Goal::Fight(8)
-    );
-}
-
-#[test]
-fn only_sprite_world_and_undead_lair_use_the_shorter_look_ahead() {
-    let (_, mut v) = quest_tests::fixture();
-    let mut changed = vec![];
-    for (_, dungeon, _, _) in crate::dungeon::DUNGEONS {
-        v.map.template = Some(dungeon.into());
-        let b = Brain::new(ARCHETYPES[1], &v);
-        if b.noticed.is_some() {
-            changed.push(dungeon);
-        }
-    }
-    assert_eq!(changed, ["sprite-world", "undead-lair"]);
-}
-
 fn out_with_rue() -> (Content, PlayerView, Brain) {
     let (c, v, mut brain, mut society) = scene();
     let offer = Offer {

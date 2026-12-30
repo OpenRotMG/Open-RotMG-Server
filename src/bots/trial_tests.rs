@@ -840,6 +840,22 @@ fn a_beginner_loses_the_way_a_veteran_reads_off_the_minimap() {
     }
 }
 
+// Everywhere else bots still read all they have discovered.
+#[test]
+fn only_a_sprite_world_is_looked_over_bit_by_bit() {
+    let (_, mut v) = quest_tests::fixture();
+    let elsewhere = ["realm", "nexus", "vault"].into_iter().chain(ENDGAME);
+    for map in crate::dungeon::DUNGEONS
+        .map(|d| d.1)
+        .into_iter()
+        .chain(elsewhere)
+    {
+        v.map.template = Some(map.into());
+        let brain = Brain::new(ARCHETYPES[1], &v);
+        assert_eq!(brain.noticed.is_some(), map == "sprite-world", "{map}");
+    }
+}
+
 fn listed<T: std::str::FromStr>(name: &str) -> Option<Vec<T>> {
     let value = std::env::var(name).ok()?;
     Some(

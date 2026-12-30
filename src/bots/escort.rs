@@ -238,13 +238,7 @@ impl Brain {
         Some(d)
     }
 
-    /// In a dungeon a group without a person goes where the one who brought it together goes, wrong turns included.
-    fn leader<'a>(&self, v: &'a PlayerView) -> Option<&'a crate::world::view::PlayerMarker> {
-        let group = self.group.as_ref().filter(|g| !g.finished)?;
-        (branching(v) && group.guest.is_none() && group.host != v.session.account)
-            .then(|| v.player_markers.iter().find(|m| m.account == group.host))?
-    }
-    /// Where the person, or whoever leads, matters more than this player's own hunt.
+    /// Where the person matters more than this player's own hunt.
     pub(super) fn keep_near(
         &mut self,
         v: &PlayerView,
@@ -254,16 +248,13 @@ impl Brain {
         decision: &mut Decision,
     ) {
         let dungeon = Self::in_dungeon(v);
-        let leader = self.leader(v);
-        if self.guest().is_none() && leader.is_none()
-            || !dungeon && v.map.template.as_deref() != Some("realm")
-        {
+        if self.guest().is_none() || !dungeon && v.map.template.as_deref() != Some("realm") {
             return;
         }
         choices.retain(|(_, goal, at)| {
             !matches!(goal, Goal::Hunt(_) | Goal::Venture) || self.crowd.bands.survivable(v, *at)
         });
-        let Some(guest) = self.guest_seen(v).or(leader) else {
+        let Some(guest) = self.guest_seen(v) else {
             // Stay at the arrival point while they load instead of taking a second portal.
             choices.retain(|(_, goal, _)| !matches!(goal, Goal::Portal(_)));
             // Whoever is hurt heals before following anyone anywhere.
@@ -284,7 +275,7 @@ impl Brain {
         let distance = at.distance(v.position);
         let hurt = (v.objects.iter()).any(|o| o.id == id && o.hp > 0 && o.hp * 2 < o.max_hp);
         // Below this a player needs its potions and its distance itself.
-        if (hurt || branching(v)) && leader.is_none() && s.health >= 0.65 {
+        if hurt && s.health >= 0.65 {
             let foe = (s.enemies.iter())
                 .filter(|e| e.position.distance(at) < 8. && progression::vulnerable(e))
                 .filter(|e| progression::can_fight(v, c, e))
@@ -292,8 +283,7 @@ impl Brain {
             if let Some(foe) = foe {
                 choices.push((150., Goal::Fight(foe.id), foe.position));
             }
-            if hurt
-                && distance <= BESIDE
+            if distance <= BESIDE
                 && decision.item.is_none()
                 && v.elapsed_ms >= self.escort.next_handout
                 && v.character.items[4..]
@@ -310,15 +300,8 @@ impl Brain {
             }
         }
         let goal = Goal::Follow(id);
-        // At a junction whoever strides off leads.
-        let striding = self
-            .crowd
-            .walking(id)
-            .is_some_and(|to| to.x * (at.x - v.position.x) + to.y * (at.y - v.position.y) > 0.);
         let leash = if self.goal == goal {
             crowds::FOLLOW_REACH
-        } else if branching(v) && striding {
-            BESIDE
         } else {
             12.
         };
