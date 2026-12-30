@@ -45,7 +45,7 @@ fn record_decision_phase_elapsed<T>(
 }
 
 // A live native window may hold movement, never the controller's survival evaluation.
-async fn decide_before_social(
+pub(super) async fn decide_before_social(
     app: &App,
     brain: &mut Brain,
     view: &PlayerView,
