@@ -70,27 +70,17 @@ impl Market {
         c: &Content,
     ) -> Result<()> {
         let text = Self::reply_text(&kind, c)?;
-        // Bots haggle with each other where others can hear it, as in 2012, but never say the same thing twice.
         let aloud = !self.people.contains(&peer.0)
             && match &kind {
-                ReplyKind::Counter(_) | ReplyKind::Fetch(_) => true,
+                ReplyKind::Counter(_) => self.errand.is_none(),
+                ReplyKind::Fetch(_) | ReplyKind::Bank(_) => true,
                 ReplyKind::Thanks(w) => {
-                    let who = format!("{}{}", w.transaction, v.session.account);
+                    let who = format!("{}:{}", v.session.account, w.transaction);
                     (persona::seed(&who) >> 32).is_multiple_of(3)
                 }
                 _ => false,
             }
             && !self.told.0.contains(&(peer.1, text.clone()));
-        if aloud {
-            self.told.0.push_back((peer.1, text.clone()));
-            if self.told.0.len() > 16 {
-                self.told.0.pop_front();
-            }
-            if let ReplyKind::Counter(q) = &kind {
-                // A price said aloud is on offer to everyone, like an ad.
-                self.last_queued_ad = Some((q.clone(), v.elapsed_ms));
-            }
-        }
         let channel = if aloud {
             Channel::Local
         } else {
@@ -131,6 +121,23 @@ impl Market {
         });
         self.outgoing = Some(message);
         Ok(())
+    }
+    /// A withdrawn draft is not a price anyone can take up.
+    pub(in crate::bots) fn said_reply(&mut self, message: &Message, now: u64) {
+        let Some(r) = self
+            .reply
+            .as_ref()
+            .filter(|r| &r.message == message && message.channel == Channel::Local)
+        else {
+            return;
+        };
+        self.told.0.push_back((r.peer.1, message.text.clone()));
+        if self.told.0.len() > 16 {
+            self.told.0.pop_front();
+        }
+        if let ReplyKind::Counter(q) = &r.kind {
+            self.last_queued_ad = Some((q.clone(), now));
+        }
     }
     pub(super) fn response_current(
         &self,
@@ -210,6 +217,13 @@ impl Market {
             || v.elapsed_ms >= r.until
             || v.map.template.as_deref() != Some("nexus")
             || !super::super::settled(v)
+        {
+            return Ok(Some(false));
+        }
+        if message.channel == Channel::Local
+            && (self.people.contains(&r.peer.0)
+                || matches!(r.kind, ReplyKind::Counter(_))
+                    && (self.locked() || self.errand.is_some()))
         {
             return Ok(Some(false));
         }

@@ -538,6 +538,7 @@ fn an_ad_is_taken_up_in_ordinary_words() {
     };
     for (line, expected) in [
         ("ill take it", "deal 1 magus for 2 spd"),
+        ("ill take it for 2", "deal 1 magus for 2 spd"),
         ("deal", "deal 1 magus for 2 spd"),
         ("k ill buy ur robe", ""),
         ("ill buy the magus", "deal 1 magus for 2 spd"),
@@ -669,6 +670,11 @@ fn bots_haggle_aloud_once_and_answer_people_in_private() {
     let counter = market.outgoing.clone().expect("its own terms");
     assert_eq!(counter.channel, Channel::Local);
     assert!(market.message_current(&counter, &v, &c, None).unwrap());
+    assert!(market.advertised(&v).is_none(), "not yet said");
+    v.objects[0].position.x += 15.;
+    assert!(!market.message_current(&counter, &v, &c, None).unwrap());
+    v.objects[0].position.x -= 15.;
+    market.said_reply(&counter, v.elapsed_ms);
     let price = market.advertised(&v).expect("a price said aloud").0.clone();
     assert_eq!(counter.text, format!("nty wts {}", terms(&price, &c)));
 
@@ -717,9 +723,6 @@ fn a_person_can_take_a_price_the_bots_said_to_each_other() {
         hear(&mut crowd, &mut society, line, 10);
         let answer = deal.then_some("deal 1 dhide for 1 spd");
         assert_eq!(told(&crowd), [None, answer], "{line}");
-        if deal {
-            assert!(crowd[0].2.weighs_offer("Peer", 101_000), "{line}");
-        }
     }
 
     let mut society = Society::default();
@@ -728,5 +731,5 @@ fn a_person_can_take_a_price_the_bots_said_to_each_other() {
     market.last_queued_ad = Some((quote(), v.elapsed_ms));
     market.incoming = Some(Incoming::outbound(v, 7, 3, "Other".into(), quote()));
     hear(&mut crowd, &mut society, "ill take it", 10);
-    assert_eq!(told(&crowd), [Some("no: sry already trading it")]);
+    assert_eq!(told(&crowd), [Some("no: sry already trading")]);
 }

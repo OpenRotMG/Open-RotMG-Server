@@ -1095,12 +1095,6 @@ impl Market {
         });
         let question =
             price_question(&text, c).filter(|_| person && matches!(channel, Channel::Local));
-        let plain = crate::content::item_values::plain_name(body);
-        let takes = ["ill take", "ill buy", "deal"];
-        if person && (question.as_deref() == Some("") || takes.iter().any(|t| plain.contains(t))) {
-            // Whoever stands closest leaves the answer to the bot whose price it is.
-            self.offered.0 = Some((name.clone(), v.elapsed_ms));
-        }
         let ad = ad.or_else(|| {
             let goods = question.as_deref()?;
             if !goods.is_empty() {
@@ -1226,7 +1220,8 @@ impl Market {
             !matches!(&self.outgoing, Some(m) if m.channel != Channel::Local)
         } else {
             // Everyone hears a counter now, and answering it with another would never end.
-            !(counter.is_some() && matches!(channel, Channel::Local))
+            counter.is_none()
+                && matches!(channel, Channel::Local)
                 && self.outgoing.is_none()
                 && v.elapsed_ms >= self.next_message_ms
         };
