@@ -765,6 +765,35 @@ fn a_person_can_take_a_price_the_bots_said_to_each_other() {
     assert_eq!(told(&crowd), [Some("no: sry already trading")]);
 }
 
+#[test]
+fn a_second_ask_after_a_busy_bots_no_goes_to_a_free_one() {
+    let mut results = vec![];
+    for start in [100_000, 106_000] {
+        let quote = || {
+            let one = |kind| Goods { kind, quantity: 1 };
+            [one(DHIDE), one(SPEED)]
+        };
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., DHIDE, -1), trader(12, 1., DHIDE, -1)];
+        for (_, v, market) in &mut crowd {
+            v.elapsed_ms = start;
+            market.last_queued_ad = Some((quote(), start - 1000));
+        }
+        crowd[1].2.last_queued_ad = Some((quote(), start - 3000));
+        let (_, v, market) = &mut crowd[0];
+        market.incoming = Some(Incoming::outbound(v, 7, 3, "Other".into(), quote()));
+        hear(&mut crowd, &mut society, "ill take it", 5);
+        assert_eq!(told(&crowd), [Some("no: sry already trading"), None]);
+        crowd[0].2.outgoing = None;
+        crowd[0].2.last_queued_ad = None;
+        crowd[0].2.incoming = None;
+        hear(&mut crowd, &mut society, "ill take it", 40);
+        results.push((start, told(&crowd)[1].map(str::to_owned)));
+    }
+    let deal = Some("deal 1 dhide for 1 spd".to_owned());
+    assert_eq!(results, [(100_000, deal.clone()), (106_000, deal)]);
+}
+
 /// Client, Dec 30 2026: "DONT GOT MAGUS" from the next bot while the seller was handing the robe over.
 #[test]
 fn nobody_else_steps_in_while_someone_repeats_an_offer() {
