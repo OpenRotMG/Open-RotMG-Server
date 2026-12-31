@@ -768,7 +768,8 @@ fn a_person_can_take_a_price_the_bots_said_to_each_other() {
 #[test]
 fn a_second_ask_after_a_busy_bots_no_goes_to_a_free_one() {
     let mut results = vec![];
-    for start in [100_000, 106_000] {
+    // The free one advertised so long ago in the last case that they ask again before its first turn.
+    for (start, ago, wait) in [(100_000, 3000, 5), (106_000, 3000, 5), (100_000, 45_000, 2)] {
         let quote = || {
             let one = |kind| Goods { kind, quantity: 1 };
             [one(DHIDE), one(SPEED)]
@@ -779,19 +780,19 @@ fn a_second_ask_after_a_busy_bots_no_goes_to_a_free_one() {
             v.elapsed_ms = start;
             market.last_queued_ad = Some((quote(), start - 1000));
         }
-        crowd[1].2.last_queued_ad = Some((quote(), start - 3000));
+        crowd[1].2.last_queued_ad = Some((quote(), start - ago));
         let (_, v, market) = &mut crowd[0];
         market.incoming = Some(Incoming::outbound(v, 7, 3, "Other".into(), quote()));
-        hear(&mut crowd, &mut society, "ill take it", 5);
+        hear(&mut crowd, &mut society, "ill take it", wait);
         assert_eq!(told(&crowd), [Some("no: sry already trading"), None]);
         crowd[0].2.outgoing = None;
         crowd[0].2.last_queued_ad = None;
         crowd[0].2.incoming = None;
         hear(&mut crowd, &mut society, "ill take it", 40);
-        results.push((start, told(&crowd)[1].map(str::to_owned)));
+        results.push(told(&crowd)[1].map(str::to_owned));
     }
     let deal = Some("deal 1 dhide for 1 spd".to_owned());
-    assert_eq!(results, [(100_000, deal.clone()), (106_000, deal)]);
+    assert_eq!(results, [deal.clone(), deal.clone(), deal]);
 }
 
 /// Client, Dec 30 2026: "DONT GOT MAGUS" from the next bot while the seller was handing the robe over.
