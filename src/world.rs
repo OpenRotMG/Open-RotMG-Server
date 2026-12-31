@@ -807,6 +807,7 @@ pub struct Slot {
 }
 // Ordinary entrances last a minute in the June 2012 guide; keys share that window: https://web.archive.org/web/20120609023836/http://forums.wildshadow.com/wiki/realm-mad-god/dungeons
 const DUNGEON_PORTAL_TICKS: u64 = 60_000 / 50;
+const NO_ROOM: &str = "There is no room for that here.";
 /// Loot bag kinds by item bag_type appearance.
 pub(crate) const LOOT_BAGS: [u16; 5] = [0x500, 0x503, 0x507, 0x508, 0x509];
 pub(crate) const PLAYER_VIEW_RADIUS: f32 = 20.;

@@ -87,12 +87,15 @@ impl World {
         )?;
         self.xml_preflight_position(kind, pos)?;
         ensure!(
-            // A pet shares its owner's tile. Refusing one over a reserved bag there stopped the server on Dec 25 2026.
-            self.xml_live_count() < xml::ACTOR_LIMIT
-                && (permanent || self.xml_placeable(kind, pos, &[], None)?),
-            "actual companion placement/capacity refused: live={} limit={}",
+            self.xml_live_count() < xml::ACTOR_LIMIT,
+            "actual companion capacity refused: live={} limit={}",
             self.xml_live_count(),
             xml::ACTOR_LIMIT
+        );
+        ensure!(
+            // A pet shares its owner's tile. Refusing one over a reserved bag there stopped the server on Dec 25 2026.
+            permanent || self.xml_placeable(kind, pos, &[], None)?,
+            controller(NO_ROOM)
         );
         Ok(())
     }

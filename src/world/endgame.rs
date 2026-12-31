@@ -1424,6 +1424,10 @@ impl World {
         } else {
             None
         };
+        ensure!(
+            self.xml_placeable(kind, pos, &[], None)?,
+            controller(NO_ROOM)
+        );
         let mut plan = self.plan(id, items, None)?;
         let opened = self.insert_portal_entity(
             kind,
