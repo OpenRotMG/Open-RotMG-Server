@@ -122,6 +122,27 @@ async fn gravestones_follow_all_eleven_tiers_after_committed_death() {
 }
 
 #[tokio::test]
+async fn someone_who_dies_where_a_bag_is_being_saved_still_gets_a_grave_and_the_death_screen() {
+    let (mut world, store, [victim, _], inboxes) = fixture().await;
+    let mut own = inboxes.into_iter().next().unwrap();
+    let p = world.players.get_mut(&victim).unwrap();
+    p.character.hp = 0;
+    p.death_pending = true;
+    p.killer = "Medusa".into();
+    let pos = p.pos;
+    let bag = world.loot_bag(pos, Some(2), vec![0xaa9]).unwrap();
+    world.set_entity_reserved(bag, true).unwrap();
+    let (_, ch, killer) = world.pending_deaths().pop().unwrap();
+    world
+        .committed(victim, store.death(ch, killer).await)
+        .unwrap();
+    world.finish_death(victim).unwrap();
+    assert!(!world.players[&victim].character.alive);
+    assert!(world.entities.values().any(|e| e.kind == 0x723));
+    assert!(std::iter::from_fn(|| own.try_recv().ok()).any(|p| p.id == wire::DEATH));
+}
+
+#[tokio::test]
 async fn level_twenty_chat_follows_committed_transition_once() {
     for (level, fail) in [(1, false), (19, false), (20, false), (19, true)] {
         let (mut world, store, [player, _], inboxes) = fixture().await;

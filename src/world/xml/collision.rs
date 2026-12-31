@@ -120,8 +120,10 @@ impl World {
         let Some(cell) = self.map.cell(pos.x, pos.y) else {
             return Ok(false);
         };
-        // Corpse loot shares its tile with scenery and other containers without occupying it.
-        if matches!(usage, GeometryUse::Placement) && LOOT_BAGS.contains(&kind) {
+        // Corpse loot and gravestones share their tile with scenery and containers without occupying it.
+        if matches!(usage, GeometryUse::Placement)
+            && (LOOT_BAGS.contains(&kind) || matches!(kind, 0x723..=0x72b | 0x734 | 0x735))
+        {
             return Ok(true);
         }
         let ground = ground.unwrap_or(cell.ground);
