@@ -166,3 +166,72 @@ fn one_player_is_asked_along_to_a_dungeon_in_many_words() {
         assert_eq!(asked_dungeon(text), asks.then_some(0x70c), "{text}");
     }
 }
+
+#[test]
+fn asking_for_company_is_told_from_other_questions() {
+    for (text, asks) in [
+        ("can i come", true),
+        ("can i come 2??", true),
+        ("can i follow you", true),
+        ("mind if i tag along", true),
+        ("wanna play together", true),
+        ("do you want to team up", true),
+        ("anyone wanna party up", true),
+        ("can i go with u", true),
+        ("take me with u pls", true),
+        ("help me lvl", true),
+        ("can i go", false),
+        ("lets go", false),
+        ("can i have hp", false),
+        ("wanna play minecraft", false),
+        ("can i join ur guild", false),
+        ("help me", false),
+        ("i wanna play alone", false),
+    ] {
+        assert_eq!(asks_along(text), asks, "{text}");
+    }
+}
+
+#[test]
+fn begging_for_gear_is_told_from_trading_and_talk() {
+    for (text, begs) in [
+        ("any free armor?", true),
+        ("free stuff plz", true),
+        ("any gear for me", true),
+        // Live, Dec 28 2026: one newcomer asked this about ten times and got one reply.
+        ("anyone have gear xoxo", true),
+        ("anyone have spare wizard gear", true),
+        ("any one have low tier wizard gear", true),
+        ("can i have a weapon", true),
+        ("i need a better staff", true),
+        ("free robe", false),
+        ("nice gear", false),
+        ("how do i get better gear", false),
+        ("got a new staff", false),
+        ("need robe for 1 spd", false),
+        ("what gear do u have", false),
+    ] {
+        assert_eq!(asks_gear(text).is_some(), begs, "{text}");
+    }
+}
+
+#[test]
+fn a_question_to_everyone_is_told_from_talk_between_two() {
+    for (text, everyone) in [
+        ("im new, what do i do", true),
+        ("how do i get to the monsters", true),
+        ("anyone know where to go to fight stuff", true),
+        ("any free armor?", true),
+        ("where do i get def", true),
+        ("whats dhide", true),
+        ("is anyone here real?", true),
+        ("hi guys", true),
+        ("any1 got hp", false),
+        ("how do i follow u", false),
+        ("did u do the homework", false),
+        ("whats up", false),
+        ("no lol its xmas break", false),
+    ] {
+        assert_eq!(asks_everyone(text), everyone, "{text}");
+    }
+}

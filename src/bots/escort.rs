@@ -7,17 +7,19 @@ const LOADING_MS: u64 = 20_000;
 const OUTING_MS: u64 = 1_200_000;
 const BESIDE: f32 = 5.;
 const HANDOUT_MS: u64 = 30_000;
-/// How long someone who asked waits while this player only dodges or drinks; the model takes up to 3 seconds of it anyway.
-const DODGING: std::time::Duration = std::time::Duration::from_secs(4);
 pub(super) const HEALTH: i32 = 0xa22;
 
 #[derive(Clone, Default)]
 pub(super) struct Escort {
     guest: Option<i32>,
     started: u64,
+    /// Time spent in the same world, counted until then.
+    together: u64,
+    counted: u64,
     stalled: Option<(u64, Option<Pos>)>,
     limit: Option<u8>,
-    told: bool,
+    /// The partner has heard why this player is not beside it.
+    pub told: bool,
     pub died: bool,
     /// The dungeon portal they went through or stand at.
     door: Option<i32>,
@@ -49,15 +51,22 @@ fn band(level: i32) -> u8 {
 impl Brain {
     pub(super) fn escort(&mut self, v: &PlayerView) -> Option<Word> {
         let now = v.elapsed_ms;
+        if self.guest_seen(v).is_some() {
+            self.escort.together += now.saturating_sub(self.escort.counted);
+        }
+        self.escort.counted = now;
         let guest = self.guest();
         if guest != self.escort.guest {
             if self.escort.guest.is_some() {
+                let finished = self.group.as_ref().is_some_and(|g| g.finished);
+                self.end_outing(v, if finished { "goal_met" } else { "left" });
                 self.calls.guest = None;
                 self.portal = None;
             }
             self.escort = Escort {
                 guest,
                 started: now,
+                counted: now,
                 ..Escort::default()
             };
         }
@@ -101,7 +110,7 @@ impl Brain {
             })
         };
         if escort.died {
-            return over("person_died", &["rip", "noo rip", "aw rip"]);
+            return over("person_died", &[]);
         }
         if now - escort.started > OUTING_MS && !Self::in_dungeon(v) {
             return over("outing_over", &["gtg gg", "gg gtg", "k gtg was fun"]);
@@ -116,7 +125,9 @@ impl Brain {
         if !escort.told && now - since >= if nexus { 3000 } else { LOADING_MS } {
             escort.told = true;
             return Some(Word {
-                lines: if nexus {
+                lines: if nexus && self.plan.fled(plan::now()) {
+                    &["had to nex", "nexed low hp", "almost died had to nex"]
+                } else if nexus {
                     &["k ill wait", "np ill wait", "ill wait here"]
                 } else {
                     &["where r u", "u coming?"]
@@ -127,6 +138,15 @@ impl Brain {
         None
     }
 
+    /// Forgets the person this player was out with.
+    pub(super) fn end_outing(&mut self, v: &PlayerView, reason: &'static str) {
+        let escort = std::mem::take(&mut self.escort);
+        if let Some(guest) = escort.guest {
+            tracing::info!(target: crate::lag_log::OUTCOME, account=v.session.account, guest, reason,
+                seconds=(v.elapsed_ms - escort.started) / 1000, together_seconds=escort.together / 1000,
+                "outing with a person ended");
+        }
+    }
     pub(super) fn in_danger(&self) -> bool {
         self.activity == Activity::Survive
     }
@@ -135,12 +155,6 @@ impl Brain {
     pub(super) fn hands_full(&self) -> bool {
         let company = self.guest().is_some() || self.holding_door() || self.agreement.is_some();
         self.in_danger() || self.pressed && company
-    }
-    /// Nobody can steer while the chat box is open, so a dodge or a potion comes before a reply. Where shots never stop
-    /// that ate the whole answer, so it is typed anyway once `DODGING` is over, unless this player is hurt.
-    pub(super) fn holds(&self, request: &dialogue::Request) -> bool {
-        let hurt = self.last_tick.is_some_and(|tick| tick < self.recover_until);
-        self.in_danger() || self.pressed && (hurt || request.created.elapsed() < DODGING)
     }
     /// Who drops out of the outing on a "bye": the person, for all bots with them, or else just this bot.
     pub(super) fn parting(&self, v: &PlayerView, speaker: i32) -> i32 {

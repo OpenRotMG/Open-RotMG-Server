@@ -26,7 +26,7 @@ jobs:
           path: ~/.local/state/openrotmg/qa-jobs/
           if-no-files-found: error
           retention-days: 7
-  test:
+  checks:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -43,6 +43,62 @@ jobs:
           python3 -B -W error::ResourceWarning -m unittest discover -s scripts -p test_lag_report.py
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked -- --test-threads=2
+  build-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
+      CARGO_PROFILE_TEST_LTO: 'off'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install 1.94.1 --profile minimal && rustup default 1.94.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Build test binaries
+        shell: bash
+        run: |
+          mkdir test-binaries
+          cargo test --locked --no-run --message-format=json-render-diagnostics |
+            jq -ser '.[] | select(.profile.test and .executable) | .executable' |
+            xargs -r cp -t test-binaries
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tests
+          path: test-binaries/
+          if-no-files-found: error
+          retention-days: 1
+  test:
+    needs: build-tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tests
+          path: test-binaries
+      - name: Run test shard
         env:
           RUST_MIN_STACK: '33554432'
+        shell: python
+        run: |
+          import pathlib, subprocess
+          binaries = list(pathlib.Path('test-binaries').iterdir())
+          assert binaries, 'missing test binaries'
+          for binary in binaries:
+              binary.chmod(0o755)
+              listing = subprocess.check_output([binary, '--list', '--format', 'terse'], text=True)
+              names = []
+              for line in listing.splitlines():
+                  name, kind = line.rsplit(': ', 1)
+                  assert kind in ('test', 'benchmark'), line
+                  names.append(name)
+              shard = names[${{ strategy.job-index }}::${{ strategy.job-total }}]
+              if shard:
+                  subprocess.run([binary, '--test-threads=4', '--exact', *shard], check=True)

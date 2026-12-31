@@ -53,7 +53,7 @@ impl World {
                 let all = tiles.iter().map(axis);
                 all.clone().min().zip(all.max())
             };
-            tracing::info!(world = %self.name, tiles = tiles.len(), x = ?span(|t| t.0), y = ?span(|t| t.1),
+            tracing::info!(target: crate::lag_log::OUTCOME, world = %self.name, tiles = tiles.len(), x = ?span(|t| t.0), y = ?span(|t| t.1),
                 players = self.players.len(), informed, elapsed_us = elapsed.wall.as_micros() as u64, "Realm ground painted");
         }
     }

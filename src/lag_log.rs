@@ -13,6 +13,8 @@ const RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
 const CAP_BYTES: u64 = 500 * 1024 * 1024;
 // A normal hour is about 1 MB; an error flood must not fill the disk.
 const HOUR_CAP_BYTES: u64 = 32 * 1024 * 1024;
+/// The few bot facts checked after every release: ids, kinds, lengths and times, never names or what was said.
+pub(crate) const OUTCOME: &str = "openrotmg::bots::outcome";
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
 
 struct Log {
@@ -80,8 +82,21 @@ pub fn filter() -> tracing_subscriber::filter::Targets {
     tracing_subscriber::filter::Targets::new()
         .with_default(tracing::Level::ERROR)
         .with_target("lag", tracing::Level::INFO)
+        .with_target(OUTCOME, tracing::Level::INFO)
         // Failed page loads are warnings.
         .with_target("openrotmg::server::diagnostics", tracing::Level::WARN)
+}
+
+/// Writes what the file would get of this thread's events.
+#[cfg(test)]
+pub(crate) fn capture(path: &Path) -> impl Sized + use<> {
+    use tracing_subscriber::{Layer, layer::SubscriberExt};
+    let file = Mutex::new(File::create(path).unwrap());
+    let layer = tracing_subscriber::fmt::layer().json().with_writer(file);
+    let log = tracing_subscriber::registry().with(layer.with_filter(filter()));
+    // With a single subscriber alive, a parallel test reaching one of these lines first turns it off for good.
+    let second = tracing::Dispatch::new(tracing_subscriber::registry());
+    (tracing::subscriber::set_default(log), second)
 }
 
 pub struct Writer;
@@ -269,6 +284,7 @@ mod tests {
     fn errors_and_failed_loads_join_the_lag_log_but_routine_events_do_not() {
         let enabled = |target, level| filter().would_enable(target, &level);
         assert!(enabled("lag", tracing::Level::INFO));
+        assert!(enabled(OUTCOME, tracing::Level::INFO));
         assert!(enabled(
             "openrotmg::world::native_hits",
             tracing::Level::ERROR

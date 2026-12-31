@@ -276,3 +276,173 @@ fn a_buyer_whose_seller_left_offers_its_goods_to_everyone() {
     assert!(market.errand.is_none(), "nobody is left to return to");
     assert!(market.session.is_some(), "the trip becomes a market visit");
 }
+
+/// VPS client, Dec 30 2026: "sry cant do that trade", "Trade successful.", "tyvm".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trade_that_goes_through_while_the_bot_confirms_again_gets_thanks_and_no_apology() {
+    let (dir, app) = crate::server::test_app();
+    app.world.clock.set_paused(true);
+    let bag = [STAFF, STAFF, -1, -1, -1, -1, -1, -1];
+    let (_a, id, mut packets, mut brain) =
+        runtime::tests::actor(&app, "confirms", "Seller", bag).await;
+    let (_b, person, _output, _) = runtime::tests::actor(
+        &app,
+        "pays",
+        "Buyer",
+        [DEXTERITY, -1, -1, -1, -1, -1, -1, -1],
+    )
+    .await;
+    app.world
+        .for_player(id)
+        .call(move |w| {
+            let buyer = w.players.get_mut(&person).unwrap();
+            buyer.controller = crate::world::Controller::Human;
+            w.players.get_mut(&person).unwrap().pos = w.players[&id].pos;
+            w.updates(id, true)
+        })
+        .await
+        .unwrap();
+    let view = || async { app.world.player_view(id).await.unwrap() };
+    let v = view().await;
+    let account = app.world.player_view(person).await.unwrap().session.account;
+    let quote = [STAFF, DEXTERITY].map(|kind| Goods { kind, quantity: 1 });
+    brain.mind.market.people = [person].into();
+    brain.mind.market.incoming = Some(Incoming::outbound(
+        &v,
+        person,
+        account,
+        "Buyer".into(),
+        quote,
+    ));
+    app.world
+        .for_player(id)
+        .call(move |w| w.request_trade(person, "Seller".into()))
+        .await
+        .unwrap();
+    let pay = std::array::from_fn(|slot| slot == 4);
+    let mut offered = false;
+    app.world.clock.set_paused(false);
+    let accepted = tokio::time::timeout(Duration::from_secs(20), async {
+        while brain.mind.market.pending_trade.is_none() {
+            let v = view().await;
+            while let Ok(packet) = packets.try_recv() {
+                crate::bots::social::receive_market(&app, &mut brain, &packet, &v)
+                    .await
+                    .unwrap();
+            }
+            crate::bots::social::market(&app, &mut brain, &v)
+                .await
+                .unwrap();
+            if brain.mind.market.trade.is_some() && !offered {
+                offered = true;
+                app.world
+                    .for_player(id)
+                    .call(move |w| w.change_trade(person, pay))
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    accepted.await.expect("the bot never confirmed");
+    app.world.clock.set_paused(true);
+    // What it wants to say stays in `outgoing`.
+    brain.mind.market.outgoing = None;
+    brain.mind.market.next_message_ms = u64::MAX;
+    // The bot looks, the buyer confirms, and only then the bot confirms again.
+    let looked = view().await;
+    let mine = brain.mind.market.trade.as_ref().unwrap().offers[0];
+    let plan = app
+        .world
+        .for_player(id)
+        .call(move |w| Ok(w.accept_trade(person, pay, mine)?.unwrap()))
+        .await
+        .unwrap();
+    let mut confirm = async |when: &str| {
+        crate::bots::social::market(&app, &mut brain, &looked)
+            .await
+            .unwrap();
+        assert_eq!(brain.mind.market.outgoing, None, "{when}");
+        assert!(brain.mind.market.incoming.is_some(), "{when}");
+    };
+    confirm("while the trade is being saved").await;
+    crate::server::persist_trade(&app, plan).await.unwrap();
+    confirm("before it reads that the trade went through").await;
+    let v = view().await;
+    while let Ok(packet) = packets.try_recv() {
+        crate::bots::social::receive_market(&app, &mut brain, &packet, &v)
+            .await
+            .unwrap();
+    }
+    assert!(brain.mind.market.incoming.is_none());
+    crate::bots::social::market(&app, &mut brain, &v)
+        .await
+        .unwrap();
+    assert_eq!(brain.mind.market.outgoing.as_ref().unwrap().text, "ty");
+    assert!(v.character.items[4..].contains(&DEXTERITY));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// In the client, Dec 30 2026: "ill take it" reached a bot in the middle of its next ad, and its yes was never sent.
+#[tokio::test]
+async fn an_answer_to_a_person_replaces_the_ad_being_typed_and_is_sent() {
+    let (dir, app) = crate::server::test_app();
+    app.world.clock.set_paused(true);
+    let stock = [2771, -1, -1, -1, -1, -1, -1, -1];
+    let (_owner, id, _out, mut brain) =
+        crate::bots::runtime::tests::actor(&app, "typing", "Trader", stock).await;
+    let (_peer, peer, mut inbox, _) =
+        crate::bots::runtime::tests::actor(&app, "buyer", "Peer", [-1; 8]).await;
+    let mut told = None;
+    for second in 0..60 {
+        let v = app
+            .world
+            .directory(move |d| {
+                d.tick += 20;
+                let w = d.worlds.get_mut(&-2).unwrap();
+                w.players.get_mut(&peer).unwrap().pos = w.players[&id].pos;
+                (0..20).for_each(|_| w.step());
+                d.player_view(id)
+            })
+            .await
+            .unwrap();
+        brain.advance_composition(&app, &v).await.unwrap();
+        let market = &mut brain.mind.market;
+        if second == 0 {
+            let q = ["dhide", "1 spd"].map(|goods| parse_goods(goods, &app.content).unwrap());
+            market.people = [peer].into();
+            (market.seat, market.vault) = (Some(tile(v.position)), Some(vec![-1; 8]));
+            market.session = Some(MarketSession {
+                anchor: tile(v.position),
+                until: u64::MAX,
+                next_move: u64::MAX,
+                destination: None,
+                unsold_quote: None,
+                quiet: false,
+            });
+            market.queue("wts 1 dhide for 1 spd".into(), Channel::Local);
+            (market.quote, market.last_queued_ad) = (Some(q.clone()), Some((q, v.elapsed_ms)));
+        } else if second == 2 {
+            let offer = text_packet("Peer", peer, "", "ill take it");
+            assert!(market.receive(&offer, &v, &app.content, None).unwrap());
+            assert!(
+                brain
+                    .composing(crate::bots::composer::Source::Market)
+                    .is_some()
+            );
+        }
+        crate::bots::social::market(&app, &mut brain, &v)
+            .await
+            .unwrap();
+        while let Ok(packet) = inbox.try_recv() {
+            let words = String::from_utf8_lossy(&packet.body).to_lowercase();
+            if packet.id == wire::TEXT && words.contains("dhide") {
+                told.get_or_insert(second);
+            }
+        }
+    }
+    assert!(told.is_some_and(|at| (4..30).contains(&at)), "{told:?}");
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
