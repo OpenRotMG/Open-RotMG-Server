@@ -306,6 +306,8 @@ struct Brain {
     goal: Goal,
     /// Questions to everyone, by whom, and when this player's turn to answer comes.
     unanswered: VecDeque<(i32, Packet, u64)>,
+    /// When each person last spoke, and when another person near them last said something to them.
+    talk: BTreeMap<i32, (u64, u64)>,
     rng: rand::rngs::StdRng,
     heading: f32,
     /// The way this farmer travels the Godlands, kept between legs and taken from those it follows.
@@ -467,6 +469,7 @@ impl Brain {
             decision_logged: false,
             goal: Goal::Wait,
             unanswered: VecDeque::new(),
+            talk: BTreeMap::new(),
             rng,
             heading,
             course: heading,
@@ -2071,7 +2074,7 @@ impl Brain {
                 .is_some_and(|o| o.until > v.elapsed_ms)
             || self.agreement.is_none()
                 && self.guest().is_none()
-                && (self.awaits_answer(v) || self.chatting(v.elapsed_ms)))
+                && (self.awaits_answer(v) || self.attends(v)))
             && peaceful(&s.enemies, v.position)
         {
             self.destination = None;

@@ -615,6 +615,17 @@ pub(in crate::bots) fn asks_gear(text: &str) -> Option<Gear> {
         _ => None,
     })
 }
+/// Whether a line may be about what someone else just said: a laugh or a "what", or a word of it taken up. Live, Dec 31
+/// 2026: a newcomer's cry for help was answered with "medusa", from an exchange between others.
+pub(in crate::bots) fn reacts(line: &str, other: &str) -> bool {
+    let (line, other) = (plain(line), plain(other));
+    line.split(' ').any(|word| {
+        REACTIONS.split(' ').any(|w| w == word)
+            || word.len() > 3 && other.split(' ').any(|w| w == word)
+    })
+}
+const REACTIONS: &str = "lol lmao rofl haha hahaha xd same true what wat wut why how rip gz nice wow omg really no nah yes agreed idk";
+
 /// Meant for whoever is around and can help, not for one player: "any1 wanna play", "im new what do i do".
 pub(in crate::bots) fn asks_everyone(text: &str) -> bool {
     match understand(text) {

@@ -744,6 +744,12 @@ pub(super) async fn publish(
     };
     let reply_intent = reply.intent;
     let parting = brain.parting(v, peer);
+    let joined = (reply.intent == Intent::Follow).then(|| out_of_sight(request, v));
+    let asker = v
+        .player_markers
+        .iter()
+        .find(|m| m.id == peer)
+        .map(|m| m.account);
     #[cfg(test)]
     super::runtime::tests::dialogue_world_boundary(player).await;
     let published = app
@@ -793,6 +799,12 @@ pub(super) async fn publish(
             if let Some(body) = optional {
                 state.speech.record(world, now, &body);
             }
+            if let Some(asker) = asker.filter(|_| reply_intent != Intent::Invite) {
+                state.answered(asker);
+            }
+            if let Some(person) = joined.flatten() {
+                state.come_along(owner.clone(), person, OUTING, now);
+            }
             if reply_intent == Intent::Leave {
                 state.leave(parting);
             }
@@ -816,6 +828,20 @@ pub(super) async fn publish(
         brain.apply_dialogue(request, reply, v);
     }
     Ok(published)
+}
+
+/// What someone does who comes to a person alone: fight beside them.
+const OUTING: adventures::Purpose = adventures::Purpose::Experience;
+/// The person asking, if this player only reads them.
+fn out_of_sight(request: &Request, v: &PlayerView) -> Option<adventures::Member> {
+    if v.objects.iter().any(|p| p.id == request.speaker) {
+        return None;
+    }
+    let marker = v.player_markers.iter().find(|m| m.id == request.speaker)?;
+    Some(adventures::Member {
+        account: marker.account,
+        name: marker.name.clone(),
+    })
 }
 
 /// Whether plain chat reaches the person, if they are still in this world.
@@ -844,11 +870,15 @@ pub(super) fn act(
 ) -> Result<bool> {
     brain.validate_dialogue(request, reply, v)?;
     brain.apply_dialogue(request, reply, v);
-    if let Some(plan) = request.plan.take() {
-        let owner = adventures::Member {
-            account: v.session.account,
-            name: brain.mind.market.name.as_str().into(),
-        };
+    let owner = adventures::Member {
+        account: v.session.account,
+        name: brain.mind.market.name.as_str().into(),
+    };
+    if reply.intent == Intent::Follow
+        && let Some(person) = out_of_sight(request, v)
+    {
+        society.come_along(owner, person, OUTING, v.elapsed_ms);
+    } else if let Some(plan) = request.plan.take() {
         society.validate(owner.account, &plan, v.elapsed_ms)?;
         society.apply(owner, plan, reply.intent == Intent::Join, v.elapsed_ms);
     }
@@ -985,7 +1015,7 @@ impl Brain {
         ensure!(
             joins
                 || match reply.intent {
-                    Intent::Follow | Intent::Wait | Intent::Invite => near(),
+                    Intent::Wait | Intent::Invite => near(),
                     _ => reads_chat(request, v) == Some(true),
                 },
             Obsolete(LEFT)
@@ -1008,6 +1038,8 @@ impl Brain {
     }
     pub(super) fn apply_dialogue(&mut self, request: &Request, reply: &Reply, v: &PlayerView) {
         match reply.intent {
+            // Out of sight there is nobody to follow yet: that is an outing, which starts with a teleport.
+            Intent::Follow if out_of_sight(request, v).is_some() => {}
             Intent::Follow | Intent::Wait => {
                 self.companion = if reply.intent == Intent::Follow {
                     Some(request.speaker)

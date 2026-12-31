@@ -5,8 +5,9 @@ use social::{
     phrases::{self, Meaning},
 };
 
-/// An exchange is over after this long without a line.
-const LULL: u64 = 45_000;
+/// An exchange is over after this long without a line. Live, Dec 31 2026: a newcomer's next line came after 72 seconds,
+/// when nobody remembered her.
+const LULL: u64 = 180_000;
 /// How long this player stands around for the next line.
 const ATTENTION: u64 = 12_000;
 const TURNS: usize = 8;
@@ -14,6 +15,12 @@ const TURNS: usize = 8;
 const PEOPLE_FIRST: u64 = 5000;
 /// How long whoever can't help leaves a request to those who can.
 const ABLE_FIRST: u64 = 4000;
+/// How long those near someone get to answer before a player who only reads it does.
+const NEAR_FIRST: u64 = 2500;
+/// How many players out of sight hold themselves ready for one line.
+const READY_AFAR: usize = 5;
+/// How long a line to everyone waits for a player to be out of danger.
+const STALE: u64 = 15_000;
 /// Talk among others stays worth a comment this long.
 const ECHO: u64 = 30_000;
 
@@ -116,8 +123,8 @@ pub(super) struct Peer {
     pub id: i32,
     pub account: i32,
     pub name: String,
-    pub class: u16,
-    pub level: i32,
+    /// Class and level, unless only the words came through.
+    pub looks: Option<(u16, i32)>,
     pub near: bool,
 }
 impl Peer {
@@ -135,8 +142,7 @@ impl Peer {
             id,
             account,
             name,
-            class,
-            level,
+            looks: Some((class, level)),
             near,
         }
     }
@@ -145,8 +151,7 @@ impl Peer {
             id: p.id,
             account: p.account.context("dialogue peer has no account")?,
             name: p.name.clone(),
-            class: p.kind,
-            level: p.level.unwrap_or(1),
+            looks: Some((p.kind, p.level.unwrap_or(1))),
             near: true,
         })
     }
@@ -398,7 +403,13 @@ impl Brain {
     ) -> Result<Option<dialogue::Reply>> {
         let words = phrases::addressed(text, self.mind.market.name.as_str());
         let words = words.as_deref().unwrap_or(text);
-        let mut lines = lore::answers(words, peer.class, v, content, &self.mind.market)?;
+        let mut lines = lore::answers(
+            words,
+            peer.looks.map(|l| l.0),
+            v,
+            content,
+            &self.mind.market,
+        )?;
         let talk = [&self.conversation, &self.whispers][usize::from(whispered)].as_ref();
         lines.retain(|line| {
             let mut turns = talk.into_iter().flat_map(|t| &t.turns);
@@ -515,11 +526,17 @@ impl Brain {
             .as_ref()
             .filter(|t| t.account == peer.account && t.until > v.elapsed_ms);
         facts += &format!(
-            "{}: level {} {}{}{}. {}.\n",
+            "{}: {}{}{}. {}.\n",
             peer.name,
-            peer.level,
-            class(peer.class)?,
-            if peer.near { "" } else { ", somewhere else" },
+            match peer.looks {
+                Some((kind, level)) => format!("level {level} {}", class(kind)?),
+                None => "someone in the same place".into(),
+            },
+            if peer.near {
+                ""
+            } else {
+                ", somewhere else, too far for you to see"
+            },
             if private {
                 ", writing you a private message"
             } else {
@@ -535,7 +552,7 @@ impl Brain {
         let lines = talk.map(|t| &t.turns).into_iter().flatten().rev();
         let lines = lines.filter(|(own, _)| !own);
         let lines = lines.map(|(_, line)| line.as_str());
-        let who = (peer.name.as_str(), peer.class);
+        let who = (peer.name.as_str(), peer.looks.map(|l| l.0));
         facts += &lore::facts(lines, who, v, content, &self.mind.market)?;
         if !private {
             // Play test, Dec 27 2026: an idle bot was "busy with this quest" three times in a row.
@@ -576,6 +593,9 @@ impl Brain {
                         .all(|(own, line)| !own && !addresses(line, me))
                 })
         });
+        let last = talk.and_then(|t| t.turns.back());
+        aside =
+            aside.filter(|(.., other)| last.is_some_and(|(_, line)| phrases::reacts(line, other)));
         for (n, (own, line)) in turns.enumerate() {
             if *own {
                 messages.extend(own_line(n, line));
@@ -728,6 +748,12 @@ impl Brain {
             .as_ref()
             .is_some_and(|t| t.until > now + LULL - ATTENTION)
     }
+    /// Whether the one it talks with stands here, so that it stays for the next line.
+    pub(super) fn attends(&self, v: &PlayerView) -> bool {
+        self.chatting(v.elapsed_ms)
+            && (self.conversation.as_ref())
+                .is_some_and(|t| v.objects.iter().any(|p| p.account == Some(t.account)))
+    }
     pub(super) fn still_talking_to(&self, name: &str) -> bool {
         self.conversation
             .as_ref()
@@ -837,7 +863,141 @@ impl Brain {
             heard: self.reads(heard),
         }
     }
-    /// Chat reaches the whole Realm, so a person may name this player, or be out with it, and ask it along from anywhere.
+    /// The bot this person is talking with, while the two can still read each other.
+    fn partner_here(
+        &self,
+        person: i32,
+        v: &PlayerView,
+        society: &adventures::Society,
+    ) -> Option<i32> {
+        let bot = society.partner(person, v.elapsed_ms)?;
+        let at = |account| v.player_markers.iter().find(|m| m.account == account);
+        let nexus = v.map.template.as_deref() == Some("nexus");
+        let reads = bot == v.session.account
+            || at(bot).is_some_and(|b| {
+                !nexus
+                    || at(person).is_some_and(|p| {
+                        p.position.distance(b.position) < crate::world::chat::NEXUS_CHAT
+                    })
+            });
+        reads.then_some(bot)
+    }
+    /// Notes who the people near this one were talking to: whoever they name, or who spoke just before.
+    fn note_talk(&mut self, line: &Line, v: &PlayerView) {
+        let now = v.elapsed_ms;
+        self.talk
+            .retain(|_, (spoke, told)| now < *spoke.max(told) + ECHO);
+        let from = v.objects.iter().find(|p| p.id == line.actor);
+        for p in v.objects.iter().filter(|p| {
+            p.id != line.actor
+                && self.holiday.humans.contains(&p.id)
+                && from.is_some_and(|from| from.position.distance(p.position) < 8.)
+        }) {
+            let (spoke, told) = self.talk.entry(p.id).or_default();
+            if addresses(&line.text, &p.name) || *spoke > 0 && !broadcast(&line.text) {
+                *told = now;
+            }
+        }
+        self.talk.entry(line.actor).or_default().0 = now;
+    }
+    fn in_company(&self, person: i32, now: u64) -> bool {
+        (self.talk.get(&person)).is_some_and(|(_, told)| *told > 0 && now < told + ECHO)
+    }
+    /// Outside the Nexus everyone reads the chat. Live, Dec 31 2026: a newcomer at a crystal wrote five lines that fifty
+    /// players read, and got no answer because none of them stood within 12 tiles.
+    fn hear_from_afar(
+        &mut self,
+        line: &Line,
+        packet: &Packet,
+        v: &PlayerView,
+        content: &Content,
+        society: &mut adventures::Society,
+        turn: bool,
+    ) -> Result<Option<dialogue::Request>> {
+        if let Some(asked) = self.asked_from_afar(line, v, content, society)? {
+            return Ok(Some(asked));
+        }
+        let (me, now) = (v.session.account, v.elapsed_ms);
+        let person = |m: &&crate::world::view::PlayerMarker| {
+            m.id == line.actor && m.name == line.name && self.mind.market.people.contains(&m.id)
+        };
+        let Some(person) = v.player_markers.iter().find(person) else {
+            return Ok(None);
+        };
+        let nexus = v.map.template.as_deref() == Some("nexus");
+        let account = person.account;
+        let distance = person.position.distance(v.position);
+        let partner = self.partner_here(account, v, society);
+        let named = addresses(&line.text, self.mind.market.name.as_str());
+        let continued = partner == Some(me) && self.conversing(account, now);
+        let other = |m: &crate::world::view::PlayerMarker| {
+            m.id != person.id && addresses(&line.text, &m.name)
+        };
+        if self.profile.seated
+            || broadcast(&line.text)
+            || !named && v.player_markers.iter().any(other)
+            || !named && !continued && (nexus || partner.is_some() || society.leaving(me))
+            || nexus && distance >= crate::world::chat::NEXUS_CHAT
+        {
+            return Ok(None);
+        }
+        let comes = self.tied(v, &person.name).is_none()
+            && v.map.allow_teleport
+            && self.dares(v, content, None, person.position);
+        if !named && !continued && !turn {
+            let nearer = v.player_markers.iter().filter(|m| {
+                society.inhabitant(m.account) && m.position.distance(person.position) < distance
+            });
+            let nearer = nearer.count();
+            if nearer < READY_AFAR && !self.in_company(person.id, now) {
+                let wait = NEAR_FIRST + 700 * nearer as u64 + if comes { 0 } else { ABLE_FIRST };
+                (self.unanswered).push_back((person.id, packet.clone(), now + wait));
+            }
+            return Ok(None);
+        }
+        let peer = Peer {
+            id: person.id,
+            account,
+            name: person.name.clone(),
+            looks: None,
+            near: false,
+        };
+        let with = (account, peer.name.as_str());
+        Conversation::add(&mut self.conversation, with, false, &line.text, now);
+        society.talk(account, me, now + LULL);
+        let mut allowed = vec![Intent::Talk, Intent::Decline];
+        let mut extra = None;
+        if comes {
+            allowed.push(Intent::Follow);
+            extra = Some(format!(
+                "You can teleport to {}. If they want help or company, or say where they are, choose follow and say you are coming.\n",
+                peer.name
+            ));
+        }
+        if !society.ignored(account) {
+            allowed.push(Intent::Silent);
+        }
+        let memories = self.memories(account, society.friend(me, account));
+        let plain = self.plain_answer(&line.text, (v, content, with), &allowed, &memories)?;
+        let answer = match plain {
+            None => self.item_answer(&line.text, &peer, (v, content), false)?,
+            plain => plain,
+        };
+        let audience = Audience::Public(extra);
+        let scene = self.scene(v, content, &peer, &memories, &allowed, audience)?;
+        Ok(Some(dialogue::Request {
+            speaker: peer.id,
+            name: peer.name,
+            session: self.session,
+            created: std::time::Instant::now(),
+            heard: self.reads(&line.text),
+            payload: serde_json::json!({"scene":scene,"allowed_intents":allowed,"message":line.text}),
+            plan: None,
+            answer,
+            whisper: false,
+        }))
+    }
+    /// A person may name this player, or be out with it, and ask it along to a dungeon from anywhere.
     fn asked_from_afar(
         &mut self,
         line: &Line,
@@ -870,17 +1030,17 @@ impl Brain {
     ) -> Result<Option<dialogue::Request>> {
         self.hear_line(packet, v, content, society, false)
     }
-    /// Answers a question to everyone once this player's turn comes and nobody else did.
+    /// Answers a line to everyone once this player's turn comes and nobody else did.
     pub(super) fn answer_everyone(
         &mut self,
         v: &PlayerView,
         content: &Content,
         society: &mut adventures::Society,
     ) -> Result<Option<dialogue::Request>> {
-        let Some(index) = self
-            .unanswered
-            .iter()
-            .position(|(_, _, at)| v.elapsed_ms >= *at)
+        self.unanswered
+            .retain(|(_, _, at)| v.elapsed_ms < at + STALE);
+        let due = |(_, _, at): &(i32, Packet, u64)| v.elapsed_ms >= *at;
+        let Some(index) = (self.unanswered.iter().position(due)).filter(|_| !self.in_danger())
         else {
             return Ok(None);
         };
@@ -906,6 +1066,7 @@ impl Brain {
         }
         let (me, now) = (v.session.account, v.elapsed_ms);
         let humans = self.holiday.humans.clone();
+        let people = self.mind.market.people.clone();
         let person =
             |p: &&crate::world::view::VisibleObject| humans.contains(&p.id) && p.account.is_some();
         if line.actor == v.session.player {
@@ -933,11 +1094,15 @@ impl Brain {
             }
             return Ok(None);
         }
-        if !turn && humans.contains(&line.actor) && !self.unanswered.is_empty() {
-            // Another question isn't an answer. Keep at most one per visible person.
+        if !turn && (humans.contains(&line.actor) || people.contains(&line.actor)) {
+            // Another question isn't an answer. Keep at most one per person here.
             let question = phrases::asks_everyone(&line.text) || line.text.ends_with('?');
-            self.unanswered
-                .retain(|(asker, ..)| question && *asker != line.actor && humans.contains(asker));
+            self.unanswered.retain(|(asker, ..)| {
+                question
+                    && *asker != line.actor
+                    && (humans.contains(asker) || people.contains(asker))
+            });
+            self.note_talk(&line, v);
         }
         if self.hold_door(line.actor, &line.text, v, society) {
             let guest = v.player_markers.iter().find(|m| m.id == line.actor);
@@ -972,7 +1137,7 @@ impl Brain {
                 && p.hp > 0
                 && p.position.distance(v.position) <= 12.
         }) else {
-            return self.asked_from_afar(&line, v, content, society);
+            return self.hear_from_afar(&line, packet, v, content, society, turn);
         };
         let account = peer.account.expect("filtered account");
         let named = addresses(&line.text, self.mind.market.name.as_str());
@@ -995,18 +1160,20 @@ impl Brain {
                 .any(|p| p.account == Some(*host) && p.position.distance(peer.position) <= 12.)
                 || *host == me && distance <= 12.
         });
-        let partner = host.or(society.partner(account, now));
+        let partner = host.or(self.partner_here(account, v, society));
         let continued = partner == Some(me) && (host.is_some() || self.conversing(account, now));
         let words = phrases::addressed(&line.text, self.mind.market.name.as_str())
             .unwrap_or_else(|| line.text.clone());
         let asked = phrases::asked_dungeon(&words);
         let company = asked.is_none() && phrases::asks_along(&words);
         let gear = phrases::asks_gear(&words);
-        let people = (v.objects.iter().filter(person))
-            .any(|p| p.id != peer.id && p.hp > 0 && p.position.distance(peer.position) < 8.);
-        // "wanna play together" among people is for one of them.
-        let to_all = asked.is_none() && phrases::asks_everyone(&words) || company && !people;
-        if to_all && !turn && !named && !invited && partner.is_none() && !broadcast(&line.text) {
+        let to_all = asked.is_none() && !named && !invited && partner.is_none();
+        if to_all && !turn && !broadcast(&line.text) {
+            if self.in_company(peer.id, now) {
+                return Ok(None);
+            }
+            let people = (v.objects.iter().filter(person))
+                .any(|p| p.id != peer.id && p.hp > 0 && p.position.distance(peer.position) < 8.);
             let able = if let Some(gear) = gear {
                 self.gear_for(v, content, account, gear)?.is_ok()
             } else {
@@ -1020,26 +1187,18 @@ impl Brain {
                 .push_back((peer.id, packet.clone(), now + wait));
             return Ok(None);
         }
-        // Someone talking to nobody in particular gets the closest bot free to stay, unless other people are around.
+        // Someone asking nobody in particular along to a dungeon gets the closest bot free to go.
         let approached = partner.is_none()
             && !society.leaving(me)
-            && !(asked.is_some() && self.profile.seated)
             && (turn
-                || (asked.is_some() || distance <= 5.)
+                || asked.is_some()
+                    && !self.profile.seated
                     && !v.objects.iter().any(|p| {
                         p.id != peer.id
                             && p.hp > 0
-                            && p.account.is_some_and(|a| {
-                                !society.leaving(a) && (asked.is_none() || !society.seated(a))
-                            })
-                            && p.position.distance(peer.position)
-                                < if asked.is_some()
-                                    || society.inhabitant(p.account.expect("checked account"))
-                                {
-                                    distance
-                                } else {
-                                    8.
-                                }
+                            && (p.account)
+                                .is_some_and(|a| !society.leaving(a) && !society.seated(a))
+                            && p.position.distance(peer.position) < distance
                     }));
         // The trader who advertised last answers "how much?" itself.
         let meant = if pursuits::market::price_question(&line.text, content).is_some() {
@@ -1126,7 +1285,9 @@ impl Brain {
             vec![Intent::Join, Intent::Decline, Intent::Talk]
         } else {
             let mut allowed = self.dialogue_allowed(v, &peer.name);
-            allowed.push(Intent::Silent);
+            if !society.ignored(account) {
+                allowed.push(Intent::Silent);
+            }
             allowed
         };
         if refusal.is_some() {
@@ -1296,6 +1457,20 @@ mod tests {
         brain.dialogue_request(&packet, v, c, society).unwrap()
     }
 
+    /// The same for a line to nobody in particular, which each bot takes up in its turn.
+    fn takes(
+        brain: &mut Brain,
+        v: &mut PlayerView,
+        c: &Content,
+        society: &mut adventures::Society,
+        actor: (i32, &str),
+        text: &str,
+    ) -> Option<dialogue::Request> {
+        assert!(hear(brain, v, c, society, actor, text).is_none(), "{text}");
+        v.elapsed_ms += 2000;
+        brain.answer_everyone(v, c, society).unwrap()
+    }
+
     /// The chat as the model gets it: who typed each line, theirs or this player's own.
     fn chat(request: &dialogue::Request) -> Vec<(bool, String)> {
         let messages = request.payload["scene"]["messages"].as_array().unwrap();
@@ -1402,8 +1577,9 @@ mod tests {
             "the exchange went quiet long ago"
         );
         v.objects[1].position.x += 20.;
+        v.elapsed_ms += ECHO;
         assert!(
-            hear(&mut brain, &v, &c, &mut society, rue, "hi").is_some(),
+            takes(&mut brain, &mut v, &c, &mut society, rue, "hi").is_some(),
             "nobody else is around, so the nearest bot is meant"
         );
         society.talk(50, 999, v.elapsed_ms + 1);
@@ -1519,12 +1695,9 @@ mod tests {
         let jokes = answers(Intent::Talk, Meaning::AnyoneReal);
         assert!(jokes.contains(&joke.as_str()), "{joke}");
         assert!(asks(&mut v, real, true).is_none(), "one joke is enough");
-        assert!(
-            asks(&mut v, "nice hat", false).is_none(),
-            "too far for small talk"
-        );
+        assert!(asks(&mut v, "nice hat", false).is_some());
         v.objects[1].position.x += 6.;
-        assert!(asks(&mut v, real, false).is_none());
+        assert!(asks(&mut v, real, false).is_none(), "nobody reads it");
     }
 
     #[test]
@@ -1555,8 +1728,12 @@ mod tests {
             "Ann: lol what",
         ] {
             let ann = (78, "Ann");
-            let request = hear(&mut brain, &v, &c, &mut society, ann, "lol what").unwrap();
-            assert_eq!(chat(&request)[0].1, expected);
+            let request = if expected.starts_with('(') {
+                takes(&mut brain, &mut v, &c, &mut society, ann, "lol what")
+            } else {
+                hear(&mut brain, &v, &c, &mut society, ann, "lol what")
+            };
+            assert_eq!(chat(&request.unwrap())[0].1, expected);
             let me = (v.session.player, ARCHETYPES[0].name);
             hear(&mut brain, &v, &c, &mut society, me, "pirate");
         }
@@ -1705,14 +1882,15 @@ mod tests {
         for bot in [v.session.account, 51] {
             society.register(bot, Default::default());
         }
+        let me = v.session.account;
         let mut answers = |society: &mut adventures::Society| {
-            hear(&mut brain, &v, &c, society, (70, "Rue"), "nice hat").is_some()
+            let rue = (70, "Rue");
+            takes(&mut brain, &mut v, &c, society, rue, "nice hat").is_some()
         };
-        assert!(!answers(&mut society), "Moss stands closer");
         society.set_leaving(51, true);
-        society.set_leaving(v.session.account, true);
+        society.set_leaving(me, true);
         assert!(!answers(&mut society), "this bot is leaving too");
-        society.set_leaving(v.session.account, false);
+        society.set_leaving(me, false);
         assert!(answers(&mut society));
 
         assert!(!brain.leaving(&v));
@@ -1738,7 +1916,11 @@ mod tests {
             (rue, "medusa", 1),
             (own, "oof", 1),
         ] {
-            hear(&mut brain, &v, &c, &mut society, speaker, text);
+            if text == "hi" {
+                takes(&mut brain, &mut v, &c, &mut society, speaker, text).unwrap();
+            } else {
+                hear(&mut brain, &v, &c, &mut society, speaker, text);
+            }
             brain.bond(&v, &c);
             let talks = &brain.mind.social.episodes;
             assert_eq!(talks.len(), talked, "{text}");

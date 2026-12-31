@@ -567,8 +567,7 @@ async fn a_private_message_gets_a_private_answer_that_remembers_the_sender() {
         id: peer,
         account,
         name: "Peer".into(),
-        class,
-        level,
+        looks: Some((class, level)),
         near: false,
     };
     let request = brain
@@ -887,6 +886,15 @@ async fn a_public_line_by_a_person_is_logged_without_its_words() {
         .collect();
     assert_eq!(said.len(), 1, "{logged}");
     assert!(!logged.contains("nice hat"), "{logged}");
+    for fact in [
+        crate::lag_log::OUTCOME,
+        "length=8",
+        "recipients=2",
+        "bots=1",
+        "account=",
+    ] {
+        assert!(said[0].contains(fact), "{fact}: {logged}");
+    }
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }

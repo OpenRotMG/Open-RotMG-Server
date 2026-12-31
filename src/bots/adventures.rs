@@ -224,6 +224,8 @@ pub(crate) struct Society {
     deals: BTreeMap<(i32, String), Deal>,
     /// Invitations each person got since they last said anything, and from when the next is welcome.
     invited: BTreeMap<i32, (u8, u64)>,
+    /// Lines each person said since a bot last answered them.
+    unheard: BTreeMap<i32, u32>,
     /// Bots that would walk out on whoever starts talking to them now.
     leaving: BTreeSet<i32>,
     pub(super) refusals: refusals::Refusals,
@@ -256,6 +258,14 @@ impl Society {
         if let Some((unanswered, _)) = self.invited.get_mut(&person) {
             *unanswered = 0;
         }
+        *self.unheard.entry(person).or_default() += 1;
+    }
+    pub(super) fn answered(&mut self, person: i32) {
+        self.unheard.remove(&person);
+    }
+    /// Nobody answered this person's last two lines, so the next one gets an answer.
+    pub(super) fn ignored(&self, person: i32) -> bool {
+        self.unheard.get(&person).is_some_and(|lines| *lines > 2)
     }
     pub(super) fn talk(&mut self, person: i32, bot: i32, until: u64) {
         self.release(bot);
