@@ -663,6 +663,26 @@ fn a_reserved_bag_on_the_tile_does_not_keep_a_pet_owner_out() {
     w.preflight_companion(0x162d, pos, true).unwrap();
 }
 
+/// Live, Dec 31 2026: 13 bots in nine hours were logged out for this.
+#[cfg(test)]
+#[test]
+fn a_firecracker_on_a_taken_tile_is_refused_and_kept() {
+    let (mut w, id) = super::movement_tests::fixture(0x18, false);
+    let pos = w.players[&id].pos;
+    w.players.get_mut(&id).unwrap().character.items[5] = 0xc2b;
+    let bag = w.loot_bag(pos, Some(2), vec![0xaa9]).unwrap();
+    w.set_entity_reserved(bag, true).unwrap();
+    let slot = Slot {
+        object: id,
+        slot: 5,
+        kind: 0xc2b,
+    };
+    let error = w.use_item(id, slot, pos).err().unwrap();
+    assert!(rule_rejection(&error), "ends the session: {error:#}");
+    assert_eq!(w.players[&id].character.items[5], 0xc2b);
+    assert!(!w.players[&id].pending && w.companions.active.is_empty());
+}
+
 #[cfg(test)]
 #[test]
 fn purple_drake_egg_hatches_from_accessible_bag_only() {
