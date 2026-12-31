@@ -1,5 +1,5 @@
 //! What players say to each other in short, both ways: `understand` reads every line `Voice::say` can write.
-use crate::bots::{calls::Activity, persona};
+use crate::bots::{calls::Activity, persona, rally};
 use rand::{Rng, seq::SliceRandom};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -181,16 +181,6 @@ const LINES: &[(Meaning, &[&str], &[&str])] = &[
         ],
         &["gods", "gods here", "tp gods", "tp to train"],
     ),
-    (
-        Call(Activity::Demon),
-        &[],
-        &["tp demon", "demon here", "demon"],
-    ),
-    (
-        Call(Activity::Sphinx),
-        &[],
-        &["tp sphinx", "sphinx here", "sphinx"],
-    ),
 ];
 
 /// What only people say.
@@ -356,6 +346,28 @@ const DUNGEONS: &[(u16, &[&str])] = &[
 ];
 const DUNGEON_CALLS: [&str; 5] = ["{} here", "{}", "{} tp", "tp {}", "{} open"];
 
+/// Calls seen in 2011-2013 videos: "CRYSTAL HERE", "crystal", "TP FOR CRYSTAL", "HERMIT ON ME".
+const BOSSES: &[(u16, &[&str])] = &[
+    (rally::CRYSTAL, &["cry", "crys", "cryst", "crystal"]),
+    (rally::CUBE_GOD, &["cube", "cube god"]),
+    (rally::SKULL_SHRINE, &["skull", "shrine", "skull shrine"]),
+    (rally::SPHINX, &["grand sphinx", "sphinx"]),
+    (rally::HERMIT, &["herm", "hermit god", "hermit"]),
+    (rally::PENTARACT, &["pent", "penta", "pentaract"]),
+    (rally::LOST_LANDS, &["lotl", "lord", "lotll"]),
+    (rally::GHOST_SHIP, &["ship", "gship", "ghost ship"]),
+    (rally::RED_DEMON, &["demon", "red demon"]),
+];
+const BOSS_CALLS: [&str; 6] = ["{} here", "{}", "{} tp", "tp {}", "tp for {}", "{} on me"];
+
+pub(in crate::bots) fn names_boss(name: &str) -> bool {
+    BOSSES.iter().any(|(_, names)| names.last() == Some(&name))
+}
+pub(in crate::bots) fn boss_name(kind: u16) -> Option<&'static str> {
+    let (_, names) = BOSSES.iter().find(|(known, _)| *known == kind)?;
+    names.last().copied()
+}
+
 /// The portal and full name of a dungeon, by any name for it.
 pub(in crate::bots) fn dungeon(name: &str) -> Option<(u16, &'static str)> {
     let (portal, names) = DUNGEONS.iter().find(|(_, names)| names.contains(&name))?;
@@ -399,6 +411,8 @@ const WORDS: &[(&str, &[&str])] = &[
     ("tp", &["teleport", "tele"]),
     ("gods", &["god", "godlands"]),
     ("sphinx", &["sphynx", "sphynix"]),
+    ("crystal", &["chrystal", "cristal"]),
+    ("hermit", &["hemitr", "hermet"]),
 ];
 const FILLER: &[&str] = &[
     "a", "an", "the", "any", "some", "1", "one", "spare", "extra", "pot", "pots", "potion",
@@ -441,11 +455,18 @@ static GRAMMAR: LazyLock<(Said, HashMap<String, Meaning>)> = LazyLock::new(|| {
             .flat_map(|call| names.iter().map(|name| call.replace("{}", name)));
         (Call(Activity::Dungeon(*portal)), lines.collect(), vec![])
     });
+    let bosses = BOSSES.iter().map(|(kind, names)| {
+        let lines = BOSS_CALLS
+            .iter()
+            .flat_map(|call| names.iter().map(|name| call.replace("{}", name)));
+        (Call(Activity::Boss(*kind)), lines.collect(), vec![])
+    });
     for (meaning, ours, others) in LINES
         .iter()
         .map(|(m, ours, others)| (*m, owned(ours), owned(others)))
         .chain(PEOPLE.iter().map(|(m, lines)| (*m, vec![], owned(lines))))
         .chain(calls)
+        .chain(bosses)
     {
         for line in ours.iter().chain(&others) {
             let prior = heard.insert(plain(line), meaning);
@@ -528,6 +549,25 @@ pub(in crate::bots) fn called_dungeon(text: &str) -> Option<u16> {
     let gathers = !text.contains('?') || asks("any1 want wanna wants who join come lets");
     (known(COMPANY) && gathers).then_some(portal)
 }
+/// The Realm boss a person calls in words of their own: "tp crystal quick", "come help cube". "go cry" and "i cry" call nothing.
+pub(in crate::bots) fn called_boss(text: &str) -> Option<u16> {
+    let line = format!(" {} ", plain(text));
+    let (kind, name) = BOSSES
+        .iter()
+        .flat_map(|(kind, names)| names.iter().map(move |name| (*kind, plain(name))))
+        .filter(|(_, name)| line.contains(&format!(" {name} ")))
+        .max_by_key(|(_, name)| name.len())?;
+    let rest = line.replacen(&format!(" {name} "), " ", 1);
+    let among = |list: &str, word: &str| list.split(' ').any(|w| w == word);
+    let calls = !text.contains('?')
+        && rest.split_whitespace().any(|w| among(CALLING, w))
+        && rest
+            .split_whitespace()
+            .all(|w| among(CALLING, w) || among(AROUND_CALL, w));
+    calls.then_some(kind)
+}
+const CALLING: &str = "here tp come help up hurry quick fast on ppl people";
+const AROUND_CALL: &str = "for to at with me us guys every1 all need now rn its big";
 /// The dungeon someone asks the player they are talking to along to: "come sprite with me", "sprite?", "can u help me do sprite".
 pub(in crate::bots) fn asked_dungeon(text: &str) -> Option<u16> {
     let (portal, rest) = around_dungeon(text)?;

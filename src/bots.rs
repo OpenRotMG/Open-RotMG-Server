@@ -1417,8 +1417,7 @@ impl Brain {
     ) -> Option<quests::Appeal> {
         let rush = self.rally.joins(quest.id);
         (v.map.template.as_deref() == Some("realm")
-            && v.character.level == 20
-            && v.quest == Some(quest.id)
+            && (rush || v.character.level == 20 && v.quest == Some(quest.id))
             // A boss is taken on by a party or not at all.
             && (rush
                 || !crate::quest::EVENT_BOSSES.contains(&quest.kind)
@@ -2690,7 +2689,9 @@ impl Brain {
         self.holiday.hunting = None;
         let mut rushing_hero = false;
         let mut worn = None;
-        let realm_quest = if let Some(quest) = enemies.iter().find(|e| v.quest == Some(e.id))
+        let quest = (enemies.iter().find(|e| self.rally.joins(e.id)))
+            .or_else(|| enemies.iter().find(|e| v.quest == Some(e.id)));
+        let realm_quest = if let Some(quest) = quest
             && let Some(appeal) = self.quest_appeal(v, content, quest)
         {
             let joined = appeal.joins(progression::can_fight(v, content, quest));
@@ -3261,6 +3262,9 @@ impl Brain {
                 let score = 100.;
                 choices.push((score, Goal::Follow(player.id), player.position));
             }
+        }
+        if let Some(caller) = self.unseen_boss(v) {
+            choices.push((quests::RUSH, Goal::Follow(caller.id), caller.position));
         }
         self.crowd.observe_gathering(v, &self.goal);
         if let Some(guest) = self.guest_afar(v, content, s) {
@@ -4016,6 +4020,10 @@ impl Brain {
             {
                 self.next_train_call = v.time_ms + self.rng.gen_range(120_000..300_000);
                 decision.chat = Some("train here");
+            }
+            if self.rally.recall.is_some_and(|at| v.time_ms >= at) {
+                self.rally.recall = None;
+                decision.chat = Some("crystal");
             }
             return Ok(decision);
         }

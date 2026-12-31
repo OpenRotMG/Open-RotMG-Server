@@ -2931,3 +2931,35 @@ fn whoever_waited_in_vain_starts_on_a_boss_that_can_be_worn_down_and_draws_other
         assert_eq!(joins == Goal::Hunt(2), worn_down, "{kind:#x}: {joins:?}");
     }
 }
+
+#[test]
+fn a_crystal_is_left_alone_until_a_person_shoots_it_and_then_everyone_near_helps() {
+    for level in [3, 20] {
+        let (c, mut v) = event_fixture(0x935);
+        v.character.level = level;
+        v.quest = None;
+        let crystal = v.objects[0].position;
+        v.position = Pos {
+            y: crystal.y - 7.,
+            ..crystal
+        };
+        let mut brain = Brain::new(ARCHETYPES[1], &v);
+        brain.mind.market.people = [101].into();
+        let mut goal = |v: &mut PlayerView, seconds: u64| {
+            v.tick += 20 * seconds;
+            v.time_ms += 1000 * seconds;
+            v.elapsed_ms += 1000 * seconds;
+            brain.decide(v, &c).unwrap().goal
+        };
+        let helps = |goal: Goal| matches!(goal, Goal::Fight(2) | Goal::Hunt(2));
+        v.player_markers = vec![marker(1, crystal)];
+        assert!(!helps(goal(&mut v, 1)), "level {level} starts on it alone");
+        v.objects[0].hp -= 40;
+        assert!(helps(goal(&mut v, 1)), "level {level} does not help");
+        v.objects[0].hp += 40;
+        assert!(helps(goal(&mut v, 30)), "level {level} stops when it heals");
+        goal(&mut v, 60);
+        goal(&mut v, 95);
+        assert!(!helps(goal(&mut v, 1)), "level {level} never gives up");
+    }
+}
