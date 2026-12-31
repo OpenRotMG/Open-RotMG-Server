@@ -160,7 +160,7 @@ impl Calls {
             };
         }
         // Train calls are four times as many.
-        if matches!(activity, Activity::Dungeon(_)) {
+        if activity.name().is_some() {
             decided!(crate::lag_log::OUTCOME)
         } else {
             decided!(module_path!())
