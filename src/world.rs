@@ -6824,6 +6824,18 @@ impl World {
             .expires
             .set(lifetime.map(|ms| self.now + ms), grave, &mut self.timed_ids);
         tracing::info!(player=id, grave, kind, maxed, expires=?entity.expires, "gravestone created");
+        let near = (self.players.iter())
+            .filter(|(peer, p)| {
+                **peer != id && p.character.alive && p.pos.distance(pos) < PLAYER_VIEW_RADIUS
+            })
+            .count();
+        let p = &self.players[&id];
+        // Its items are gone a few lines further on.
+        tracing::info!(target: crate::lag_log::OUTCOME, player=id, account=p.character.account, character=p.character.id,
+            bot=p.controller==Controller::Autonomous, level=p.character.level, class=p.character.class, place=self.template_id(),
+            terrain=self.map.cell(pos.x, pos.y).map(|cell| cell.terrain), x=pos.x, y=pos.y, killed_by=%p.killer,
+            potions=p.character.items[4..].iter().filter(|kind| **kind == 0xa22).count(), seconds_here=p.tick/10, near,
+            "permanent death committed");
         let p = self.players.get_mut(&id).unwrap();
         p.acknowledge_lifetime(
             p.death_lifetime
@@ -6840,7 +6852,6 @@ impl World {
         out.i32(p.character.account)
             .i32(p.character.id)
             .utf(&p.killer);
-        tracing::info!(player=id,character=p.character.id,killed_by=%p.killer,"permanent death committed");
         // Low-level deaths were system notices too: https://media.gdcvault.com/gdceurope2012/Presentations/Social%20%26%20Online%20Games%20Summit/Ethan_Levy_Social%26Online_GameDesignIs.pdf#page=54
         let message = format!(
             "{} died at level {}, killed by {}",
@@ -7663,7 +7674,9 @@ impl World {
                 let summary = serde_json::json!({"step_hz":timings["achieved_step_hz"],"lateness_over_50ms":timings["missed_tick_deadlines"],
                     "missed_by_cause":timings["counters"].as_object().map(|c|c.iter().filter(|(k,_)|k.starts_with("missed_")).map(|(k,v)|(k.clone(),v.clone())).collect::<serde_json::Map<_,_>>()),
                     "step_wall":pick("timings","step"),"step_cpu":pick("thread_cpu","step"),"cpu_wait":pick("timings","cpu_wait"),"lateness":pick("timings","scheduling_lateness")});
-                tracing::info!(target:"lag",world_id,world=%self.name,humans,bots,entities=self.entities.len(),summary=%summary,"world tick summary");
+                tracing::info!(target:"lag",world_id,world=%self.name,humans,bots,
+                    bots_at_20=self.players.values().filter(|p| p.controller==Controller::Autonomous && p.character.level==20).count(),
+                    entities=self.entities.len(),summary=%summary,"world tick summary");
             }
         }
     }

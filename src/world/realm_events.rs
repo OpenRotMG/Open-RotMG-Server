@@ -206,6 +206,7 @@ impl World {
         self.event_waiting = None;
         self.event_choice = None;
         tracing::info!(
+            target: crate::lag_log::OUTCOME,
             source,
             entity = id,
             kind,
@@ -710,6 +711,8 @@ mod tests {
         use crate::navigation::{Geometry, Scratch, Tiles, Walkable};
         let content = Arc::new(crate::world::test_content());
         let map = inland_realm_test_map();
+        let log = std::env::temp_dir().join(format!("events-{}", rand::random::<u64>()));
+        let _logs = crate::lag_log::capture(&log);
         let known = |tiles: &Arc<Tiles>| -> Vec<_> {
             let open = Walkable::new(tiles.clone(), Scratch::new(tiles.dimensions()));
             tiles
@@ -785,6 +788,9 @@ mod tests {
                 assert_eq!(world.players[&id].view_tiles.borrow().rebuilds, 1, "{name}");
             }
         }
+        let logged = std::fs::read_to_string(&log)?;
+        std::fs::remove_file(log)?;
+        assert!(logged.contains("summoned a Realm event"));
         Ok(())
     }
 

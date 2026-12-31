@@ -279,3 +279,36 @@ async fn broadcasts_reach_bots_but_count_only_humans() {
         assert_eq!(messages(inbox), ["Restarting soon"]);
     }
 }
+
+#[tokio::test]
+async fn a_death_is_noted_with_what_was_in_the_bag() {
+    let (mut world, _store, [victim, witness], _) = fixture().await;
+    let log = std::env::temp_dir().join(format!("death-{}", rand::random::<u64>()));
+    let _logs = crate::lag_log::capture(&log);
+    let pos = world.players[&victim].pos;
+    world.players.get_mut(&witness).unwrap().pos = pos;
+    let p = world.players.get_mut(&victim).unwrap();
+    (p.controller, p.tick) = (Controller::Autonomous, 125);
+    p.character.items[4..7].copy_from_slice(&[0xa22, -1, 0xa22]);
+    (p.character.hp, p.death_pending) = (0, true);
+    p.killer = "Medusa".into();
+    assert_eq!(world.pending_deaths().len(), 1);
+    world.committed(victim, Ok(())).unwrap();
+    world.finish_death(victim).unwrap();
+    let logged = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_file(log).unwrap();
+    let row: serde_json::Value = serde_json::from_str(logged.trim()).unwrap();
+    let death = &row["fields"];
+    assert_eq!(death["message"], "permanent death committed");
+    assert_eq!(death["bot"], true);
+    assert_eq!(death["killed_by"], "Medusa");
+    for (fact, value) in [
+        ("level", 1),
+        ("potions", 2),
+        ("seconds_here", 12),
+        ("near", 1),
+    ] {
+        assert_eq!(death[fact], value, "{death}");
+    }
+    assert!(!logged.contains("Victim"), "{logged}");
+}
