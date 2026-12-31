@@ -5,9 +5,34 @@ use social::phrases::{self, Meaning};
 pub(super) enum Activity {
     Help,
     Gods,
-    Demon,
-    Sphinx,
+    Boss(u16),
     Dungeon(u16),
+}
+impl Activity {
+    /// Calls that people get an answer to, by what they are called.
+    fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Dungeon(portal) => phrases::dungeon_name(portal),
+            Self::Boss(kind) => phrases::boss_name(kind),
+            Self::Help | Self::Gods => None,
+        }
+    }
+    /// How many the call draws at least, of those it suits.
+    fn company(self) -> usize {
+        match self {
+            Self::Boss(kind) => rally::party(kind).max(COMPANY),
+            _ => COMPANY,
+        }
+    }
+    /// The dungeon that takes as much gear.
+    fn as_hard_as(self) -> Option<u16> {
+        match self {
+            Self::Dungeon(portal) => Some(portal),
+            Self::Boss(rally::RED_DEMON) => Some(0x718),
+            Self::Boss(_) => Some(crate::dungeon::tomb::PORTAL),
+            Self::Help | Self::Gods => None,
+        }
+    }
 }
 
 // A call and a portal in sight should suggest the same reward.
@@ -95,6 +120,10 @@ pub(super) struct Calls {
     train: Option<(i32, u64)>,
     /// The callers so far who are people.
     people: BTreeSet<i32>,
+    /// The boss this player was called to.
+    pub(super) boss: Option<rally::Called>,
+    /// Until then, everyone about knows of the Realm's crystal.
+    pub(super) crystal_told: u64,
     pub(super) last: Option<serde_json::Value>,
     /// What this player made of people's calls, until the others hear of it: whose call, for what, and the answer.
     answers: Vec<(i32, &'static str, refusals::Answer)>,
@@ -131,7 +160,7 @@ impl Calls {
             };
         }
         // Train calls are four times as many.
-        if matches!(activity, Activity::Dungeon(_)) {
+        if activity.name().is_some() {
             decided!(crate::lag_log::OUTCOME)
         } else {
             decided!(module_path!())
@@ -330,9 +359,8 @@ impl Brain {
     ) -> Result<Option<&'static str>> {
         let portal = match activity {
             Activity::Help => return Ok(Some("company_or_known_caller")),
-            Activity::Gods | Activity::Demon | Activity::Sphinx => {
-                return Ok(Some("suitable_realm_combat"));
-            }
+            Activity::Gods => return Ok(Some("suitable_realm_combat")),
+            Activity::Boss(_) => return Ok(Some("boss_loot")),
             Activity::Dungeon(portal) => portal,
         };
         let Some(potion) = reward(portal) else {
@@ -372,7 +400,12 @@ impl Brain {
             return Ok(Some("lifecycle_or_map"));
         }
         // Asked before what passes: live, Dec 29 2026, a bot said "omw" while its teleport cooled down and never was fit to go.
-        if let Activity::Dungeon(portal) = activity
+        let near = self.beside_crystal(v, activity, caller);
+        if activity == Activity::Boss(rally::GHOST_SHIP) {
+            return Ok(Some("too_strong"));
+        }
+        if !near
+            && let Some(portal) = activity.as_hard_as()
             && progression::unfit(v, c, portal).is_some()
         {
             return Ok(Some("activity_readiness"));
@@ -380,14 +413,22 @@ impl Brain {
         if v.character.items[0] < 0 || v.character.hp * 4 < v.character.stats[0] * 3 {
             return Ok(Some("health_or_weapon"));
         }
-        if v.time_ms < self.next_teleport
+        if v.time_ms < self.next_teleport && !near
             || v.tick < self.recover_until
             || matches!(self.goal, Goal::Recover | Goal::Dodge | Goal::Remedy(_))
         {
             return Ok(Some("cooldown_or_recovering"));
         }
-        if self.committed(v) || self.mind.market.incoming.is_some() {
+        if (if near {
+            self.spoken_for(v)
+        } else {
+            self.committed(v)
+        }) || self.mind.market.incoming.is_some()
+        {
             return Ok(Some("ordinary_commitment"));
+        }
+        if near {
+            return Ok(None);
         }
         let gathers = matches!(activity, Activity::Dungeon(_));
         if !(v.map.template.as_deref() == Some("realm")
@@ -418,12 +459,13 @@ impl Brain {
                     && progression::ready(v, c, 0x717)
             }
             // Fame trains draw ambitious players below level 20 too, once their gear can take the Godlands.
-            Activity::Gods | Activity::Demon => {
+            Activity::Gods => {
                 v.map.template.as_deref() == Some("realm")
                     && progression::ready(v, c, 0x718)
                     && (v.character.level == 20 || self.ambitious())
             }
-            Activity::Sphinx => v.map.template.as_deref() == Some("realm") && events::ready(v, c),
+            Activity::Boss(rally::RED_DEMON) => progression::ready(v, c, 0x718),
+            Activity::Boss(_) => events::ready(v, c),
             Activity::Dungeon(portal) => progression::dungeon_ready(v, c, portal),
         };
         if !interested {
@@ -436,6 +478,10 @@ impl Brain {
             && !progression::has_room(v, c, portal, self.mind.future_class, &self.mind.market)?
         {
             return Ok(Some("no_reward_space"));
+        }
+        if let Activity::Boss(kind) = activity {
+            // In a train there is always a fight, and the rest of it goes on.
+            return Ok((self.train_needs(v, kind.into())).then_some("train_needs_me"));
         }
         let weapon = c.get(v.character.items[0] as u16)?;
         let projectile = weapon
@@ -481,10 +527,50 @@ impl Brain {
         }
         bands.teleportable(v, p)
             || self.ambitious() && self.crowd.near(v, p) >= 3 && (fit || bands.survivable(v, p))
-            || matches!(activity, Activity::Dungeon(portal) if progression::dungeon_ready(v, c, portal))
+            || activity
+                .as_hard_as()
+                .is_some_and(|portal| progression::dungeon_ready(v, c, portal))
                 && (v.character.level >= 20 || bands.survivable(v, p) && !bands::in_godlands(v, p))
     }
-    /// What this player says about not coming, if it is something others would say. Only dungeons are talked about.
+    /// Standing in view of someone who calls the crystal; whoever does helps to break it, whatever their level.
+    fn beside_crystal(&self, v: &PlayerView, activity: Activity, caller: i32) -> bool {
+        activity == Activity::Boss(rally::CRYSTAL)
+            && v.player_markers.iter().any(|p| {
+                p.account == caller
+                    && p.position.distance(v.position) < crate::world::PLAYER_VIEW_RADIUS
+            })
+    }
+    /// What this player says about not coming to a boss. Whoever calls one is always told.
+    fn boss_excuse(
+        &self,
+        v: &PlayerView,
+        c: &Content,
+        activity: Activity,
+        reason: &str,
+    ) -> refusals::Answer {
+        let no = refusals::Answer::no;
+        let unfit = activity
+            .as_hard_as()
+            .and_then(|portal| progression::unfit(v, c, portal));
+        match reason {
+            "too_strong" => no(
+                0,
+                &[
+                    "ship is 2 hard for us",
+                    "cant kill ship",
+                    "nah ship takes way more ppl",
+                ],
+            ),
+            "health_or_weapon" => no(2, &["need hp first", "low hp sry", "no hp rn"]),
+            "ordinary_commitment" => no(3, &["with some1 rn", "busy w some1"]),
+            "activity_readiness" if unfit.is_some() => no(4, &[unfit.as_deref().expect("checked")]),
+            "activity_readiness" => no(3, &["no mp", "need mp first"]),
+            "train_needs_me" => no(5, &["in a train rn", "staying w train"]),
+            "unsafe_realm_destination" => no(6, &["id die there", "2 scary for me"]),
+            _ => no(7, &["cant rn", "cant rn sry", "busy rn sry"]),
+        }
+    }
+    /// What this player says about not coming, if it is something others would say. Only dungeons and bosses are talked about.
     fn call_excuse(
         &self,
         v: &PlayerView,
@@ -492,8 +578,10 @@ impl Brain {
         activity: Activity,
         reason: &str,
     ) -> Result<Option<refusals::Answer>> {
-        let Activity::Dungeon(portal) = activity else {
-            return Ok(None);
+        let portal = match activity {
+            Activity::Dungeon(portal) => portal,
+            Activity::Boss(_) => return Ok(Some(self.boss_excuse(v, c, activity, reason))),
+            Activity::Help | Activity::Gods => return Ok(None),
         };
         let name = phrases::dungeon_name(portal).context("call for an unnamed dungeon")?;
         let no = |rank, lines: &[&str]| Ok(Some(refusals::Answer::no(rank, lines)));
@@ -535,11 +623,20 @@ impl Brain {
         let person = self.mind.market.people.contains(&actor);
         let activity = match phrases::understand(text) {
             Some(Meaning::Call(activity)) => activity,
-            _ => match phrases::called_dungeon(text).filter(|_| person) {
-                Some(portal) => Activity::Dungeon(portal),
-                None => return Ok(()),
+            _ if !person => return Ok(()),
+            _ => match (phrases::called_dungeon(text), phrases::called_boss(text)) {
+                (Some(portal), _) => Activity::Dungeon(portal),
+                (None, Some(kind)) => Activity::Boss(kind),
+                (None, None) => return Ok(()),
             },
         };
+        // "cry" and "ship" mean a boss only where there are any.
+        if matches!(activity, Activity::Boss(_)) && v.map.template.as_deref() != Some("realm") {
+            return Ok(());
+        }
+        if activity == Activity::Boss(rally::CRYSTAL) {
+            self.calls.crystal_told = v.elapsed_ms + 3 * rally::ASIDE_MS;
+        }
         if actor == v.session.player
             || !person && matches!(activity, Activity::Dungeon(portal) if reward(portal).is_none())
         {
@@ -730,7 +827,14 @@ impl Brain {
             until: until(60_000)?,
         });
         let near = peer.position.distance(v.position) <= 7.;
-        let gathers = matches!(activity, Activity::Dungeon(_));
+        let gathers = activity.name().is_some();
+        // A person's call comes before another bot's.
+        if person
+            && (self.calls.opportunity.as_ref())
+                .is_some_and(|o| !self.mind.market.people.contains(&o.actor))
+        {
+            self.calls.opportunity = None;
+        }
         let mut rejection = if self.calls.opportunity.is_some() {
             Some("another_call_pending")
         } else if near && !gathers {
@@ -749,7 +853,7 @@ impl Brain {
         if (rejection.is_none() || passing) && !keen && !gathers {
             rejection = Some("chance");
         }
-        let motive = if matches!(activity, Activity::Dungeon(_)) || rejection.is_none() {
+        let motive = if gathers || rejection.is_none() {
             self.call_motive(v, c, activity)?
         } else {
             None
@@ -768,7 +872,12 @@ impl Brain {
             "ready_interested"
         });
         // Half of those it suits go at once; the others when that turns out too few, like whoever is hurt or busy.
-        let reserve = if gathers && !keen {
+        let reserve = if let Activity::Boss(_) = activity {
+            // One after another, those who see it first.
+            let beside = self.beside_crystal(v, activity, caller);
+            let within = if beside { 500..4000 } else { 1000..25_000 };
+            Some(v.elapsed_ms + self.rng.gen_range(within))
+        } else if gathers && !keen {
             Some(v.elapsed_ms + self.rng.gen_range(1500..3000))
         } else {
             passing.then_some(v.elapsed_ms)
@@ -795,9 +904,7 @@ impl Brain {
         Ok(())
     }
     fn tell_others(&mut self, caller: i32, activity: Activity, answer: refusals::Answer) {
-        if let Activity::Dungeon(portal) = activity
-            && let Some(name) = phrases::dungeon_name(portal)
-        {
+        if let Some(name) = activity.name() {
             self.calls.answers.push((caller, name, answer));
         }
     }
@@ -815,10 +922,11 @@ impl Brain {
             heard.weigh(person, words, (me, answer), now);
         }
         if let Some(mut o) = self.calls.opportunity.take() {
-            if let Activity::Dungeon(portal) = o.activity
-                && let Some(words) = phrases::dungeon_name(portal)
-                && o.reserve
-                    .is_none_or(|at| now >= at && heard.coming(o.account, words) < COMPANY)
+            let beside = self.beside_crystal(v, o.activity, o.account);
+            if let Some(words) = o.activity.name()
+                && o.reserve.is_none_or(|at| {
+                    now >= at && (beside || heard.coming(o.account, words) < o.activity.company())
+                })
             {
                 // Only who can set off right now counts as coming, or the hurt would keep the ready at home.
                 let obstacle = self.obstacle(v, c, &o)?;
@@ -862,7 +970,7 @@ impl Brain {
             return Ok(LOST);
         };
         let beside = caller.position.distance(v.position) <= 7.;
-        if beside && !matches!(o.activity, Activity::Dungeon(_)) {
+        if beside && o.activity.name().is_none() {
             return Ok(LOST);
         }
         // Being hurt passes, so it is asked before the ground: only the fit are fit for ground they never saw.
@@ -879,10 +987,10 @@ impl Brain {
         let Some(o) = self.calls.opportunity.take_if(|o| o.reserve.is_none()) else {
             return Ok(None);
         };
-        let gathers = matches!(o.activity, Activity::Dungeon(_));
+        let gathers = o.activity.name().is_some();
         let person = self.mind.market.people.contains(&o.actor);
         let rejection = self.obstacle(v, c, &o)?;
-        let motive = if matches!(o.activity, Activity::Dungeon(_)) || rejection.is_none() {
+        let motive = if gathers || rejection.is_none() {
             self.call_motive(v, c, o.activity)?
         } else {
             None
@@ -909,9 +1017,23 @@ impl Brain {
         );
         if let Activity::Dungeon(portal) = o.activity {
             self.calls.answering = Some((o.world, portal, o.until));
-            if person {
-                self.calls.set_off = phrases::dungeon_name(portal).map(|name| (o.account, name));
-            }
+        }
+        if person {
+            self.calls.set_off = o.activity.name().map(|name| (o.account, name));
+        }
+        if let Activity::Boss(kind) = o.activity {
+            self.calls.boss = Some(rally::Called {
+                kind,
+                actor: o.actor,
+                until: v.elapsed_ms + rally::CALLED_MS,
+                seen: false,
+            });
+            return Ok(self.way_to_boss(
+                v,
+                kind,
+                o.caller(v).expect("checked above").position,
+                o.actor,
+            ));
         }
         let beside = (o.caller(v)).is_some_and(|p| p.position.distance(v.position) <= 7.);
         // Beside the caller there is nowhere to teleport; the portal is walked into like any other.

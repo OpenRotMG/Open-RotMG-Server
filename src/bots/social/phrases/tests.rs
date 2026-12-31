@@ -235,3 +235,36 @@ fn a_question_to_everyone_is_told_from_talk_between_two() {
         assert_eq!(asks_everyone(text), everyone, "{text}");
     }
 }
+
+#[test]
+fn a_realm_boss_is_called_in_one_word_and_talk_about_it_is_not_a_call() {
+    use crate::bots::rally::*;
+    let call = |text: &str| match understand(text) {
+        Some(Call(Activity::Boss(kind))) => Some(kind),
+        _ => called_boss(text),
+    };
+    for (kind, texts) in [
+        (
+            CRYSTAL,
+            "cry|CRY|cry!|cry!!!|crys|crystal|CRYSTAL HERE|TP FOR CRYSTAL|cry tp|tp cry|chrystal|need ppl for cry|crystal here quick|come help crystal",
+        ),
+        (CUBE_GOD, "cube|cube god|CUBE GOD HERE|tp cube|cube tp me"),
+        (SKULL_SHRINE, "skull|shrine|skull shrine|tp for shrine"),
+        (SPHINX, "sphinx|tp sphynx|grand sphinx here"),
+        (HERMIT, "hermit|HEMITR ON ME|herm tp|hermit god"),
+        (PENTARACT, "pent|penta here|pentaract!"),
+        (LOST_LANDS, "lotll|lord tp|lotl here"),
+        (GHOST_SHIP, "GHOST SHIP HERE|gship|ship tp"),
+    ] {
+        for text in texts.split('|') {
+            assert_eq!(call(text), Some(kind), "{text}");
+        }
+    }
+    for text in "i cry|lol cry|dont cry|go cry|ill cry|cry more|cry baby|me cry|cry?|any1 crystal?|crystal sword|selling skull|\
+        skull 1 spd|etap skull here|ice cube|cube died lol|my lord|oh lord|ship it|nice ship|i hate cube god|crying|\
+        where is the crystal|why are you doing crystal|demon blade|no cry|sphinx?"
+        .split('|')
+    {
+        assert_eq!(call(text), None, "{text}");
+    }
+}

@@ -688,3 +688,76 @@ fn when_nobody_wants_it_one_sometimes_says_the_true_reason() {
     let true_ones = ["", "maxed dex already", "alrdy maxed dex", "dont need dex"];
     assert_eq!(said, true_ones.map(str::to_owned).into(), "mostly nothing");
 }
+
+/// Live, Dec 31 2026: a new player shot the crystal beside a train, typed "cry", and none of the twenty bots around her moved.
+#[test]
+fn everyone_beside_a_called_crystal_helps_and_the_fit_teleport_in_one_by_one() {
+    let scene = |account: i32, tiles: f32, level: i32| {
+        let (c, mut v, mut b) = sprite_scene(account);
+        v.character.level = level;
+        v.player_markers[0].position = Pos {
+            x: v.position.x + tiles,
+            y: v.position.y,
+        };
+        b.mind.market.people = [3].into();
+        (c, v, b)
+    };
+    let hears = |crowd: &mut [(Content, PlayerView, Brain)]| {
+        for (c, v, b) in &mut *crowd {
+            b.receive_call(v, c, 3, "GuestObserved", "", "cry").unwrap();
+        }
+        let mut society = adventures::Society::default();
+        let mut said = vec![];
+        let mut at = vec![];
+        for second in 0..40 {
+            let (gone, lines) = act(crowd, &mut society, 1);
+            at.extend(gone.iter().map(|_| second));
+            said.extend(lines);
+        }
+        let joined = crowd
+            .iter()
+            .filter(|(_, v, b)| b.called(v, rally::CRYSTAL))
+            .count();
+        (joined, at, said)
+    };
+    let mut beside: Vec<_> = (1..=20)
+        .map(|n| scene(n, 6., if n % 2 == 0 { 20 } else { 5 }))
+        .collect();
+    let (joined, teleported, said) = hears(&mut beside);
+    assert_eq!(
+        (joined, teleported.len(), said.len()),
+        (20, 0, 1),
+        "{said:?}"
+    );
+
+    let mut far: Vec<_> = (1..=20).map(|n| scene(n, 80., 20)).collect();
+    let (joined, teleported, said) = hears(&mut far);
+    assert!(
+        (8..=12).contains(&joined) && teleported.len() == joined,
+        "{joined}: {teleported:?}"
+    );
+    let together = teleported
+        .iter()
+        .map(|s| teleported.iter().filter(|t| *t == s).count())
+        .max();
+    assert!(together <= Some(4), "{teleported:?}");
+    assert_eq!(said.len(), 1, "{said:?}");
+
+    let mut low: Vec<_> = (1..=6).map(|n| scene(n, 80., 7)).collect();
+    let (joined, _, said) = hears(&mut low);
+    assert_eq!((joined, said), (0, vec!["im only lvl 7".into()]));
+}
+
+#[test]
+fn whoever_calls_a_boss_nobody_can_help_with_always_hears_why() {
+    for first in 1..=40 {
+        let mut crowd: Vec<_> = (0..4).map(|n| sprite_scene(first + n)).collect();
+        for (c, v, b) in &mut crowd {
+            b.receive_call(v, c, 3, "GuestObserved", "", "GHOST SHIP HERE")
+                .unwrap();
+        }
+        let (gone, said) = act(&mut crowd, &mut adventures::Society::default(), 10);
+        assert!(gone.is_empty());
+        assert!(said.len() == 1 && said[0].contains("ship"), "{said:?}");
+    }
+}

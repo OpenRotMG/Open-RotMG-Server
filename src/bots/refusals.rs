@@ -81,7 +81,8 @@ impl Refusals {
                 && h.best.as_ref().is_some_and(|b| b.1 == bot)
         })?;
         let key = key.clone();
-        if !rng.gen_ratio(1, 3) {
+        // Live, Dec 31 2026: a new player called the crystal twenty bots stood around, and nobody said a word.
+        if !rng.gen_ratio(1, 3) && !social::phrases::names_boss(&key.1) {
             self.0.remove(&key);
             return None;
         }

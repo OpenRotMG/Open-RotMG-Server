@@ -263,6 +263,7 @@ pub(super) fn can_fight(
         && (enemy.max_hp <= v.character.stats[0] * 50
             || shared_ready
             || definition.encounter
+            || enemy.kind == rally::CRYSTAL
             // Whoever enters a dungeon came for its bosses, and nothing there leaves before it dies.
             || !events::shared(v.map.template.as_deref())
                 && (Brain::dungeon_quest(v, enemy.id) || tomb::here(v)))
