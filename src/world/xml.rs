@@ -1387,7 +1387,10 @@ impl behavior::World for World {
             Service::DamageRecord => !self
                 .xml_members(step.token.scope, objects(b, F::TargetId), 40.)?
                 .is_empty(),
-            Service::RemoveOnEmpty => self.players.values().all(|p| !eligible(p)),
+            Service::RemoveOnEmpty => {
+                let e = self.xml_scope(step.token.scope)?;
+                !e.reserved && e.items.iter().all(|item| *item == -1)
+            }
             _ => true,
         })
     }

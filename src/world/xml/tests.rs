@@ -755,6 +755,23 @@ fn xml_move_rechecks_intermediate_tiles_after_a_reservation_changes() -> Result<
 }
 
 #[test]
+fn remove_on_empty_waits_for_the_last_item_not_for_players_to_leave() -> Result<()> {
+    let (mut world, _, bag) = fixture("<Behavior>RemoveOnEmpty</Behavior>");
+    world.entities.get_mut(&bag).unwrap().items = vec![0xa4f, -1];
+    for _ in 0..3 {
+        world.now += 50;
+        world.xml_step()?;
+    }
+    assert!(world.entities.contains_key(&bag));
+
+    world.entities.get_mut(&bag).unwrap().items[0] = -1;
+    world.now += 50;
+    world.xml_step()?;
+    assert!(!world.entities.contains_key(&bag), "empty bag stayed");
+    Ok(())
+}
+
+#[test]
 fn exist_and_none_exist_use_other_live_entities_of_the_requested_kinds() -> Result<()> {
     let mut w = flat_nonrealm(Arc::new(crate::world::test_content()));
     let id = spawn(&mut w, 0x600, 10.5, 10.5);

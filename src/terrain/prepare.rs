@@ -2206,6 +2206,39 @@ pub(crate) fn run(args: &[String]) -> Result<bool> {
     Ok(true)
 }
 
+// The 2012 source image shows no way into this castle, and gods spawning inside could not leave (#1804).
+#[test]
+fn world12_castle_can_be_entered_on_foot() -> Result<()> {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+    let content = Content::load(&data)?;
+    let bytes = std::fs::read(data.join("realms/classic-world-12-reconstruction.wmap"))?;
+    let map = Map::decode_realm_cells(&bytes, &content, [2100, 2100])?;
+    let (inside, outside) = ((1092, 1270), (1078, 1277));
+    let mut seen = BTreeSet::from([inside]);
+    let mut open = vec![inside];
+    while let Some((x, y)) = open.pop() {
+        for next in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+            let cell = map
+                .cell(next.0 as f32, next.1 as f32)
+                .context("outside the map")?;
+            let blocked = content.grounds[&cell.ground] <= 0.
+                || cell.object.is_some_and(|o| {
+                    let o = &content.objects[&o];
+                    o.full_occupy || o.occupy_square
+                });
+            if (1070..1115).contains(&next.0)
+                && (1243..1296).contains(&next.1)
+                && !blocked
+                && seen.insert(next)
+            {
+                open.push(next);
+            }
+        }
+    }
+    assert!(seen.contains(&outside), "sealed castle");
+    Ok(())
+}
+
 #[test]
 fn world05_white_floor_preserves_exact_source_support() -> Result<()> {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
