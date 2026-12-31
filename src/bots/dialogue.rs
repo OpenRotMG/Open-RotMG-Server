@@ -32,31 +32,21 @@ impl PublicSpeech {
     }
 }
 
-fn publication_at(created: Instant, profile: Profile, incoming: &str) -> Instant {
-    let slot = persona::seed(profile.name) % 20;
-    // Keep speaker phasing, but let the real composer account for outgoing typing time.
-    created
-        + Duration::from_millis(
-            750 + slot * 60 + profile.reaction * 5 + incoming.chars().count().min(80) as u64 * 5,
-        )
-}
-
 pub const MODEL: &str = "nvidia/nemotron-3.5-lightning-free";
 const ENDPOINT: &str = "https://ai-gateway.vercel.sh/v1/chat/completions";
 const DEADLINE: Duration = Duration::from_secs(8);
 pub(super) const LEFT: &str = "speaker_left_perception";
-/// How long a person's line stays worth an answer.
+/// How long a person's line stays worth starting an answer.
 pub(super) const PATIENCE: Duration = Duration::from_secs(15);
 fn reply_schema(payload: &Value) -> Value {
-    let market_generation = payload["market_generation"] == true;
-    let reply_limit = if market_generation || payload["market_translation"] == true {
+    let reply_limit = if payload["market_translation"] == true {
         128
     } else {
         90
     };
     json!({"type":"object","properties":{
-            "intent":{"type":"string","enum":payload["allowed_intents"],"description":if market_generation {"The sole allowed market intent."} else {"The choice you make."}},
-            "reply":{"type":"string","maxLength":reply_limit,"description":if market_generation {"Three reusable templates separated by |, keeping literal {give}, {want}, @{name} slots. Never substitute items or names."} else {"What you type in chat; empty only when silent."}}},"required":["intent","reply"],"additionalProperties":false})
+            "intent":{"type":"string","enum":payload["allowed_intents"],"description":"The choice you make."},
+            "reply":{"type":"string","maxLength":reply_limit,"description":"What you type in chat; empty only when silent."}},"required":["intent","reply"],"additionalProperties":false})
 }
 
 fn invitation(text: &str, name: &str) -> bool {
@@ -131,12 +121,12 @@ pub(super) enum Intent {
     Talk,
     Invite,
     Join,
-    MarketAdvertise,
     MarketRefuse,
     MarketCounter,
     MarketBank,
     MarketFetch,
     MarketDeal,
+    MarketPrice,
     MarketAsk,
     MarketSorry,
     MarketThanks,
@@ -162,6 +152,8 @@ pub(super) struct Request {
     pub name: String,
     pub(super) session: (i32, i32, i32),
     pub(super) created: Instant,
+    /// When this player has read the line and starts to type, by its `Attention`.
+    pub(super) heard: u64,
     pub(super) payload: Value,
     pub(super) plan: Option<adventures::Plan>,
     /// Settled without the provider: plain commands, and facts it must not get wrong.
@@ -201,6 +193,7 @@ impl std::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 const AUTOMATIC_BURST: f64 = 4.;
+const LEISURE_DAILY: u32 = 600;
 // A bucket of B tokens refilled at (800-B)/day can never admit more than 800 calls in any rolling day.
 const AUTOMATIC_REFILL_PER_SECOND: f64 = (800. - AUTOMATIC_BURST) / 86400.;
 struct Budget {
@@ -240,17 +233,14 @@ impl Budget {
         let refill = now.saturating_duration_since(self.refilled).as_secs_f64();
         (self.tokens + refill * AUTOMATIC_REFILL_PER_SECOND).min(AUTOMATIC_BURST)
     }
-    // Ordinary automatic speech never spends the last token, so a speaker's first market
-    // repertoire waits at most one refill interval however busy adventure dialogue is.
-    fn automatic_resumes_in(&self, now: Instant, market: bool) -> Option<Duration> {
-        let needed = if market { 1. } else { 2. };
+    fn automatic_resumes_in(&self, now: Instant) -> Option<Duration> {
         let window = |start: Instant, seconds: u64, full: bool| {
             Duration::from_secs(if full { seconds } else { 0 })
                 .saturating_sub(now.saturating_duration_since(start))
         };
         let wait = [
             Duration::from_secs_f64(
-                (needed - self.automatic_tokens(now)).max(0.) / AUTOMATIC_REFILL_PER_SECOND,
+                (1. - self.automatic_tokens(now)).max(0.) / AUTOMATIC_REFILL_PER_SECOND,
             ),
             self.blocked_until.saturating_duration_since(now),
             window(self.minute, 60, self.calls >= 24),
@@ -276,10 +266,7 @@ impl Budget {
             self.daily = 0;
         }
         if payload["automatic"] == true {
-            if self
-                .automatic_resumes_in(now, payload["market_generation"] == true)
-                .is_some()
-            {
+            if self.automatic_resumes_in(now).is_some() {
                 return Err(Failure::AutomaticBudget);
             }
             self.tokens = self.automatic_tokens(now) - 1.;
@@ -289,6 +276,12 @@ impl Budget {
         }
         self.calls += 1;
         self.daily += 1;
+        if self.daily == LEISURE_DAILY {
+            tracing::warn!(
+                requests = self.daily,
+                "bots stop telling news: daily model requests nearly used"
+            );
+        }
         Ok(())
     }
 }
@@ -298,16 +291,11 @@ pub(crate) struct Service {
     endpoint: String,
     slots: Arc<Semaphore>,
     budget: Mutex<Budget>,
-    voices: Mutex<market::Voices>,
     translations: Mutex<BTreeMap<String, Option<String>>>,
     haggles: Mutex<BTreeMap<i32, market::Haggle>>,
 }
 impl Service {
-    pub fn configured(
-        enabled: bool,
-        state: &std::path::Path,
-        test_state: bool,
-    ) -> Result<Option<Arc<Self>>> {
+    pub fn configured(enabled: bool, test_state: bool) -> Result<Option<Arc<Self>>> {
         if !enabled {
             tracing::info!("bot dialogue explicitly disabled");
             return Ok(None);
@@ -324,8 +312,7 @@ impl Service {
         let endpoint = endpoint
             .to_str()
             .context("OPENROTMG_TEST_DIALOGUE_ENDPOINT must be UTF-8")?;
-        let mut service = Self::new(&key, endpoint, DEADLINE)?;
-        service.restore_voices(state.join("bot-market-repertoires.json"))?;
+        let service = Self::new(&key, endpoint, DEADLINE)?;
         tracing::info!(
             model = MODEL,
             provider = "nvidia",
@@ -352,20 +339,21 @@ impl Service {
             key,
             endpoint: endpoint.into(),
             slots: Arc::new(Semaphore::new(2)),
-            voices: Mutex::default(),
             translations: Mutex::new(BTreeMap::new()),
             haggles: Mutex::default(),
             budget: Mutex::new(Budget::new(Instant::now())),
         })
     }
-    fn automatic_ready(&self, market: bool) -> bool {
+    /// Small talk only gets requests nobody waits for, and stops long before people could miss them.
+    pub(super) fn leisure(&self) -> bool {
+        let used = self.budget.lock().expect("dialogue budget poisoned").daily;
+        used < LEISURE_DAILY && self.slots.available_permits() == 2 && self.automatic_available()
+    }
+    pub(super) fn automatic_available(&self) -> bool {
         let b = self.budget.lock().expect("dialogue budget poisoned");
         !b.contract_failed
             && self.slots.available_permits() > 0
-            && b.automatic_resumes_in(Instant::now(), market).is_none()
-    }
-    pub(super) fn automatic_available(&self) -> bool {
-        self.automatic_ready(false)
+            && b.automatic_resumes_in(Instant::now()).is_none()
     }
     pub fn health(&self) -> Value {
         let b = self.budget.lock().expect("dialogue budget poisoned");
@@ -373,7 +361,7 @@ impl Service {
         let remaining = Duration::from_secs(86400).saturating_sub(b.day.elapsed());
         let requests = if remaining.is_zero() { 0 } else { b.daily };
         let permits = self.slots.available_permits();
-        let resumes = b.automatic_resumes_in(now, false);
+        let resumes = b.automatic_resumes_in(now);
         let status = if b.contract_failed {
             "error"
         } else if resumes.is_some() {
@@ -418,17 +406,10 @@ impl Service {
             .lock()
             .expect("dialogue budget poisoned")
             .admit(Instant::now(), payload)?;
-        let market_generation = payload["market_generation"] == true;
         let translation = payload["market_translation"] == true;
-        let reply_limit = if market_generation || translation {
-            128
-        } else {
-            90
-        };
+        let reply_limit = if translation { 128 } else { 90 };
         let schema = reply_schema(payload);
-        let prompt = if market_generation {
-            market::PROMPT
-        } else if translation {
+        let prompt = if translation {
             market::TRANSLATE_PROMPT
         } else {
             conversation::VOICE
@@ -622,8 +603,7 @@ pub(super) fn supersede(pending: &mut Option<Pending>, request: &Request) -> boo
     });
     if same_speaker {
         let previous = pending.take().expect("superseded dialogue missing");
-        tracing::info!(request=%previous.id,player=request.session.1,speaker=request.speaker,
-            "bot dialogue superseded by newer message from same speaker");
+        skipped(&previous.request, Some(&previous.id), "newer_line");
     }
     same_speaker
 }
@@ -631,19 +611,33 @@ pub(super) fn supersede(pending: &mut Option<Pending>, request: &Request) -> boo
 pub(super) fn cancel(pending: &mut Option<Pending>) {
     if let Some(request) = pending.take() {
         request.task.abort();
-        tracing::info!(request=%request.id, speaker=request.request.speaker,
-            reason="session_changed", "bot dialogue canceled; pending intention not published");
+        skipped(&request.request, Some(&request.id), "session_changed");
     }
 }
 
-pub(super) fn skipped(interaction: &Request, request: Option<&str>, reason: &'static str) {
+pub(super) const WORDLESS: &str = "bot answered without words";
+/// How the answer to someone ended. Unasked lines, like an invitation, are answers to nothing.
+pub(super) fn ended(
+    interaction: &Request,
+    request: Option<&str>,
+    reason: Option<&str>,
+    how: &'static str,
+) {
     tracing::info!(
+        target: crate::lag_log::OUTCOME,
         request,
         player = interaction.session.1,
         speaker = interaction.speaker,
+        asked = interaction.payload["message"] != "",
+        whisper = interaction.whisper,
+        delay_ms = interaction.created.elapsed().as_millis() as u64,
         reason,
-        "bot dialogue interaction skipped; no generated reply"
+        "{how}"
     );
+}
+pub(super) fn skipped(interaction: &Request, request: Option<&str>, reason: &str) {
+    let how = "bot dialogue interaction skipped; no generated reply";
+    ended(interaction, request, Some(reason), how);
 }
 
 pub(super) async fn failed(
@@ -652,7 +646,6 @@ pub(super) async fn failed(
     request: &str,
     reason: &'static str,
 ) {
-    let speaker = interaction.speaker;
     if let Some(service) = &app.dialogue {
         service
             .budget
@@ -660,12 +653,8 @@ pub(super) async fn failed(
             .expect("dialogue budget poisoned")
             .last_error = Some(reason);
     }
-    tracing::error!(
-        request,
-        speaker,
-        reason,
-        "bot dialogue interaction unavailable"
-    );
+    let how = "bot dialogue interaction unavailable";
+    ended(interaction, Some(request), Some(reason), how);
 }
 fn network_error(error: reqwest::Error) -> Failure {
     if error.is_timeout() {
@@ -692,7 +681,6 @@ impl Pending {
         let log_id = id.clone();
         let bot = request.session.1;
         let speaker = request.speaker;
-        let created = request.created;
         let task = tokio::spawn(async move {
             let start = Instant::now();
             let mut result = service.ask(&payload, &log_id).await;
@@ -735,17 +723,6 @@ impl Pending {
                 Err(error) => {
                     tracing::error!(request=%log_id,player=bot,speaker,model=MODEL,elapsed_ms=start.elapsed().as_millis(),%error,"bot dialogue interaction failed")
                 }
-            }
-            if result.is_ok() {
-                let at = publication_at(
-                    created,
-                    profile,
-                    payload["message"]
-                        .as_str()
-                        .expect("dialogue message missing"),
-                );
-                tracing::info!(request=%log_id,player=bot,wait_ms=at.saturating_duration_since(Instant::now()).as_millis(),"bot dialogue publication scheduled");
-                tokio::time::sleep_until(at.into()).await;
             }
             result
         });
@@ -791,7 +768,7 @@ pub(super) async fn publish(
             );
             if let Some(adventures::Plan::Invite { purpose, .. }) = &plan {
                 ensure!(
-                    purpose.ready(&current, &content)
+                    purpose.unready(&current, &content).is_none()
                         && current
                             .objects
                             .iter()
@@ -847,6 +824,7 @@ pub(super) async fn publish(
             }
         })?;
     if published && request.plan.is_none() {
+        brain.replied(v.elapsed_ms);
         brain.apply_dialogue(request, reply, v);
     }
     Ok(published)
@@ -863,7 +841,6 @@ fn reads_chat(request: &Request, v: &PlayerView) -> Option<bool> {
 pub(super) fn out_of_earshot(request: &Request, reply: &Reply, v: &PlayerView) -> bool {
     !request.whisper
         && request.plan.is_none()
-        && request.created.elapsed() <= PATIENCE
         && matches!(reply.intent, Intent::Talk | Intent::Decline)
         && !reply.wordless()
         && reads_chat(request, v) == Some(false)
@@ -908,10 +885,11 @@ impl Brain {
     }
     /// Why this player can't follow or wait for `name` now, in words it can say.
     pub(super) fn tied(&self, v: &PlayerView, name: &str) -> Option<String> {
-        if self.profile.seated {
-            return Some("you are trading here".into());
+        if let Some(why) = self.promised(v, name) {
+            return Some(why);
         }
         if let Some(g) = self.group.as_ref().filter(|g| !g.finished)
+            && !self.farming_together()
             && !self.grouped(v, name)
         {
             let others = g.members.iter().map(|m| m.name.as_str());
@@ -921,6 +899,21 @@ impl Brain {
             } else {
                 format!("you are playing with {}", others.join(", "))
             });
+        }
+        if (v.character.hp as f32 / v.character.stats[0] as f32) < self.profile.recovery + 0.1 {
+            return Some("you are hurt".into());
+        }
+        (!v.lifecycle.alive
+            || v.lifecycle.busy
+            || v.lifecycle.departing
+            || v.lifecycle.quarantined
+            || v.character.conditions & (1 << 20) != 0)
+            .then(|| "you are busy for a moment".into())
+    }
+    /// What this player already does with someone other than `name`, or for a living.
+    pub(super) fn promised(&self, v: &PlayerView, name: &str) -> Option<String> {
+        if self.profile.seated {
+            return Some("you are trading here".into());
         }
         if let Some(o) = &self.offered
             && o.until > v.elapsed_ms
@@ -939,15 +932,7 @@ impl Brain {
             };
             return Some(format!("you are {what} {}", a.partner));
         }
-        if (v.character.hp as f32 / v.character.stats[0] as f32) < self.profile.recovery + 0.1 {
-            return Some("you are hurt".into());
-        }
-        (!v.lifecycle.alive
-            || v.lifecycle.busy
-            || v.lifecycle.departing
-            || v.lifecycle.quarantined
-            || v.character.conditions & (1 << 20) != 0)
-            .then(|| "you are busy for a moment".into())
+        None
     }
     pub(super) fn dialogue_allowed(&self, v: &PlayerView, name: &str) -> Vec<Intent> {
         let mut allowed = vec![Intent::Talk, Intent::Decline];
@@ -985,11 +970,10 @@ impl Brain {
                 && (v.session.world, v.session.player, v.session.character) == request.session,
             Obsolete("session_changed")
         );
-        // Once typing starts the line is on its way, however slowly it is typed.
+        ensure!(!self.expired(request, reply), Obsolete("response_expired"));
         ensure!(
-            self.composing(composer::Source::Dialogue).is_some()
-                || request.created.elapsed() <= PATIENCE,
-            Obsolete("response_expired")
+            reply.intent == Intent::Invite || self.still_talking_to(&request.name),
+            Obsolete("conversation_moved_on")
         );
         ensure!(
             v.lifecycle.alive
@@ -1064,12 +1048,12 @@ impl Brain {
             | Intent::Decline
             | Intent::Invite
             | Intent::Join
-            | Intent::MarketAdvertise
             | Intent::MarketRefuse
             | Intent::MarketCounter
             | Intent::MarketBank
             | Intent::MarketFetch
             | Intent::MarketDeal
+            | Intent::MarketPrice
             | Intent::MarketAsk
             | Intent::MarketSorry
             | Intent::MarketThanks
@@ -1106,24 +1090,6 @@ mod budget_tests {
     }
 
     #[test]
-    fn ordinary_automatic_speech_never_takes_a_first_market_repertoire_token() {
-        let now = Instant::now();
-        let mut budget = Budget::new(now);
-        let ordinary = json!({"automatic":true});
-        let market = json!({"automatic":true,"market_generation":true});
-        while budget.admit(now, &ordinary).is_ok() {}
-        assert!(budget.admit(now, &market).is_ok());
-        assert!(budget.admit(now, &market).is_err());
-        assert!(
-            budget.admit(now, &json!({})).is_ok(),
-            "player replies keep the total budget"
-        );
-        let refill = Duration::from_secs_f64(1. / AUTOMATIC_REFILL_PER_SECOND + 1.);
-        assert!(budget.admit(now + refill, &ordinary).is_err());
-        assert!(budget.admit(now + refill, &market).is_ok());
-    }
-
-    #[test]
     fn health_reports_exhausted_automatic_budget_and_resume_time() {
         let service = Service::new("unused", "http://127.0.0.1:1", Duration::from_secs(1)).unwrap();
         assert_eq!(service.health()["status"], "ready");
@@ -1140,7 +1106,7 @@ mod budget_tests {
         assert!(!service.automatic_available());
         assert_eq!(health["status"], "budget_exhausted");
         let resume = health["automatic_resumes_in_seconds"].as_u64().unwrap();
-        assert!((210..=218).contains(&resume), "{resume}");
+        assert!((102..=109).contains(&resume), "{resume}");
     }
 }
 
@@ -1213,6 +1179,7 @@ mod reply_tests {
             name: "Rue".into(),
             session: (1, 1, 1),
             created: Instant::now() - Duration::from_secs(5),
+            heard: 0,
             payload: json!({"scene":{"messages":turns,"said":["where do i go","ya its me"]},
                 "allowed_intents":["talk","follow","silent"],"message":"where do i go"}),
             plan: None,

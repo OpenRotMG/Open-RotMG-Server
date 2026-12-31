@@ -15,7 +15,7 @@ async fn step(app: &App, id: i32) -> PlayerView {
 async fn typed(app: &App, brain: &mut Brain, source: Source, text: &str) -> PlayerView {
     let mut view = app.world.player_view(brain.session.1).await.unwrap();
     assert!(!brain.compose(app, &view, source, text).await.unwrap());
-    for _ in 0..140 {
+    for _ in 0..800 {
         view = step(app, view.session.player).await;
         brain.advance_composition(app, &view).await.unwrap();
         if brain.compose(app, &view, source, text).await.unwrap() {
@@ -153,6 +153,7 @@ async fn review_enter_revision_race_cancels_call_and_dialogue_before_text_or_soc
             &view,
             &app.content,
             false,
+            None,
         )
         .unwrap();
     let reply = dialogue::Reply {
@@ -284,7 +285,7 @@ async fn review_informational_event_calls_survive_planning_changes_and_reach_ent
             .unwrap();
         let mut changed = false;
         let mut sent = false;
-        for _ in 0..80 {
+        for _ in 0..400 {
             let view = step(&app, id).await;
             brain.advance_composition(&app, &view).await.unwrap();
             if view.tick >= brain.next_decision {
@@ -585,7 +586,7 @@ async fn a_private_message_gets_a_private_answer_that_remembers_the_sender() {
     assert_eq!(answer.to_lowercase(), "we did a dungeon together");
     while heard.try_recv().is_ok() {}
     brain
-        .whisper(&app, &view, "Peer", answer.clone())
+        .whisper(&app, &view, "Peer", Some(peer), answer.clone())
         .await
         .unwrap();
     let packet = heard.try_recv().unwrap();
@@ -650,35 +651,34 @@ async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
         society.partner(account, view.elapsed_ms)
     };
     let log = dir.join("dropped.log");
-    let _logs = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(std::sync::Mutex::new(std::fs::File::create(&log).unwrap()))
-            .finish(),
-    );
-    let logged = |id: &str, reason: &str| {
+    let _logs = crate::lag_log::capture(&log);
+    let logged = |id: &str, how: &str| {
         let log = std::fs::read_to_string(&log).unwrap();
-        (log.lines()).any(|l| l.contains(id) && l.contains(&format!("reason=\"{reason}\"")))
+        for said in ["u ok", "whats that", "hello", "ye\"", "Peer", "Trader"] {
+            assert!(!log.contains(said), "{log}");
+        }
+        (log.lines()).any(|l| l.contains(id) && l.contains(how) && l.contains("\"asked\":true"))
     };
 
     let mut waiting = Some(say(&mut brain, &view, "Trader u ok", 5));
     brain.activity = Activity::Survive;
-    assert!(hold_reply(&app, &brain, &mut waiting));
+    assert!(hold_reply(&app, &mut brain, &mut waiting).await.unwrap());
     answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
     assert!(waiting.is_some() && brain.draft.is_none(), "danger first");
     brain.activity = Activity::Adventure;
-    assert!(!hold_reply(&app, &brain, &mut waiting));
+    assert!(!hold_reply(&app, &mut brain, &mut waiting).await.unwrap());
     view.objects.clear();
     view.player_markers.clear();
     answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
     view = step(&app, id).await;
-    assert!(waiting.is_some() && brain.draft.is_none(), "out of sight");
-    for _ in 0..40 {
+    assert!(waiting.is_some() && !brain.typing(), "out of sight");
+    for _ in 0..200 {
         answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
         view = step(&app, id).await;
         brain.advance_composition(&app, &view).await.unwrap();
     }
     assert!(waiting.is_none() && text_sent(&mut heard, id));
+    assert!(logged("asked 5 s ago", "bot answered aloud"));
 
     waiting = Some(say(&mut brain, &view, "whats that", 6));
     let newer = say(&mut brain, &view, "nvm that how do i heal", 0);
@@ -688,30 +688,79 @@ async fn a_reply_outlasts_danger_unless_it_gets_old_or_the_person_goes_on() {
     assert!(messages.contains("whats that") && messages.contains("how do i heal"));
     assert_eq!(partner(&view), Some(brain.mind.account));
 
-    // Shots keep coming in: when it was asked, whether the bot is hurt, and whether it types.
+    // Shots keep coming in: how long the answer is due, whether the bot is hurt, and whether it stops to send it.
     waiting = Some(say(&mut brain, &view, "and now", 0));
     brain.last_tick = Some(1);
-    for (asked, shots, hurt, types) in [
-        (0, true, false, false),
-        (5, true, false, true),
-        (5, true, true, false),
-        (5, false, true, true),
+    brain.attention.spent = 100_000;
+    for (due, shots, hurt, types) in [
+        (1000, true, false, false),
+        (4000, true, false, true),
+        (4000, true, true, false),
+        (4000, false, true, true),
     ] {
-        let (request, ..) = waiting.as_mut().unwrap();
-        request.created = std::time::Instant::now() - Duration::from_secs(asked);
+        brain.close_composition(&app, false).await.unwrap();
+        waiting.as_mut().unwrap().0.heard = 100_000 - due;
         (brain.pressed, brain.recover_until) = (shots, if hurt { 2 } else { 0 });
         answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
-        let typing = brain.composing(Source::Dialogue).is_some();
-        assert_eq!(typing, types, "{asked} s, shots {shots}, hurt {hurt}");
+        assert_eq!(
+            brain.typing(),
+            types,
+            "{due} ms, shots {shots}, hurt {hurt}"
+        );
     }
     brain.close_composition(&app, false).await.unwrap();
 
-    waiting = Some(say(&mut brain, &view, "hello", 16));
+    waiting = Some(say(&mut brain, &view, "hello", 21));
     brain.activity = Activity::Survive;
-    assert!(hold_reply(&app, &brain, &mut waiting));
-    assert!(waiting.is_none() && logged("asked 16 s ago", "danger"));
+    assert!(hold_reply(&app, &mut brain, &mut waiting).await.unwrap());
+    assert!(waiting.is_none() && logged("asked 21 s ago", "danger"));
     assert_eq!(partner(&view), None);
     drop(_logs);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_slow_typist_can_finish_a_long_answer_after_danger_but_not_after_a_change_of_subject() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let (_owner, id, _output, mut brain) = tests::actor(&app, "slow", "Trader", [-1; 8]).await;
+    let (_peer, peer, _heard, _) = tests::actor(&app, "asker", "Peer", [-1; 8]).await;
+    let (_other, _, _other_output, _) = tests::actor(&app, "other", "Other", [-1; 8]).await;
+    let v = step(&app, id).await;
+    brain.holiday.humans = [peer].into();
+    brain.profile.identity = "persona:v1:Divalence";
+    let say = |brain: &mut Brain, text: &str| {
+        let mut out = wire::Writer::new();
+        out.utf("Peer")
+            .i32(peer)
+            .i32(0)
+            .u8(5)
+            .utf("")
+            .utf(text)
+            .utf("");
+        let packet = Packet {
+            id: wire::TEXT,
+            body: out.0,
+        };
+        brain
+            .dialogue_request(&packet, &v, &app.content, &mut app.society.lock().unwrap())
+            .unwrap()
+    };
+    let mut request = say(&mut brain, "Trader how do i get def").unwrap();
+    let reply = dialogue::Reply {
+        intent: dialogue::Intent::Talk,
+        reply: "go to the middle and kill gods for def pots".into(),
+    };
+    // Half-speed under fire takes 37 seconds. The provider worked during that time, then a dodge held up Enter.
+    brain
+        .compose_since(&app, &v, Source::Dialogue, &reply.reply, request.heard)
+        .await
+        .unwrap();
+    request.created -= Duration::from_secs(43);
+    brain.validate_dialogue(&request, &reply, &v).unwrap();
+    assert!(say(&mut brain, "Other come here").is_none());
+    assert!(brain.validate_dialogue(&request, &reply, &v).is_err());
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -766,12 +815,12 @@ async fn an_answer_gets_out_under_fire_and_after_the_person_walks_off() {
             .await
             .unwrap();
         let (mut aloud, mut private) = (false, false);
-        for _ in 0..60 {
+        for _ in 0..500 {
             view = step(&app, id).await;
             brain.advance_composition(&app, &view).await.unwrap();
             (brain.activity, brain.pressed) = (Activity::Adventure, fight);
             stop_typing(&app, &mut brain).await.unwrap();
-            hold_reply(&app, &brain, &mut waiting);
+            (hold_reply(&app, &mut brain, &mut waiting).await).unwrap();
             answer(&app, &mut brain, &view, &mut waiting).await.unwrap();
             while output.try_recv().is_ok() {}
             while let Ok(packet) = heard.try_recv() {
@@ -962,4 +1011,128 @@ async fn a_banking_bot_answers_before_the_vault_and_then_lets_go() {
     app.stop_persona(bot).await.unwrap();
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// In the client, Dec 30 2026: a bot typed its price for ten seconds, sent it and stepped into a Realm portal at once.
+#[tokio::test]
+async fn nobody_asks_or_names_a_price_and_leaves_before_the_other_could_answer() {
+    use pursuits::market::{short_name, text_packet};
+    // What the person says, what the bot then writes, and how many seconds after that it may leave.
+    for (heard, wrote, stays) in [
+        ("wtb {} for 1 spd", "spd", 20),
+        ("wtb ? for 1 spd", "spd", 20),
+        ("Trader hi", "u coming?", 20),
+        ("Trader hi", "yo", 12),
+    ] {
+        let (dir, app) = server::test_app();
+        app.world.clock.set_paused(true);
+        let (_owner, id, _out, mut brain) = tests::actor(&app, "asks", "Trader", [-1; 8]).await;
+        let (_peer, peer, mut inbox, _) = tests::actor(&app, "person", "Peer", [-1; 8]).await;
+        let second = async || {
+            app.world
+                .directory(move |d| {
+                    d.tick += 20;
+                    (0..20).for_each(|_| d.worlds.get_mut(&-2).unwrap().step());
+                    d.player_view(id)
+                })
+                .await
+        };
+        let mut v = second().await.unwrap();
+        // The slowest of all, back from the market and about to set off for a Realm.
+        brain.profile.identity = "persona:v1:Divalence";
+        brain
+            .plan
+            .start(plan::now(), plan::Owner::Trade, String::new());
+        brain.plan.complete(plan::now(), "market visit finished");
+        brain.nexus_until = 0;
+        brain.holiday.humans = [peer].into();
+        brain.mind.market.people = [peer].into();
+        let c = app.content.clone();
+        let said = |line: &str| text_packet("Peer", peer, "Trader", line);
+        let mut line = heard.to_owned();
+        if heard.contains("{}") {
+            // Something no wizard wears, for which 1 Speed is too little.
+            let kind = c.item_values.kinds().find(|kind| {
+                let mut market = brain.mind.market.clone();
+                let Ok(name) = short_name(*kind, &c) else {
+                    return false;
+                };
+                let slot = c.objects[&(*kind as u16)].slot_type;
+                v.character.items[4] = *kind;
+                market.observe(&v);
+                let ad = said(&heard.replace("{}", &name));
+                !c.objects[&v.character.class].slots.contains(&slot)
+                    && market.receive(&ad, &v, &c, None).is_ok_and(|heard| heard)
+                    && {
+                        v.elapsed_ms += 1000;
+                        let mut society = adventures::Society::default();
+                        market.take_turn(&mut society, &v, &c, None).unwrap();
+                        v.elapsed_ms -= 1000;
+                        (market.outgoing).is_some_and(|m| m.text.starts_with("nty wts"))
+                    }
+            });
+            let kind = kind.expect("something worth more than 1 Speed");
+            line = heard.replace("{}", &short_name(kind, &c).unwrap());
+            (app.world.for_player(id))
+                .call(move |w| {
+                    w.players.get_mut(&id).unwrap().character.items[4] = kind;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            v = second().await.unwrap();
+        }
+        brain.mind.market.observe(&v);
+        let mut reply = None;
+        if heard.starts_with("wtb") {
+            assert!(
+                brain
+                    .mind
+                    .market
+                    .receive(&said(&line), &v, &c, None)
+                    .unwrap()
+            );
+        } else {
+            let mut out = wire::Writer::new();
+            out.utf("Peer").i32(peer).i32(0).u8(5).utf("");
+            out.utf(heard).utf("");
+            let packet = Packet {
+                id: wire::TEXT,
+                body: out.0,
+            };
+            let mut society = app.society.lock().unwrap();
+            let request = brain.dialogue_request(&packet, &v, &c, &mut society);
+            let words = dialogue::Reply {
+                intent: dialogue::Intent::Talk,
+                reply: wrote.into(),
+            };
+            reply = Some((request.unwrap().unwrap(), words, "test".to_owned()));
+        }
+        while inbox.try_recv().is_ok() {}
+        let (mut appeared, mut left) = (None, None);
+        for now in 0..60 {
+            v = second().await.unwrap();
+            brain.advance_composition(&app, &v).await.unwrap();
+            social::market(&app, &mut brain, &v).await.unwrap();
+            answer(&app, &mut brain, &v, &mut reply).await.unwrap();
+            while let Ok(packet) = inbox.try_recv() {
+                let words = String::from_utf8_lossy(&packet.body).to_lowercase();
+                if packet.id == wire::TEXT && words.contains("trader") && words.contains(wrote) {
+                    appeared.get_or_insert(now);
+                }
+            }
+            let decision = brain.decide(&v, &c).unwrap();
+            if decision.movement.is_some() || decision.journey.is_some() {
+                left = Some(now);
+                break;
+            }
+        }
+        let (appeared, left) = (appeared.expect(heard), left.expect("not for ever"));
+        assert!(
+            (stays - 1..=stays + 1).contains(&(left - appeared)),
+            "{line}: {appeared} {left}"
+        );
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

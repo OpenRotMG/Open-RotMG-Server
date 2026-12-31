@@ -595,7 +595,9 @@ fn linger(v: &PlayerView, c: &Content, profile: Profile) -> u64 {
             .iter()
             .skip(4)
             .any(|k| *k >= 0 && c.objects[&(*k as u16)].tier.is_some());
-    1200 + (seed >> 8) % 3200 + if inspecting { 1800 } else { 0 }
+    // Whoever has something to say about it stays until that is typed.
+    let words = if speaks(profile) { 8000 } else { 0 };
+    1200 + (seed >> 8) % 3200 + words + if inspecting { 1800 } else { 0 }
 }
 fn report(o: &Outing, v: &PlayerView, c: &Content) -> Option<&'static str> {
     if o.loot.contains(&0xa35) {

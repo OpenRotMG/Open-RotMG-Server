@@ -680,6 +680,17 @@ async fn slow_command_keeps_delivering_queued_output() {
 #[cfg(unix)]
 #[tokio::test]
 async fn sigterm_right_after_startup_requests_shutdown() {
+    // Tokio broadcasts SIGTERM to every server listening in this process.
+    const CHILD: &str = "OPENROTMG_SIGTERM_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "SIGTERM test child: {status}");
+        return;
+    }
     let stop = shutdown_signal().unwrap();
     unsafe { libc::raise(libc::SIGTERM) };
     tokio::time::timeout(Duration::from_secs(5), stop)

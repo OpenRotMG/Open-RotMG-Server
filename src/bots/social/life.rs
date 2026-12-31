@@ -140,7 +140,7 @@ fn health(v: &PlayerView) -> usize {
         .filter(|k| **k == HEALTH)
         .count()
 }
-/// People walk over to a trade; bots stand still for one.
+/// Bots only trade with whoever is beside them; a person may be a few steps off and is walked to.
 fn reach(people: &BTreeSet<i32>, player: i32) -> f32 {
     if people.contains(&player) { 8. } else { 2. }
 }
@@ -151,6 +151,15 @@ fn one_in(v: &PlayerView, player: i32, n: u64) -> bool {
 impl Life {
     fn speaking(&self) -> bool {
         self.line.is_some() || self.outgoing.is_some()
+    }
+    /// A line of this player's just appeared; whatever it asked for may be answered until then.
+    pub(in crate::bots) fn appeared(&mut self, until: u64) {
+        if let Some((_, open)) = &mut self.asked {
+            *open = until;
+        }
+        if let Some(gift) = self.gift.as_mut().filter(|g| !g.requested) {
+            gift.until = gift.until.max(until);
+        }
     }
     fn hush(&mut self) {
         self.line = None;
@@ -165,8 +174,32 @@ impl Life {
             until: v.elapsed_ms + 8000,
         });
     }
+    /// Says yes to an outing.
+    pub(in crate::bots) fn agree(&mut self, v: &PlayerView, host: &str) {
+        if !self.speaking() {
+            self.speak(v, Meaning::Accept, host, false);
+        }
+    }
     pub(super) fn equipment_due(&self, v: &PlayerView) -> bool {
         !self.gift_active() && !self.speaking() && v.elapsed_ms >= self.next_request
+    }
+    /// Whether this player is giving something away, other than an offer to `account` that is still only words.
+    pub(super) fn giving_elsewhere(&self, account: i32) -> bool {
+        self.drop.is_some()
+            || (self.gift.as_ref())
+                .is_some_and(|g| g.account != account || g.requested || g.equipment.is_none())
+    }
+    /// Offers someone the gear they asked for, whatever this player was about to say.
+    pub(in crate::bots) fn give_asked(
+        &mut self,
+        v: &PlayerView,
+        c: &Content,
+        candidate: equipment::Candidate,
+    ) -> Result<()> {
+        self.hush();
+        self.gift = None;
+        self.next_request = v.elapsed_ms;
+        self.offer_equipment(v, c, candidate, false)
     }
     pub(super) fn offer_equipment(
         &mut self,
@@ -190,7 +223,7 @@ impl Life {
             self.drop = Some(candidate);
             return Ok(());
         }
-        let item_name = c.get(u16::try_from(candidate.kind)?)?.name.clone();
+        let item_name = pursuits::market::short_name(candidate.kind, c)?;
         self.speak(v, OfferItem, &candidate.recipient_name, true);
         self.line.as_mut().expect("spoken above").item = Some(item_name.clone());
         self.gift = Some(Gift {
@@ -200,9 +233,14 @@ impl Life {
             giving: true,
             kind: candidate.kind,
             item_name,
+            reach: candidate.requested.map_or(2., |_| equipment::EARSHOT),
+            until: v.elapsed_ms
+                + if candidate.requested.is_some() {
+                    30_000
+                } else {
+                    15_000
+                },
             equipment: Some(candidate),
-            until: v.elapsed_ms + 15000,
-            reach: 2.,
             session: [v.session.world, v.session.player, v.session.character],
             requested: false,
             consent: false,
@@ -216,6 +254,12 @@ impl Life {
         if let Some(gift) = &mut self.gift {
             gift.cancelled = true;
         }
+    }
+    /// Where the other stands, while an agreed gift still has to be brought there.
+    pub(in crate::bots) fn bring_to(&self, v: &PlayerView) -> Option<Pos> {
+        let g = (self.gift.as_ref()).filter(|g| g.consent && g.acceptance.is_none())?;
+        let at = v.objects.iter().find(|p| p.id == g.player)?.position;
+        (at.distance(v.position) >= 1.5).then_some(at)
     }
     pub(in crate::bots) fn gift_active(&self) -> bool {
         self.gift.is_some() || self.drop.is_some()
@@ -553,7 +597,10 @@ impl Life {
                     return Ok(true);
                 }
                 Accept if g.giving && (g.equipment.is_none() || !speaking) => {
-                    g.consent = true;
+                    if !std::mem::replace(&mut g.consent, true) {
+                        // Walking over and the clicks of a person take longer than the offer may have left.
+                        g.until = v.elapsed_ms + 30_000;
+                    }
                     return Ok(true);
                 }
                 _ => {}
@@ -829,7 +876,7 @@ async fn recover_gift_receipt(
                     let named = one_in(&settled, g.account, 3);
                     brain.mind.social.speak(&settled, Thanks, &g.name, named);
                 }
-                tracing::info!(account=settled.session.account,peer=g.account,transaction=%acceptance.transaction,"gift exact transaction receipt applied once");
+                tracing::info!(target: crate::lag_log::OUTCOME, account=settled.session.account, peer=g.account, person=brain.holiday.humans.contains(&g.player), kind=g.kind, giving=g.giving, transaction=%acceptance.transaction, "gift exact transaction receipt applied once");
                 return Ok(false);
             }
         }
@@ -961,7 +1008,7 @@ pub(in crate::bots) async fn life(
         && let Some(text) = brain.mind.social.outgoing.clone()
     {
         if !brain.compose(app, v, composer::Source::Gift, &text).await? {
-            return Ok(brain.composing(composer::Source::Gift).is_some());
+            return Ok(brain.typing());
         }
         let id = v.session.player;
         let revision = v.character.inventory_revision;
@@ -1178,7 +1225,10 @@ pub(in crate::bots) async fn life(
             return cancel_gift(app, brain, v).await;
         }
     }
-    Ok(brain.mind.social.gift.is_some())
+    let walking = brain.plan.owner() == Some(plan::Owner::Gift)
+        && brain.mind.market.trade.is_none()
+        && brain.mind.social.bring_to(v).is_some();
+    Ok(brain.mind.social.gift.is_some() && !walking)
 }
 
 #[cfg(test)]
