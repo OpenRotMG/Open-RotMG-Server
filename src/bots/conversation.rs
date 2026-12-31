@@ -1674,6 +1674,12 @@ mod tests {
                 x: me.x + away,
                 y: me.y,
             };
+            v.player_markers.push(crate::world::view::PlayerMarker {
+                id,
+                account: id,
+                name: name.into(),
+                position: p.position,
+            });
             v.objects.push(p);
         }
         let mut brain = Brain::new(ARCHETYPES[0], &v);
@@ -1695,6 +1701,7 @@ mod tests {
         let jokes = answers(Intent::Talk, Meaning::AnyoneReal);
         assert!(jokes.contains(&joke.as_str()), "{joke}");
         assert!(asks(&mut v, real, true).is_none(), "one joke is enough");
+        v.elapsed_ms += ATTENTION;
         assert!(asks(&mut v, "nice hat", false).is_some());
         v.objects[1].position.x += 6.;
         assert!(asks(&mut v, real, false).is_none(), "nobody reads it");

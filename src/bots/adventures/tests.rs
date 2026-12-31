@@ -266,7 +266,7 @@ fn whoever_asks_why_is_told_the_reason_and_can_still_say_yes_later() {
     );
     let go = hear(&mut brain, &v, &c, &mut society, "ok go");
     assert_eq!(settle(&mut brain, &v, &mut society, go), Intent::Talk);
-    v.elapsed_ms += 60_000;
+    v.elapsed_ms += 180_000;
     assert_eq!(
         (society.partner(RUE, v.elapsed_ms), society.host(RUE)),
         (None, Some(1))
@@ -444,6 +444,16 @@ fn onlooker(account: i32, away: f32, jo: bool) -> (Content, PlayerView, Brain) {
         x: rue.x + away,
         y: rue.y,
     };
+    brain.session = (v.session.world, v.session.player, v.session.character);
+    v.player_markers.push(PlayerMarker {
+        id: 110 - account,
+        account: 10 - account,
+        name: format!("Bot{}", 10 - account),
+        position: Pos {
+            x: rue.x + 100. - away,
+            y: rue.y,
+        },
+    });
     if jo {
         let mut o = quest_tests::fixture().1.objects.remove(0);
         (o.id, o.account, o.name) = (3, Some(60), "Jo".into());
@@ -547,15 +557,6 @@ fn read_from_afar(
 fn far_away(account: i32, away: f32) -> (Content, PlayerView, Brain) {
     let (c, mut v, brain) = onlooker(account, away, false);
     v.objects.clear();
-    v.player_markers.push(PlayerMarker {
-        id: 109 - account + 1,
-        account: 10 - account,
-        name: format!("Bot{}", 10 - account),
-        position: Pos {
-            x: v.position.x + if account == 9 { 40. } else { -40. },
-            y: v.position.y,
-        },
-    });
     (c, v, brain)
 }
 
@@ -568,7 +569,7 @@ fn a_person_alone_in_a_realm_is_answered_by_one_bot_that_stays_reachable() {
         (86_000, "where do i find ppl"),
         (95_000, "its so big here"),
     ];
-    let mut bots = [far_away(1, 57.), far_away(9, 17.)];
+    let mut bots = [far_away(1, 83.), far_away(9, 17.)];
     let taken = read_from_afar("realm", &lines, &mut bots, &mut Society::default());
     for (line, taken) in lines.iter().zip(&taken) {
         let who: Vec<_> = taken.iter().map(|(bot, _)| *bot).collect();
@@ -1051,7 +1052,8 @@ fn a_hurt_partner_gets_a_potion_and_the_enemy_at_their_heels_shot() {
 #[test]
 fn a_visit_to_the_vault_does_not_end_a_talk() {
     let (c, v, mut brain, mut society) = scene();
-    hear(&mut brain, &v, &c, &mut society, "hi");
+    let hi = format!("{} hi", brain.profile.name);
+    hear(&mut brain, &v, &c, &mut society, &hi);
     brain.stop_chatting(v.elapsed_ms);
     let carried = brain.pack();
     society.release(1);
@@ -1065,7 +1067,7 @@ fn a_visit_to_the_vault_does_not_end_a_talk() {
     assert_eq!(society.partner(RUE, v.elapsed_ms), Some(1));
     let request = hear(&mut back, &v, &c, &mut society, "whats up");
     let messages = request.payload["scene"]["messages"].to_string();
-    assert!(messages.contains("Rue: hi"), "{messages}");
+    assert!(messages.contains(&format!("Rue: {hi}")), "{messages}");
     society.talk(RUE, 9, v.elapsed_ms + 90_000);
     let carried = back.pack();
     back.unpack(carried, false, &mut society);
