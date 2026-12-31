@@ -93,14 +93,20 @@ impl Directory {
         Ok(id)
     }
     pub(super) fn sync_realm_portal(&mut self) {
-        for (origin, record) in &self.endgame.realms {
+        for (origin, record) in &mut self.endgame.realms {
             let Some(id) = record.portal else { continue };
             let realm = self.worlds.summary(origin).expect("Realm metadata missing");
+            let behind = Some((record.cycle.remaining.len(), realm.spares));
             let count = realm.occupancy;
             let limit = realm.max_players;
             let open = record.enabled && realm.admission_open;
             let name = format!("{} ({count}/{limit})", NAMES[record.name]);
             let stats = vec![(37, i32::from(open && count < limit))];
+            if record.shown != behind {
+                record.shown = behind;
+                let nexus = self.worlds.get_mut(&-2).expect("Nexus missing");
+                nexus.behind.extend(behind.map(|b| (id, b)));
+            }
             let nexus = self.worlds.summary(&-2).expect("Nexus metadata missing");
             let display = nexus
                 .portal_displays

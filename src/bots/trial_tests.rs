@@ -221,6 +221,79 @@ fn journal_terminals(world: &mut crate::world::World, drain: &crate::world::Drai
     drain.run(world).unwrap();
 }
 
+/// Holds the keys a decision asks for, as the autonomous loop in runtime.rs does.
+fn carry_out(
+    world: &mut crate::world::World,
+    brain: &mut Brain,
+    view: &PlayerView,
+    decision: Decision,
+) {
+    let (scope, player) = (view.session.world, view.session.player);
+    let session = (player, view.session.account, view.session.character);
+    brain.goal = decision.goal;
+    brain.destination = decision.movement;
+    let reaction = brain.profile.reaction;
+    let grid = brain
+        .hazard_movement
+        .take()
+        .or_else(|| brain.navigation.clone())
+        .expect("virtual input navigation missing");
+    let held_distance = combat::held_distance(view, reaction);
+    let walking = decision.journey.is_none();
+    let movement = decision.movement.filter(|_| walking);
+    let aim = decision.aim.filter(|_| walking);
+    let item = decision.item.filter(|_| walking);
+    let preferred_quest = view.quest.filter(|quest| {
+        brain
+            .unreachable
+            .get(quest)
+            .is_none_or(|until| view.time_ms >= *until)
+            && (matches!(brain.goal, Goal::Hunt(id) | Goal::Fight(id) if id == *quest)
+                || view
+                    .inputs
+                    .as_ref()
+                    .is_some_and(|inputs| inputs.preferred_quest == Some(*quest)))
+    });
+    let unreachable_targets = brain.unreachable.clone();
+    let movement = movement
+        .and_then(|goal| held_movement(&grid, world.players[&player].pos, goal, held_distance));
+    let applied = execute_inputs(world, session, movement, aim, item, reaction).and_then(|plan| {
+        let inputs = world
+            .players
+            .get_mut(&player)
+            .expect("controller input owner")
+            .inputs
+            .as_mut()
+            .expect("accepted controller inputs");
+        inputs.preferred_quest = preferred_quest;
+        inputs.unreachable_targets = unreachable_targets;
+        // The live loop commits the inventory change to the store; here it always succeeds.
+        match plan {
+            Some(plan) => {
+                let revision = plan.revision + 1;
+                world.finish_inventory(plan, Ok(revision)).map(|()| true)
+            }
+            None => Ok(false),
+        }
+    });
+    match applied {
+        Ok(true) => {
+            let after = world.player_view(scope, player, world.now).unwrap();
+            brain.mind.events.committed(&after).unwrap();
+        }
+        Ok(false) => brain.mind.events.rejected(),
+        Err(_) => {
+            brain.mind.events.rejected();
+            if let Some(input) = &mut world.players.get_mut(&player).unwrap().inputs {
+                input.release();
+            }
+            if let Some(pos) = brain.destination {
+                brain.blocked.insert(tile(pos), view.tick + 100);
+            }
+        }
+    }
+}
+
 pub(super) fn trial(seed: u64, tier: Tier, profile: Profile) -> Trial {
     trial_until(seed, tier, profile, LIMIT_MS)
 }
@@ -518,69 +591,7 @@ pub(super) fn run(case: Case, profile: Profile, limit_ms: u64) -> Trial {
         }
         *goals.entry(goal_name(&decision.goal)).or_insert(0) += 1;
         last = decision.goal.clone();
-        brain.goal = decision.goal;
-        brain.destination = decision.movement;
-        let reaction = brain.profile.reaction;
-        let grid = brain
-            .hazard_movement
-            .take()
-            .or_else(|| brain.navigation.clone())
-            .expect("virtual input navigation missing");
-        let held_distance = combat::held_distance(&view, reaction);
-        let walking = decision.journey.is_none();
-        let movement = decision.movement.filter(|_| walking);
-        let aim = decision.aim.filter(|_| walking);
-        let item = decision.item.filter(|_| walking);
-        let preferred_quest = view.quest.filter(|quest| {
-            brain
-                .unreachable
-                .get(quest)
-                .is_none_or(|until| view.time_ms >= *until)
-                && (matches!(brain.goal, Goal::Hunt(id) | Goal::Fight(id) if id == *quest)
-                    || view
-                        .inputs
-                        .as_ref()
-                        .is_some_and(|inputs| inputs.preferred_quest == Some(*quest)))
-        });
-        let unreachable_targets = brain.unreachable.clone();
-        let movement = movement
-            .and_then(|goal| held_movement(&grid, world.players[&player].pos, goal, held_distance));
-        let applied = execute_inputs(&mut world, (player, 1, 1), movement, aim, item, reaction)
-            .and_then(|plan| {
-                let inputs = world
-                    .players
-                    .get_mut(&player)
-                    .expect("controller input owner")
-                    .inputs
-                    .as_mut()
-                    .expect("accepted controller inputs");
-                inputs.preferred_quest = preferred_quest;
-                inputs.unreachable_targets = unreachable_targets;
-                // The live loop commits the inventory change to the store; here it always succeeds.
-                match plan {
-                    Some(plan) => {
-                        let revision = plan.revision + 1;
-                        world.finish_inventory(plan, Ok(revision)).map(|()| true)
-                    }
-                    None => Ok(false),
-                }
-            });
-        match applied {
-            Ok(true) => {
-                let after = world.player_view(1, player, world.now).unwrap();
-                brain.mind.events.committed(&after).unwrap();
-            }
-            Ok(false) => brain.mind.events.rejected(),
-            Err(_) => {
-                brain.mind.events.rejected();
-                if let Some(input) = &mut world.players.get_mut(&player).unwrap().inputs {
-                    input.release();
-                }
-                if let Some(pos) = brain.destination {
-                    brain.blocked.insert(tile(pos), view.tick + 100);
-                }
-            }
-        }
+        carry_out(&mut world, &mut brain, &view, decision);
     };
     Trial {
         outcome,
@@ -976,4 +987,81 @@ fn dungeon_matrix() {
     for ((dungeon, class), (cleared, runs)) in tally.into_inner().unwrap() {
         println!("TALLY {dungeon} {class} {cleared}/{runs}");
     }
+}
+
+/// When one hero, alone in a real Realm, falls to a few geared wizards.
+fn hero_falls(kind: u16, heroes_left: usize, wizards: i32, limit_ms: u64) -> Option<u64> {
+    let content = content();
+    let mut directory = crate::world::Directory::prepared(content.clone(), 85, 855, 1).unwrap();
+    let mut world = directory.worlds.remove(&-3).unwrap();
+    world.rng = rand::rngs::StdRng::seed_from_u64(855);
+    let quests: Vec<_> = (world.entities.values())
+        .filter(|e| content.objects[&e.kind].quest)
+        .map(|e| (e.id, e.kind, e.pos))
+        .collect();
+    let hero = quests.iter().find(|q| q.1 == kind);
+    for (id, ..) in quests.iter().filter(|q| hero.is_none_or(|h| h.0 != q.0)) {
+        world.remove_entity(*id);
+    }
+    let site = hero.map_or_else(|| world.summon_event(kind).unwrap(), |q| q.2);
+    let drain = crate::world::Drain::open(&world).unwrap();
+    directory.clock.set_paused(true);
+    let mut bots: Vec<_> = (1..=wizards)
+        .map(|id| {
+            let mut c = character(&content, crate::content::WIZARD, Tier::Geared);
+            (c.id, c.account, c.name, c.items[2]) = (id, id, format!("Trial{id}"), 0xa80);
+            let player = world.enter(c, None).unwrap();
+            let p = world.players.get_mut(&player).unwrap();
+            p.controller = Controller::Autonomous;
+            p.pos = Pos {
+                x: site.x + id as f32 / 4.,
+                y: site.y + 24.,
+            };
+            let view = world.player_view(-3, player, world.now).unwrap();
+            (player, Brain::new(ARCHETYPES[id as usize % 3], &view))
+        })
+        .collect();
+    while world.now < limit_ms {
+        world.heroes_left = Some(heroes_left);
+        world.step();
+        directory
+            .clock
+            .advance(std::time::Duration::from_millis(50));
+        journal_terminals(&mut world, &drain);
+        if !(world.entities.values())
+            .any(|e| crate::quest::hero(e.kind) || crate::quest::final_root(e.kind))
+        {
+            return Some(world.now);
+        }
+        // Whoever leaves for the Nexus or dies is out of the fight.
+        bots.retain_mut(|(player, brain)| {
+            let mut view = world.player_view(-3, *player, world.now).unwrap();
+            view.lifecycle.output = OutputState::Live;
+            if !view.lifecycle.alive || view.lifecycle.death_pending {
+                return false;
+            }
+            if view.lifecycle.busy || view.tick < brain.next_decision {
+                return true;
+            }
+            let decision = brain.decide(&view, &content).unwrap();
+            let stays = !matches!(decision.journey, Some(Journey::Nexus));
+            carry_out(&mut world, brain, &view, decision);
+            stays
+        });
+    }
+    None
+}
+
+#[test]
+#[ignore = "minutes of a real Realm; run with --release"]
+fn a_crowd_finishes_a_last_pentaract_and_ghost_king() {
+    std::thread::scope(|s| {
+        for (kind, wizards, falls) in [(0xd5f, 6, true), (0x928, 5, true), (0x928, 1, true)] {
+            s.spawn(move || {
+                let at = hero_falls(kind, 10, wizards, 400_000);
+                eprintln!("{kind:#x} against {wizards} fell at {at:?} ms");
+                assert_eq!(at.is_some(), falls, "{kind:#x} against {wizards}: {at:?}");
+            });
+        }
+    });
 }

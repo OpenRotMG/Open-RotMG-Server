@@ -810,6 +810,10 @@ const DUNGEON_PORTAL_TICKS: u64 = 60_000 / 50;
 /// Loot bag kinds by item bag_type appearance.
 pub(crate) const LOOT_BAGS: [u16; 5] = [0x500, 0x503, 0x507, 0x508, 0x509];
 pub(crate) const PLAYER_VIEW_RADIUS: f32 = 20.;
+/// Smaller groups get their members killed, so nobody leaves one this size for a hero.
+pub(crate) const TRAIN: usize = 5;
+/// Live: a Realm's last ten heroes stood for hours, and nobody restarts the server on a Realm that close to its end.
+pub(crate) const LAST_HEROES: usize = 10;
 
 #[derive(Clone, Copy, Serialize)]
 pub struct PortalPlan {
@@ -1009,6 +1013,11 @@ pub struct World {
     event_reserves: Vec<realm_events::ReservedEvent>,
     event_waiting: Option<i32>,
     event_choice: Option<u16>,
+    pub(crate) heroes_left: Option<usize>,
+    /// When a train last farmed the Godlands.
+    train_seen: u64,
+    /// In the Nexus: the heroes left behind each Realm entrance, and whether that Realm can spare players.
+    behind: BTreeMap<i32, (usize, bool)>,
     pub(crate) event_rng: rand::rngs::StdRng,
     admission_open: bool,
     #[cfg(test)]
@@ -3501,6 +3510,9 @@ impl World {
             event_reserves: vec![],
             event_waiting: None,
             event_choice: None,
+            heroes_left: None,
+            train_seen: 0,
+            behind: BTreeMap::new(),
             event_rng: world_rng(),
             admission_open: true,
             #[cfg(test)]
@@ -4590,11 +4602,23 @@ impl World {
             .get_key_value(&None)
             .into_iter()
             .chain(levels);
+        // Those few heroes are finished together, the easy ones first.
+        let gathers = inputs.is_some()
+            && level == 20
+            && self.heroes_left.is_some_and(|left| left <= LAST_HEROES);
+        let rank = |e: &Entity| {
+            let there =
+                |p: &&Player| p.controller == Controller::Autonomous && p.pos.distance(e.pos) < 30.;
+            gathers.then(|| {
+                let helpers = self.players.values().filter(there).count();
+                (crate::quest::turn(e.kind), std::cmp::Reverse(helpers))
+            })
+        };
         let mut best: Option<&Entity> = None;
         let mut difference = u32::MAX;
         for (&quest_level, ids) in levels {
             let delta = quest_level.map_or(0, |quest_level| quest_level.abs_diff(level));
-            if delta > difference {
+            if delta > difference && !gathers {
                 break;
             }
             // Equally suitable levels on both sides must compete on distance, not iteration order.
@@ -4604,9 +4628,13 @@ impl World {
                     continue;
                 }
                 if best.is_none_or(|b| {
-                    e.pos
-                        .distance(player.pos)
-                        .total_cmp(&b.pos.distance(player.pos))
+                    rank(e)
+                        .cmp(&rank(b))
+                        .then_with(|| {
+                            e.pos
+                                .distance(player.pos)
+                                .total_cmp(&b.pos.distance(player.pos))
+                        })
                         .then_with(|| e.id.cmp(&b.id))
                         .is_lt()
                 }) {
@@ -4627,6 +4655,13 @@ impl World {
             return Some(preferred.id);
         }
         Some(nearest.id)
+    }
+    /// Whether the Godlands here can do without a few: a train stays whole, or none has formed for so long
+    /// that waiting for one would keep another Realm's last heroes standing.
+    fn spares_players(&self) -> bool {
+        const PATIENCE_MS: u64 = 20 * 60_000;
+        self.now < self.train_seen + 10_000 && self.train_seen > 0
+            || self.now >= self.train_seen + PATIENCE_MS
     }
     /// Delivers to every ready player, bots included, but counts only humans.
     fn broadcast_text(&self, name: &str, text: &str) -> usize {
@@ -7210,6 +7245,18 @@ impl World {
         let started = crate::performance::Measure::start();
         let players_started = crate::performance::Measure::start();
         self.now += 50;
+        if self.now.is_multiple_of(5000) && !self.godland_tiles.is_empty() {
+            let farmers = (self.players.iter())
+                .filter(|(_, p)| {
+                    self.godland_tiles
+                        .contains(&(p.pos.x as i16, p.pos.y as i16))
+                })
+                .map(|(id, p)| (*id, p.pos))
+                .collect();
+            if view::groups(farmers).iter().any(|g| g.len() >= TRAIN) {
+                self.train_seen = self.now;
+            }
+        }
         self.admissions.retain(|_, a| a.expires > self.now);
         self.tick += 1;
         crate::audit::flush_combat(false);

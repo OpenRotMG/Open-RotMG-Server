@@ -117,6 +117,39 @@ pub struct MapInfo {
     pub godland_route: Arc<Vec<Pos>>,
     #[serde(skip)]
     pub godland_tiles: Arc<BTreeSet<(i16, i16)>>,
+    /// How many of Oryx's heroes his Realm taunts say are left; unknown until the first taunt.
+    #[serde(skip)]
+    pub heroes_left: Option<usize>,
+    /// The open Realms as players told each other about them.
+    #[serde(skip)]
+    pub realms: Vec<OpenRealm>,
+}
+#[derive(Clone)]
+pub struct OpenRealm {
+    pub portal: i32,
+    pub position: Pos,
+    pub sign: String,
+    pub heroes_left: usize,
+    /// Whether its Godlands can do without a few players.
+    pub spares: bool,
+}
+/// Players linked hand to hand.
+pub(crate) fn groups(mut left: Vec<(i32, Pos)>) -> Vec<Vec<(i32, Pos)>> {
+    const REACH: f32 = 12.;
+    let mut groups = vec![];
+    while let Some(first) = left.pop() {
+        let mut group = vec![first];
+        let mut linked = 0;
+        while linked < group.len() {
+            let at = group[linked].1;
+            let near;
+            (near, left) = left.into_iter().partition(|q| q.1.distance(at) < REACH);
+            group.extend(near);
+            linked += 1;
+        }
+        groups.push(group);
+    }
+    groups
 }
 #[derive(Default, Serialize)]
 pub struct OwnCharacter {
@@ -496,6 +529,21 @@ impl World {
                 godlands: w.godlands.clone(),
                 godland_route: w.godland_route.clone(),
                 godland_tiles: w.godland_tiles.clone(),
+                heroes_left: w.heroes_left,
+                realms: w
+                    .behind
+                    .iter()
+                    .filter_map(|(&portal, &(heroes_left, spares))| {
+                        let e = w.entities.get(&portal)?;
+                        (e.published && e.extra_stats.contains(&(37, 1))).then(|| OpenRealm {
+                            portal,
+                            position: e.pos,
+                            sign: e.name.clone(),
+                            heroes_left,
+                            spares,
+                        })
+                    })
+                    .collect(),
             },
             character: OwnCharacter {
                 conditions: p.conditions(w.now) | if p.paused { 1 << 20 } else { 0 },

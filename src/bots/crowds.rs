@@ -38,7 +38,7 @@ impl Crowd {
             .filter(|u| (2.5..=12.).contains(&u.x.hypot(u.y)))
     }
     /// Other players this player can locate: the whole minimap for those who read it, otherwise the screen.
-    fn markers<'a>(&self, v: &'a PlayerView) -> impl Iterator<Item = &'a PlayerMarker> {
+    pub fn markers<'a>(&self, v: &'a PlayerView) -> impl Iterator<Item = &'a PlayerMarker> {
         let minimap = self.knows_minimap;
         v.player_markers
             .iter()
@@ -189,7 +189,7 @@ impl Crowd {
             .iter()
             .filter(|p| {
                 // Live: landing within 16 tiles killed level 20s within 2 seconds; Cube God minions reach that far.
-                (20. ..=30.).contains(&p.position.distance(objective))
+                (16. ..=30.).contains(&p.position.distance(objective))
                     && p.position.distance(objective) + 16. < own
                     && self.bands.teleportable(v, p.position)
                     && eligible(p.position)
@@ -203,28 +203,13 @@ impl Crowd {
     /// Godlands crowds linked hand to hand, this player included, biggest first. Equal batches go to the one holding
     /// the lowest id, so every farmer agrees which batch is the train without anyone being made its leader.
     pub fn train(&self, v: &PlayerView) -> Train {
-        let mut left: Vec<_> = self
+        let farmers = self
             .markers(v)
             .filter(|p| bands::in_godlands(v, p.position))
             .map(|p| (p.id, p.position))
             .chain([(v.session.player, v.position)])
             .collect();
-        let mut batches = vec![];
-        while let Some(first) = left.pop() {
-            let mut batch = vec![first];
-            let mut linked = 0;
-            while linked < batch.len() {
-                let at = batch[linked].1;
-                let near;
-                (near, left) = left
-                    .into_iter()
-                    .partition(|q| q.1.distance(at) < CROWD_RANGE);
-                batch.extend(near);
-                linked += 1;
-            }
-            batches.push(batch);
-        }
-        let members = batches
+        let members = crate::world::view::groups(farmers)
             .into_iter()
             .min_by_key(|b| (std::cmp::Reverse(b.len()), b.iter().map(|p| p.0).min()))
             .expect("the player is always in a batch");
