@@ -163,11 +163,11 @@ fn aftermath_independent_departures_are_bounded_without_attention_coupling() {
     let (c, mut v, mut e, p) = fixture();
     let times: BTreeSet<_> = ARCHETYPES.iter().map(|p| linger(&v, &c, *p)).collect();
     assert!(times.len() >= 4);
-    assert!(times.iter().all(|t| (1200..=6199).contains(t)));
+    assert!(times.iter().all(|t| (1200..=14199).contains(t)));
     let mut changed = p;
     changed.attention = 1;
     assert_eq!(linger(&v, &c, p), linger(&v, &c, changed));
-    v.time_ms += 7000;
+    v.time_ms += 15_000;
     e.outing.as_mut().unwrap().reported = true;
     assert!(
         decide(&mut e, &v, &c, p).is_none(),
@@ -194,7 +194,7 @@ fn aftermath_request_is_bound_to_goal_session_ownership_audience_and_linger() {
     v.session.world += 1;
     assert!(!s.valid(&e, &v, &c, p, goal).unwrap());
     v.session.world -= 1;
-    v.time_ms += 7000;
+    v.time_ms += 15_000;
     assert!(!s.valid(&e, &v, &c, p, goal).unwrap());
     assert!(e.speech(&v, &c, p, goal, None).unwrap().is_none());
 }

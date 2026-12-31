@@ -68,13 +68,15 @@ pub(super) async fn incoming(
             }
             Err(error) => {
                 tracing::warn!(account=v.session.account,%error,"market incoming action rejected; no settlement inferred");
-                app.world
+                let ended = app
+                    .world
                     .for_player(id)
-                    .call(move |w| {
-                        w.cancel_trade(id, "Incoming trade availability changed.");
-                        Ok(())
-                    })
+                    .call(move |w| Ok(w.cancel_trade(id, "Incoming trade availability changed.")))
                     .await?;
+                // The trade is going through or has just closed; its outcome is on the way.
+                if !opening && !ended {
+                    return Ok(true);
+                }
                 brain.mind.market.excuse_window();
                 brain.mind.market.end_incoming(v);
                 brain.mind.market.trade = None;
