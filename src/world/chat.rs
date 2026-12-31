@@ -442,7 +442,12 @@ impl Directory {
         }
         tracing::info!(player=id, account, world=%world.name, yell, nexus, recipients, bytes=text.len(), "public chat delivered");
         if world.players[&id].controller == Controller::Human && !yell {
-            tracing::info!(player=id, account, world=%world.name, x=pos.x, y=pos.y, "person said");
+            let bots = (world.players.values())
+                .filter(|p| p.controller != Controller::Human && pos.distance(p.pos) <= 12.)
+                .count();
+            // Whoever gets no answer leaves no other trace.
+            tracing::info!(target: crate::lag_log::OUTCOME, player=id, account, world=%world.name, x=pos.x, y=pos.y,
+                length=text.len(), recipients, bots, "person said");
         }
         Ok(())
     }

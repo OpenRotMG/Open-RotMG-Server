@@ -240,7 +240,7 @@ fn sources(kind: i32) -> Vec<&'static str> {
 /// Ways to answer a plain question about one thing. The model got 1 in 4 of these wrong with the facts before it.
 pub(super) fn answers(
     text: &str,
-    class: u16,
+    class: Option<u16>,
     v: &PlayerView,
     c: &Content,
     market: &Market,
@@ -298,14 +298,16 @@ pub(super) fn answers(
             format!("{} {gear}", users[..users.len().min(2)].join(" n ")),
         ],
         (Ask::Users, Some((_, users))) => vec![users.join(" "), users.join(" n ")],
-        (Ask::Use, Some((_, users))) => {
-            if users.contains(&c.objects[&class].name.to_lowercase()) {
+        (Ask::Use, Some((_, users))) => match class {
+            None => vec![],
+            Some(class) if users.contains(&c.objects[&class].name.to_lowercase()) => {
                 vec!["ye u can".into(), "ya".into()]
-            } else {
+            }
+            Some(_) => {
                 let users = users[..users.len().min(2)].join(" n ");
                 vec![format!("nah its for {users}"), format!("no, {users} only")]
             }
-        }
+        },
         (Ask::What, None) => {
             if let Some((index, amount, seconds)) = boost(o) {
                 let (stat, effect) = STATS[index];
@@ -337,7 +339,7 @@ fn effect(o: &crate::content::Object) -> Option<&'static str> {
 
 fn item(
     kind: i32,
-    (name, class): (&str, u16),
+    (name, class): (&str, Option<u16>),
     v: &PlayerView,
     c: &Content,
     market: &Market,
@@ -351,17 +353,13 @@ fn item(
         format!("drink, +{amount} {stat} for {seconds} seconds, {effect}")
     } else if let Some(word) = slot_word(o.slot_type) {
         let tier = o.tier.map_or("untiered".into(), |t| format!("tier {t}"));
-        let class = c.objects[&class].name.to_lowercase();
         let users = users(o, c);
-        let can = if users.contains(&class) {
-            "can"
-        } else {
-            "can't"
-        };
-        format!(
-            "{tier} {word} for {}; {name} is a {class} and {can} use it",
-            users.join(", ")
-        )
+        let own = class.map_or(String::new(), |class| {
+            let class = c.objects[&class].name.to_lowercase();
+            let can = ["can't", "can"][usize::from(users.contains(&class))];
+            format!("; {name} is a {class} and {can} use it")
+        });
+        format!("{tier} {word} for {}{own}", users.join(", "))
     } else {
         "single-use item".into()
     };
@@ -389,7 +387,7 @@ fn dungeon(portal: u16, name: &str, c: &Content) -> Result<String> {
 /// At most two facts about what the newest `lines` name, and a warning when the last one asks about nothing known.
 pub(super) fn facts<'a>(
     lines: impl Iterator<Item = &'a str>,
-    speaker: (&str, u16),
+    speaker: (&str, Option<u16>),
     v: &PlayerView,
     c: &Content,
     market: &Market,
@@ -432,7 +430,7 @@ mod tests {
     fn told(lines: &[&str]) -> String {
         let (c, mut v) = quest_tests::fixture();
         v.character.items[4] = 2771;
-        let milo = ("Milo", crate::content::WIZARD);
+        let milo = ("Milo", Some(crate::content::WIZARD));
         facts(lines.iter().copied(), milo, &v, &c, &Market::default()).unwrap()
     }
 
@@ -496,7 +494,7 @@ mod tests {
         v.character.items[4] = 2771;
         let says = |text: &str| {
             let market = Market::default();
-            answers(text, crate::content::WIZARD, &v, &c, &market).unwrap()
+            answers(text, Some(crate::content::WIZARD), &v, &c, &market).unwrap()
         };
         for (question, answer) in [
             ("what is dhide", "drake hide armor, t9 leather armor"),

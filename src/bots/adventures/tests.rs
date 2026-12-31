@@ -266,7 +266,7 @@ fn whoever_asks_why_is_told_the_reason_and_can_still_say_yes_later() {
     );
     let go = hear(&mut brain, &v, &c, &mut society, "ok go");
     assert_eq!(settle(&mut brain, &v, &mut society, go), Intent::Talk);
-    v.elapsed_ms += 60_000;
+    v.elapsed_ms += 180_000;
     assert_eq!(
         (society.partner(RUE, v.elapsed_ms), society.host(RUE)),
         (None, Some(1))
@@ -444,6 +444,16 @@ fn onlooker(account: i32, away: f32, jo: bool) -> (Content, PlayerView, Brain) {
         x: rue.x + away,
         y: rue.y,
     };
+    brain.session = (v.session.world, v.session.player, v.session.character);
+    v.player_markers.push(PlayerMarker {
+        id: 110 - account,
+        account: 10 - account,
+        name: format!("Bot{}", 10 - account),
+        position: Pos {
+            x: rue.x + 100. - away,
+            y: rue.y,
+        },
+    });
     if jo {
         let mut o = quest_tests::fixture().1.objects.remove(0);
         (o.id, o.account, o.name) = (3, Some(60), "Jo".into());
@@ -486,8 +496,145 @@ fn a_question_to_everyone_gets_one_answer_from_the_nearest_unless_a_person_gives
         .collect::<BTreeSet<_>>();
     assert_eq!(names, ["Jo", "Rue"].into(), "two questions, not an answer");
     for talk in ["did u do the homework", "wanna play together", "u coming?"] {
-        let taken = everyone_hears(talk, None, &mut bots(true));
+        let taken = everyone_hears(talk, Some("sure"), &mut bots(true));
         assert!(taken.iter().all(Option::is_none), "Rue meant Jo: {talk}");
+        let taken = everyone_hears(talk, None, &mut bots(true));
+        let answers = taken.iter().flatten().count();
+        assert_eq!(answers, 1, "Jo says nothing: {talk}");
+    }
+}
+
+/// Live, Dec 31 2026: a newcomer typed "cry" beside a crystal with twenty bots around, the nearest 5.8 tiles away.
+#[test]
+fn a_word_typed_into_a_crowd_gets_one_answer() {
+    for word in ["cry", "hello", "lol"] {
+        let mut bots = [onlooker(1, 7., false), onlooker(9, 5.8, false)];
+        let taken = everyone_hears(word, None, &mut bots);
+        assert!(taken[0].is_none(), "{word}");
+        let (at, _) = taken[1].as_ref().expect(word);
+        assert!(*at < 2000, "{word} after {at} ms");
+    }
+}
+
+/// Rue's lines in a world everyone reads, and which bot takes up each. Everything taken up is answered at once.
+fn read_from_afar(
+    template: &str,
+    lines: &[(u64, &str)],
+    bots: &mut [(Content, PlayerView, Brain)],
+    society: &mut Society,
+) -> Vec<Vec<(i32, dialogue::Request)>> {
+    let mut taken: Vec<_> = lines.iter().map(|_| vec![]).collect();
+    for (_, v, brain) in bots.iter_mut() {
+        v.map.template = Some(template.into());
+        brain.mind.market.people = [2].into();
+        society.actors.insert(v.session.account);
+    }
+    let end = lines.last().unwrap().0 + 10_000;
+    for ms in (0..end).step_by(100) {
+        let said = lines.iter().rposition(|(at, _)| *at <= ms);
+        for (c, v, brain) in bots.iter_mut() {
+            let mut requests = vec![];
+            for (_, line) in lines.iter().filter(|(at, _)| *at == ms) {
+                let mut out = wire::Writer::new();
+                out.utf("Rue").i32(2).i32(0).u8(5).utf("");
+                out.utf(line).utf("");
+                let packet = Packet {
+                    id: wire::TEXT,
+                    body: out.0,
+                };
+                requests.extend(brain.dialogue_request(&packet, v, c, society).unwrap());
+            }
+            v.elapsed_ms += 100;
+            requests.extend(brain.answer_everyone(v, c, society).unwrap());
+            for request in requests {
+                taken[said.unwrap()].push((v.session.account, request));
+            }
+        }
+    }
+    taken
+}
+/// A bot that reads Rue from `away` tiles and sees nobody.
+fn far_away(account: i32, away: f32) -> (Content, PlayerView, Brain) {
+    let (c, mut v, brain) = onlooker(account, away, false);
+    v.objects.clear();
+    (c, v, brain)
+}
+
+/// Live, Dec 31 2026: her five other lines were read by fifty players and answered by none, the nearest 17 to 90 tiles off.
+#[test]
+fn a_person_alone_in_a_realm_is_answered_by_one_bot_that_stays_reachable() {
+    let lines = [
+        (0, "hello"),
+        (72_000, "is this thing on"),
+        (86_000, "where do i find ppl"),
+        (95_000, "its so big here"),
+    ];
+    let mut bots = [far_away(1, 83.), far_away(9, 17.)];
+    let taken = read_from_afar("realm", &lines, &mut bots, &mut Society::default());
+    for (line, taken) in lines.iter().zip(&taken) {
+        let who: Vec<_> = taken.iter().map(|(bot, _)| *bot).collect();
+        assert_eq!(who, [9], "{line:?}");
+    }
+    let last = &taken[3][0].1.payload["scene"]["messages"];
+    assert!(last.to_string().contains("where do i find ppl"), "{last}");
+    let taken = read_from_afar("nexus", &lines, &mut bots, &mut Society::default());
+    assert!(taken.iter().all(Vec::is_empty), "nobody reads it there");
+}
+
+#[test]
+fn whoever_asks_for_help_from_afar_is_teleported_to() {
+    let mut bots = [far_away(9, 57.)];
+    let mut society = Society::default();
+    let mut taken = read_from_afar("realm", &[(0, "come")], &mut bots, &mut society);
+    let (_, mut request) = taken[0].pop().expect("somebody reads it");
+    let [(c, v, brain)] = &mut bots;
+    let mut reply = request.answer.take().expect("a plain command");
+    assert_eq!(reply.intent, Intent::Follow);
+    dialogue::act(&mut society, brain, &mut request, &mut reply, v).unwrap();
+    brain.group = society.group(9, v.elapsed_ms);
+    assert_eq!(brain.guest(), Some(RUE));
+    let journey = (0..60).find_map(|_| {
+        v.tick += 5;
+        v.time_ms += 250;
+        v.elapsed_ms += 250;
+        brain.escort(v);
+        brain.decide(v, c).unwrap().journey
+    });
+    assert!(matches!(journey, Some(Journey::Regroup(2))), "{journey:?}");
+}
+
+#[test]
+fn whoever_was_ignored_twice_gets_an_answer() {
+    for lines in 1..=4 {
+        let mut society = Society::default();
+        (0..lines).for_each(|_| society.heard_from(RUE));
+        for mut bots in [[onlooker(9, 4., false)], [far_away(9, 40.)]] {
+            society.release(9);
+            let taken = read_from_afar("realm", &[(0, "hm")], &mut bots, &mut society);
+            let choices = taken[0][0].1.payload["allowed_intents"].to_string();
+            assert_eq!(choices.contains("silent"), lines < 3, "{lines}: {choices}");
+        }
+        society.answered(RUE);
+        assert!(!society.ignored(RUE));
+    }
+}
+
+/// Live, Dec 31 2026: a newcomer with 114 health was told "medusa who u want talk about her".
+#[test]
+fn talk_among_others_is_only_mentioned_to_who_reacts_to_it() {
+    for (line, about) in [
+        ("help", false),
+        ("hello", false),
+        ("lol why", true),
+        ("wheres medusa", true),
+    ] {
+        let mut bots = [onlooker(9, 4., false)];
+        let (_, v, brain) = &mut bots[0];
+        let gnosis = "Gnosis: medusa can we talk about this";
+        (brain.overheard).push_back((v.elapsed_ms, 77, gnosis.into()));
+        let taken = everyone_hears(line, None, &mut bots);
+        let scene = taken[0].as_ref().expect(line).1.payload["scene"].to_string();
+        assert_eq!(scene.contains("can we talk"), about, "{line}: {scene}");
     }
 }
 
@@ -905,7 +1052,8 @@ fn a_hurt_partner_gets_a_potion_and_the_enemy_at_their_heels_shot() {
 #[test]
 fn a_visit_to_the_vault_does_not_end_a_talk() {
     let (c, v, mut brain, mut society) = scene();
-    hear(&mut brain, &v, &c, &mut society, "hi");
+    let hi = format!("{} hi", brain.profile.name);
+    hear(&mut brain, &v, &c, &mut society, &hi);
     brain.stop_chatting(v.elapsed_ms);
     let carried = brain.pack();
     society.release(1);
@@ -919,7 +1067,7 @@ fn a_visit_to_the_vault_does_not_end_a_talk() {
     assert_eq!(society.partner(RUE, v.elapsed_ms), Some(1));
     let request = hear(&mut back, &v, &c, &mut society, "whats up");
     let messages = request.payload["scene"]["messages"].to_string();
-    assert!(messages.contains("Rue: hi"), "{messages}");
+    assert!(messages.contains(&format!("Rue: {hi}")), "{messages}");
     society.talk(RUE, 9, v.elapsed_ms + 90_000);
     let carried = back.pack();
     back.unpack(carried, false, &mut society);
