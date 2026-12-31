@@ -93,6 +93,8 @@ pub(super) struct Calls {
     pub(super) guest: Option<i32>,
     /// The world where someone called the train, and until when that is enough.
     train: Option<(i32, u64)>,
+    /// The callers so far who are people.
+    people: BTreeSet<i32>,
     pub(super) last: Option<serde_json::Value>,
     /// What this player made of people's calls, until the others hear of it: whose call, for what, and the answer.
     answers: Vec<(i32, &'static str, refusals::Answer)>,
@@ -112,16 +114,28 @@ impl Calls {
         self.last = Some(serde_json::json!({"actor":actor,"world":v.session.world,
             "observed_ms":v.elapsed_ms,"activity":format!("{activity:?}"),
             "status":status,"reason":reason,"motive":motive}));
-        tracing::info!(
-            account = v.session.account,
-            actor,
-            world = v.session.world,
-            ?activity,
-            status,
-            reason,
-            motive,
-            "public activity call decision"
-        );
+        macro_rules! decided {
+            ($target:expr) => {
+                tracing::info!(
+                    target: $target,
+                    account = v.session.account,
+                    actor,
+                    person = self.people.contains(&actor),
+                    world = v.session.world,
+                    ?activity,
+                    status,
+                    reason,
+                    motive,
+                    "public activity call decision"
+                )
+            };
+        }
+        // Train calls are four times as many.
+        if matches!(activity, Activity::Dungeon(_)) {
+            decided!(crate::lag_log::OUTCOME)
+        } else {
+            decided!(module_path!())
+        }
     }
     pub(super) fn observe(&mut self, v: &PlayerView) {
         self.seen
@@ -264,7 +278,7 @@ impl Brain {
         }
         match v.player_markers.iter().find(|m| m.id == guest) {
             None => self.enter_now(v, "guest_left"),
-            Some(m) if m.position.distance(v.position) <= 4. => {
+            Some(m) if m.position.distance(v.position) <= crowds::FOLLOW_REACH => {
                 self.enter_now(v, "guest_arrived");
                 self.remark(v, &["go", "lets go", "k go"]);
             }
@@ -531,6 +545,9 @@ impl Brain {
         {
             return Ok(());
         }
+        if person {
+            self.calls.people.insert(actor);
+        }
         if activity == Activity::Gods && recipient.is_empty() {
             self.calls.train = Some((v.session.world, v.elapsed_ms + TRAIN_QUIET_MS));
         }
@@ -571,12 +588,21 @@ impl Brain {
         let together = self.guest() == Some(account);
         let afar = |at: Pos| at.distance(v.position) > 12. && !self.dares(v, c, Some(portal), at);
         // A partner comes along whether or not there is anything in it for them.
-        let reason = if !together && self.call_motive(v, c, activity)?.is_none() {
+        let bound = self.bound(v, account, society);
+        let unfit = progression::unfit(v, c, portal);
+        let template = v.map.template.as_deref();
+        let reason = if bound.is_some() {
+            Some("occupied")
+        } else if unfit.is_some() {
+            Some("unfit")
+        } else if !together && self.call_motive(v, c, activity)?.is_none() {
             Some("no_potion_need")
         } else if !together && !room {
             Some("no_reward_space")
         } else if at.is_some_and(afar) {
             Some("unsafe_realm_destination")
+        } else if at.is_none() || !matches!(template, Some("realm" | "nexus")) {
+            Some("elsewhere")
         } else {
             None
         };
@@ -584,10 +610,9 @@ impl Brain {
             Some(reason) => self.call_excuse(v, c, activity, reason)?,
             None => None,
         };
-        let template = v.map.template.as_deref();
-        let lines = if let Some(why) = self.bound(v, account, society) {
+        let lines = if let Some(why) = bound {
             vec![why.to_owned()]
-        } else if let Some(why) = progression::unfit(v, c, portal) {
+        } else if let Some(why) = unfit {
             // Said now, so not once more when they stand at it.
             self.escort.refuse(v, portal);
             let wait = if together { ", ill wait here" } else { "" };
@@ -626,11 +651,12 @@ impl Brain {
         let answer = lines.into_iter().choose(&mut self.rng);
         let answer = answer.context("no answer to a person who asked")?;
         tracing::info!(
+            target: crate::lag_log::OUTCOME,
             account = v.session.account,
             person = account,
             portal,
             reason,
-            answer,
+            length = answer.len(),
             "bot asked along to a dungeon"
         );
         Ok(answer)

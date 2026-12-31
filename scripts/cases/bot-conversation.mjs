@@ -94,11 +94,11 @@ export async function run(game){
       meeting=(await act('0-approach-'+i,game,[{keys,duration_ms:Math.round(Math.hypot(dx,dy)*95)},idle(400)])).at(-1);
     }
     game.check('the player walks up to the bot',apart(meeting.bot,meeting.player)<8);
-    await act('0-joke',game,[say(joke),idle(5500)]);
-    await act('0-retort',game,[say(retort),idle(5500)]);
+    await act('0-joke',game,[say(joke),idle(9000)]);await act('0-joke-on',game,[idle(4000)]);
+    await act('0-retort',game,[say(retort),idle(9000)]);await act('0-retort-on',game,[idle(4000)]);
     if(after)game.check('the second line reaches the provider with the whole exchange',asked.some(a=>a.line===retort&&a.content.includes(`: ${joke}\n${bot}: 2\n`)&&a.content.includes(`: ${retort}`))&&trace.said.some(s=>s.text.toLowerCase()==='whered u get those pants'));
     else game.check('BEFORE: the retort gets no answer',requests(retort)===0);
-    await act('1-wait',game,[say(wait),idle(5500)]);
+    await act('1-wait',game,[say(wait),idle(9000)]);await act('1-wait-on',game,[idle(4000)]);
     const held=await act('1-holds',game,[idle(6000)]);
     game.check('the bot answers the request to wait',requests(wait)===(after?0:1)&&trace.said.some(s=>s.step.startsWith('1-')));
     game.check('the bot stands still for six seconds after agreeing to wait',moved(held)<.5);

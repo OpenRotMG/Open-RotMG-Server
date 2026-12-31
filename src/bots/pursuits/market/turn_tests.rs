@@ -203,10 +203,10 @@ fn an_offer_that_is_too_low_gets_the_price_and_a_yes_to_it_the_goods() {
         // Before the repair the bot was off to a Realm four seconds after naming its price.
         let seat = market.seat.take();
         assert_eq!(market.awaits_answer(v), answer.is_some());
+        market.outgoing = None;
         v.elapsed_ms += 20_000;
         assert!(!market.awaits_answer(v), "but not for ever");
         market.seat = seat;
-        market.outgoing = None;
         let yes = if stored == MAGUS { "k 2 spd" } else { "k deal" };
         market.receive(&peer_said(yes), v, c, None).unwrap();
         wait(&mut crowd, &mut society, 5);
@@ -451,4 +451,351 @@ fn several_offers_at_once_each_get_one_bot_even_out_of_earshot_of_the_next() {
         .unwrap();
     wait(&mut crowd, &mut society, 5);
     assert_eq!(told(&crowd)[2], None, "the same offer in other words");
+}
+
+#[test]
+fn whoever_advertised_without_a_price_names_one_when_asked_and_a_yes_closes_the_deal() {
+    let ad = |m: &mut Market, kind, at| {
+        let speed = Goods {
+            kind: SPEED,
+            quantity: 1,
+        };
+        m.last_queued_ad = Some(([Goods { kind, quantity: 1 }, speed], at));
+    };
+    for (question, asked) in [
+        ("how much?", 1),
+        ("price?", 1),
+        ("for??", 1),
+        ("how much for dhide", 0),
+        ("hm for the t9 leather armor?", 0),
+    ] {
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., DHIDE, -1), trader(12, 6., MAGUS, -1)];
+        for (_, v, _) in &mut crowd {
+            v.elapsed_ms = 100_000;
+        }
+        ad(&mut crowd[0].2, DHIDE, 80_000);
+        ad(&mut crowd[1].2, MAGUS, 97_000);
+        hear(&mut crowd, &mut society, question, 10);
+        let said = told(&crowd);
+        let line = said[asked]
+            .unwrap_or_else(|| panic!("{question}: {said:?}"))
+            .to_owned();
+        assert_eq!(said[1 - asked], None, "{question}: one bot answers");
+        let item = ["dhide", "magus"][asked];
+        assert!(line.starts_with(&format!("price 1 {item} for ")), "{line}");
+        crowd[asked].2.outgoing = None;
+        hear(&mut crowd, &mut society, "k", 5);
+        let deal = line.replace("price", "deal");
+        assert_eq!(told(&crowd)[asked], Some(deal.as_str()), "{question}");
+        assert!(crowd[asked].2.incoming.is_some(), "the window opens");
+    }
+    let (c, ..) = trader(1, 1., -1, -1);
+    for talk in [
+        "how much is dhide",
+        "hm",
+        "for real",
+        "how much longer",
+        "priceless",
+    ] {
+        assert_eq!(price_question(talk, &c), None, "{talk}");
+    }
+}
+
+/// Daniel's robe offer in the other words players used for it.
+#[test]
+fn a_robe_is_understood_by_tier_name_and_nickname() {
+    for line in [
+        "b> t10 robe 1 spd",
+        "B>ROBE T10 (1SPD)",
+        "buying magus with 1 spd @Peer",
+        "wtb robe of the shadow magus for 1 speed!!",
+        "buying t10 robe and dsphere 1 spd each",
+    ] {
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., -1, MAGUS)];
+        hear(&mut crowd, &mut society, line, 5);
+        assert_eq!(told(&crowd), [Some("nty wts 1 magus for 2 spd")], "{line}");
+        crowd[0].2.outgoing = None;
+        hear(&mut crowd, &mut society, "k 2 spd", 5);
+        assert_eq!(
+            told(&crowd),
+            [Some("brb vault 1 magus for 2 spd")],
+            "{line}"
+        );
+    }
+}
+
+/// Two traders advertise; Peer answers one of the ads the way people talk.
+#[test]
+fn an_ad_is_taken_up_in_ordinary_words() {
+    let two = Goods {
+        kind: SPEED,
+        quantity: 2,
+    };
+    for (line, expected) in [
+        ("ill take it", "deal 1 magus for 2 spd"),
+        ("ill take it for 2", "deal 1 magus for 2 spd"),
+        ("deal", "deal 1 magus for 2 spd"),
+        ("k ill buy ur robe", ""),
+        ("ill buy the magus", "deal 1 magus for 2 spd"),
+        ("i got 2 spd", "deal 1 magus for 2 spd"),
+        ("ill give u 2 spd for magus", "deal 1 magus for 2 spd"),
+        // The honest no: a price of its own, not a shrug.
+        ("ill give u 1 spd for magus", "nty wts 1 magus for 2 spd"),
+        ("i got 2 def", ""),
+        ("ill take a break", ""),
+    ] {
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., DHIDE, -1), trader(12, 6., MAGUS, -1)];
+        for (_, v, _) in &mut crowd {
+            v.elapsed_ms = 100_000;
+        }
+        let ad = |kind, at| {
+            let speed = Goods {
+                kind: SPEED,
+                quantity: 1,
+            };
+            Some(([Goods { kind, quantity: 1 }, speed], at))
+        };
+        crowd[0].2.last_queued_ad = ad(DHIDE, 80_000);
+        crowd[1].2.last_queued_ad = ad(MAGUS, 97_000);
+        crowd[1].2.last_queued_ad.as_mut().unwrap().0[1] = two.clone();
+        hear(&mut crowd, &mut society, line, 10);
+        let said = told(&crowd);
+        assert_eq!(said[0], None, "{line}");
+        assert_eq!(said[1].unwrap_or_default(), expected, "{line}");
+        assert_eq!(crowd[1].2.incoming.is_some(), expected.starts_with("deal"));
+    }
+}
+
+#[test]
+fn someone_can_pick_any_item_from_a_list_and_a_window_without_a_word_gets_the_first() {
+    const RED_AGENT: i32 = 2649;
+    let speed = Goods {
+        kind: SPEED,
+        quantity: 1,
+    };
+    for (line, item) in [
+        ("red agent", "red agent"),
+        ("the t4 cloak", "red agent"),
+        ("ill take the red agent", "red agent"),
+        ("ill take the dhide", "dhide"),
+        ("ill take it", "dhide"),
+    ] {
+        let mut crowd = [trader(11, 1., DHIDE, -1)];
+        let (c, v, market) = &mut crowd[0];
+        v.elapsed_ms = 100_000;
+        v.character.items[5] = RED_AGENT;
+        let offer = [goods("dhide", c), speed.clone()];
+        market.quote = Some(offer.clone());
+        market.last_queued_ad = Some((offer.clone(), 97_000));
+        assert_eq!(market.also(v, c, None).unwrap(), [goods("red agent", c)]);
+        let mut silent = market.clone();
+        silent.incoming_request("Peer".into(), v);
+        assert_eq!(silent.incoming.unwrap().quote, Some(offer));
+        hear(&mut crowd, &mut Society::default(), line, 5);
+        let deal = format!("deal 1 {item} for 1 spd");
+        assert_eq!(told(&crowd), [Some(deal.as_str())], "{line}");
+        let window = crowd[0].2.incoming.as_ref().unwrap();
+        assert_eq!(window.quote.as_ref().unwrap()[0], goods(item, &crowd[0].0));
+    }
+}
+
+#[test]
+fn a_repeated_offer_is_answered_once_a_minute_unless_the_answer_changes() {
+    let mut society = Society::default();
+    let mut crowd = [trader(11, 1., -1, MOON_ROBE)];
+    let mut heard = |crowd: &mut [(Content, PlayerView, Market); 1], line, seconds| {
+        hear(crowd, &mut society, line, seconds);
+        crowd[0].2.outgoing.take().map(|m| m.text)
+    };
+    let price = Some("nty wts 1 moon robe for 3 spd".to_owned());
+    assert_eq!(heard(&mut crowd, ROBE, 12), price);
+    for seconds in [10, 12, 16] {
+        assert_eq!(
+            heard(&mut crowd, ROBE, seconds),
+            None,
+            "they know the price"
+        );
+    }
+    let cheaper = Some("nty wts 1 magus for 2 spd".to_owned());
+    crowd[0].1.character.items[4] = MAGUS;
+    assert_eq!(heard(&mut crowd, ROBE, 6), cheaper, "it has a t10 now");
+    let other = heard(&mut crowd, "buy t11 robe 1 spd", 6);
+    assert_eq!(other, price, "another offer gets its own answer");
+    assert_eq!(heard(&mut crowd, ROBE, 60), None);
+    assert_eq!(heard(&mut crowd, ROBE, 6), cheaper, "a minute later");
+
+    let mut crowd = [trader(12, 1., -1, MAGUS)];
+    assert_eq!(heard(&mut crowd, "wtb t10 robe for 1 spd", 45), cheaper);
+    assert_eq!(heard(&mut crowd, "wtb t10 robe for 1 spd", 5), None);
+    let seat = crowd[0].2.seat.take();
+    assert!(crowd[0].2.awaits_answer(&crowd[0].1), "it stays for them");
+    crowd[0].2.seat = seat;
+    assert_eq!(heard(&mut crowd, "lol", 20), None);
+    let fetch = Some("brb vault 1 magus for 2 spd".to_owned());
+    assert_eq!(
+        heard(&mut crowd, "k 2 spd", 5),
+        fetch,
+        "the price still stands"
+    );
+}
+
+#[test]
+fn a_closed_window_comes_back_when_the_offer_is_repeated_later_but_not_at_once() {
+    let mut society = Society::default();
+    let mut crowd = [trader(11, 1., DHIDE, -1)];
+    let line = "wtb dhide for 1 spd";
+    hear(&mut crowd, &mut society, line, 6);
+    assert!(crowd[0].2.incoming.is_some());
+    (crowd[0].2.incoming, crowd[0].2.outgoing) = (None, None);
+    hear(&mut crowd, &mut society, line, 14);
+    assert!(crowd[0].2.incoming.is_none(), "they just closed it");
+    hear(&mut crowd, &mut society, line, 6);
+    assert!(crowd[0].2.incoming.is_some());
+}
+
+#[test]
+fn half_the_bots_haggle_aloud_once_and_all_answer_people_in_private() {
+    let mut society = Society::default();
+    let (c, mut v, mut market) = trader(11, 1., DHIDE, -1);
+    market.seat = None;
+    market.people.clear();
+    let ad = peer_said("wtb dhide");
+    let channel = |market: &Market, v: &PlayerView| {
+        let mut market = market.clone();
+        market.receive(&ad, v, &c, None).unwrap();
+        market.outgoing.expect("its own terms").channel
+    };
+    let told = Channel::Tell("Peer".into());
+    assert_eq!(channel(&market, &v), told, "the server just started");
+    v.elapsed_ms = 60_000;
+    let mut quiet = market.clone();
+    quiet.name = "T12".into();
+    assert_eq!(channel(&quiet, &v), told, "this one only writes");
+    market.receive(&ad, &v, &c, None).unwrap();
+    let counter = market.outgoing.clone().expect("its own terms");
+    assert_eq!(counter.channel, Channel::Local);
+    assert!(market.message_current(&counter, &v, &c, None).unwrap());
+    assert!(market.advertised(&v).is_none(), "not yet said");
+    v.objects[0].position.x += 15.;
+    assert!(!market.message_current(&counter, &v, &c, None).unwrap());
+    v.objects[0].position.x -= 15.;
+    market.said_reply(&counter, v.elapsed_ms);
+    let price = market.advertised(&v).expect("a price said aloud").0.clone();
+    // Client, Dec 30 2026: "buying dhide" got "NO THX DHIDE FOR 1 SPD", with nothing to refuse.
+    assert_eq!(counter.text, format!("offer {}", terms(&price, &c)));
+
+    market.outgoing = None;
+    v.elapsed_ms += 30_000;
+    market.receive(&ad, &v, &c, None).unwrap();
+    let again = market.outgoing.take().expect("the buyer still hears it");
+    assert_eq!(again.channel, told, "once aloud");
+
+    let mut crowd = [trader(11, 1., DHIDE, -1)];
+    hear(&mut crowd, &mut society, "wtb dhide", 10);
+    let private = crowd[0].2.outgoing.as_ref().expect("a person is answered");
+    assert_eq!(private.channel, told);
+}
+fn terms(q: &[Goods; 2], c: &Content) -> String {
+    let [give, want] = q.each_ref().map(|g| goods_text(g, c).unwrap());
+    format!("{give} for {want}")
+}
+
+#[test]
+fn a_person_can_take_a_price_the_bots_said_to_each_other() {
+    let price = |quantity| Goods {
+        kind: SPEED,
+        quantity,
+    };
+    let quote = || {
+        let dhide = Goods {
+            kind: DHIDE,
+            quantity: 1,
+        };
+        [dhide, price(1)]
+    };
+    for (line, deal) in [
+        ("ill take it", true),
+        ("I'll take it for 1 spd!", true),
+        ("ok ill take that for 1", true),
+        ("take it", false),
+        ("ill take a break", false),
+    ] {
+        let mut society = Society::default();
+        let mut crowd = [trader(11, 1., DHIDE, -1), trader(12, 1., DHIDE, -1)];
+        for (_, v, _) in &mut crowd {
+            v.elapsed_ms = 100_000;
+        }
+        crowd[1].2.last_queued_ad = Some((quote(), 95_000));
+        hear(&mut crowd, &mut society, line, 10);
+        let answer = deal.then_some("deal 1 dhide for 1 spd");
+        assert_eq!(told(&crowd), [None, answer], "{line}");
+    }
+
+    // Client run, Dec 30 2026: the bot whose "buying dhide" the seller had answered took "ill take it" for itself.
+    let bought = || {
+        let [dhide, speed] = quote();
+        [speed, dhide]
+    };
+    for (line, sold, asked) in [
+        ("ill take it", true, None),
+        ("ill take it", false, None),
+        ("i got a dhide", false, Some("deal 1 spd for 1 dhide")),
+    ] {
+        let mut crowd = [trader(11, 1., SPEED, -1), trader(12, 1., DHIDE, -1)];
+        for (_, v, _) in &mut crowd {
+            v.elapsed_ms = 100_000;
+            v.character.items[2] = -1;
+        }
+        crowd[0].2.last_queued_ad = Some((bought(), 99_000));
+        crowd[1].2.last_queued_ad = sold.then(|| (quote(), 95_000));
+        hear(&mut crowd, &mut Society::default(), line, 10);
+        let seller = sold.then_some("deal 1 dhide for 1 spd");
+        assert_eq!(told(&crowd), [asked, seller], "{line}");
+    }
+
+    let mut society = Society::default();
+    let mut crowd = [trader(12, 1., DHIDE, -1)];
+    let (_, v, market) = &mut crowd[0];
+    market.last_queued_ad = Some((quote(), v.elapsed_ms));
+    market.incoming = Some(Incoming::outbound(v, 7, 3, "Other".into(), quote()));
+    hear(&mut crowd, &mut society, "ill take it", 10);
+    assert_eq!(told(&crowd), [Some("no: sry already trading")]);
+}
+
+/// Client, Dec 30 2026: "DONT GOT MAGUS" from the next bot while the seller was handing the robe over.
+#[test]
+fn nobody_else_steps_in_while_someone_repeats_an_offer() {
+    let mut society = Society::default();
+    let mut crowd = [trader(11, 1., -1, MOON_ROBE), trader(12, 6., -1, MOON_ROBE)];
+    // The second one hears it only once the first has named its price.
+    hear(&mut crowd[..1], &mut society, ROBE, 5);
+    assert!(crowd[0].2.outgoing.take().is_some());
+    crowd[1].1.elapsed_ms = crowd[0].1.elapsed_ms;
+    for repeat in 0..12 {
+        hear(&mut crowd, &mut society, ROBE, 10);
+        crowd[0].2.outgoing = None;
+        assert_eq!(told(&crowd)[1], None, "after {repeat} repeats");
+    }
+}
+
+#[test]
+fn a_better_price_shouted_after_a_trade_is_regretted_once() {
+    for (ad, regrets) in [
+        ("buying dhide for 2 spd", true),
+        ("buying dhide for 1 spd", false),
+        ("buying dhide", false),
+        ("selling dhide 1 spd", false),
+    ] {
+        let (c, v, mut market) = trader(12, 1., DHIDE, -1);
+        let [dhide, speed] = [DHIDE, SPEED].map(|kind| Goods { kind, quantity: 1 });
+        market.sold.0 = Some(([dhide, speed], v.elapsed_ms));
+        for again in [false, true] {
+            market.receive(&peer_said(ad), &v, &c, None).unwrap();
+            let told = market.regret.take();
+            assert_eq!(told.is_some(), regrets && !again, "{ad}: {told:?}");
+        }
+    }
 }

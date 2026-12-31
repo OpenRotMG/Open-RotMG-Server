@@ -767,11 +767,12 @@ fn can_finish(brain: &Brain, v: &PlayerView) -> bool {
     !v.lifecycle.busy
         && !brain.mind.social.gift_active()
         && !brain.mind.market.engaged()
+        && !brain.awaits_answer(v)
         && brain.agreement.is_none()
         && (brain.companion.is_none() || brain.invitation_until <= v.time_ms)
         && brain
             .offered
             .as_ref()
             .is_none_or(|offer| offer.until <= v.elapsed_ms)
-        && brain.group.as_ref().is_none_or(|g| g.finished)
+        && (brain.group.as_ref().is_none_or(|g| g.finished) || brain.farming_together())
 }

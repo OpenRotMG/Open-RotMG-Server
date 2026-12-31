@@ -62,7 +62,7 @@ async fn incoming_refusal_counter_is_funded_and_expires_with_offer_contact_or_ow
     assert_eq!(
         interest_reply.text,
         format!(
-            "nty wts {} for {}",
+            "offer {} for {}",
             goods_text(&q[0], &app.content).unwrap(),
             goods_text(&q[1], &app.content).unwrap()
         )
@@ -549,7 +549,7 @@ async fn thanks_requires_exact_receipt_but_survives_ordinary_revision_advance_un
             .unwrap()
     );
     v.objects = objects;
-    v.elapsed_ms += 19_999;
+    v.elapsed_ms += 39_999;
     assert!(
         market
             .message_current(&reply, &v, &app.content, None)
