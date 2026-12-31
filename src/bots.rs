@@ -2363,10 +2363,10 @@ impl Brain {
     }
 
     fn committed(&self, v: &PlayerView) -> bool {
-        self.group.is_some() || self.bound(v)
+        self.group.is_some() || self.spoken_for(v)
     }
     /// Bound to one player or deal, unlike members of an outing, who may take in what they pass.
-    fn bound(&self, v: &PlayerView) -> bool {
+    fn spoken_for(&self, v: &PlayerView) -> bool {
         self.agreement.is_some()
             || self.companion.is_some()
             || self.guest().is_some()

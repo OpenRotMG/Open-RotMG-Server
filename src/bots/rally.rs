@@ -99,7 +99,7 @@ impl Brain {
         let distance = boss.position.distance(v.position);
         let there = self.arrived(v, boss.position);
         if self.rally.going {
-            self.rally.going = events::equipped(v, c) && !self.bound(v);
+            self.rally.going = events::equipped(v, c) && !self.spoken_for(v);
             if self.rally.waited || self.party_met(v, boss) {
                 self.rally.short = None;
             } else if distance <= RING {
@@ -149,7 +149,7 @@ impl Brain {
             && there < CROWD
             && (party(boss.kind) <= CROWD || self.party_met(v, boss))
             && events::ready(v, c)
-            && !self.bound(v)
+            && !self.spoken_for(v)
             && !self.unreachable.contains_key(&boss.id)
             && kept(self.crowd.train(v));
         if self.rally.going {
