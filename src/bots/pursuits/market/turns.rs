@@ -28,6 +28,7 @@ pub(super) struct Called {
     /// Written to this player alone, so it answers whatever it decides.
     private: bool,
     due: u64,
+    /// Counted from the last time they said it.
     until: u64,
     /// Nobody had the very thing by its first turn, so something close to it may do.
     settles: bool,
@@ -61,8 +62,12 @@ impl Called {
             .map(|(_, ad)| Some(format!("{:?}", ad.as_ref()?)));
         Some(ads.collect::<Option<Vec<_>>>()?.join(" or "))
     }
-    pub(super) fn repeats(&self, other: &Self) -> bool {
-        (self.account, &self.text) == (other.account, &other.text)
+    pub(super) fn repeats(&mut self, again: &Self) -> bool {
+        let same = (self.account, &self.text) == (again.account, &again.text);
+        if same {
+            self.until = again.until;
+        }
+        same
     }
 }
 

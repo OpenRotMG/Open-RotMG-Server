@@ -1183,7 +1183,7 @@ impl Market {
             let peer = (peer.id, account, name);
             let call = Called::new(v, offers, peer, text, (near, ready, private));
             // Live, Dec 28 2026: every repeat of an offer started the wait for an answer again.
-            if self.called.0.as_ref().is_none_or(|old| !old.repeats(&call)) {
+            if self.called.0.as_mut().is_none_or(|old| !old.repeats(&call)) {
                 self.called.0 = Some(call);
             }
             return Ok(true);
