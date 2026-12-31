@@ -87,12 +87,15 @@ impl World {
         )?;
         self.xml_preflight_position(kind, pos)?;
         ensure!(
-            // A pet shares its owner's tile. Refusing one over a reserved bag there stopped the server on Dec 25 2026.
-            self.xml_live_count() < xml::ACTOR_LIMIT
-                && (permanent || self.xml_placeable(kind, pos, &[], None)?),
-            "actual companion placement/capacity refused: live={} limit={}",
+            self.xml_live_count() < xml::ACTOR_LIMIT,
+            "actual companion capacity refused: live={} limit={}",
             self.xml_live_count(),
             xml::ACTOR_LIMIT
+        );
+        ensure!(
+            // A pet shares its owner's tile. Refusing one over a reserved bag there stopped the server on Dec 25 2026.
+            permanent || self.xml_placeable(kind, pos, &[], None)?,
+            controller(NO_ROOM)
         );
         Ok(())
     }
@@ -661,6 +664,26 @@ fn a_reserved_bag_on_the_tile_does_not_keep_a_pet_owner_out() {
     w.set_entity_reserved(bag, true).unwrap();
     assert!(w.preflight_companion(0x140a, pos, false).is_err());
     w.preflight_companion(0x162d, pos, true).unwrap();
+}
+
+/// Live, Dec 31 2026: 13 bots in nine hours were logged out for this.
+#[cfg(test)]
+#[test]
+fn a_firecracker_on_a_taken_tile_is_refused_and_kept() {
+    let (mut w, id) = super::movement_tests::fixture(0x18, false);
+    let pos = w.players[&id].pos;
+    w.players.get_mut(&id).unwrap().character.items[5] = 0xc2b;
+    let bag = w.loot_bag(pos, Some(2), vec![0xaa9]).unwrap();
+    w.set_entity_reserved(bag, true).unwrap();
+    let slot = Slot {
+        object: id,
+        slot: 5,
+        kind: 0xc2b,
+    };
+    let error = w.use_item(id, slot, pos).err().unwrap();
+    assert!(rule_rejection(&error), "ends the session: {error:#}");
+    assert_eq!(w.players[&id].character.items[5], 0xc2b);
+    assert!(!w.players[&id].pending && w.companions.active.is_empty());
 }
 
 #[cfg(test)]

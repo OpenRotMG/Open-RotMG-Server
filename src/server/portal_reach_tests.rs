@@ -243,3 +243,59 @@ async fn portal_missing_remains_a_fatal_protocol_error() {
     server.abort();
     drop(app);
 }
+
+#[tokio::test]
+async fn an_item_with_no_room_on_its_tile_is_kept_and_its_owner_told() {
+    const FIRECRACKER: i32 = 0xc2b;
+    const SPRITE_WORLD_KEY: i32 = 0x71f;
+    let (dir, app) = account_actions::tests::fixture();
+    let guid = "no-room-owner";
+    let account = app.store.list(guid.into()).await.unwrap().id;
+    let character = (app.store)
+        .create(account, app.content.get(WIZARD).unwrap())
+        .await
+        .unwrap();
+    let (port, server) = socket_server(&app).await;
+    let mut socket = NativeSocket::connect(port, &app.origin).await;
+    let player = socket_load(&mut socket, &dir, guid, character.id).await;
+    let pos = (app.world)
+        .directory(move |d| {
+            let w = d.worlds.get_mut(&-2).unwrap();
+            let solid: Vec<_> = (w.content.objects.values())
+                .filter(|o| o.full_occupy && o.static_object)
+                .map(|o| o.kind)
+                .collect();
+            let p = w.players.get_mut(&player).unwrap();
+            p.character.items[5] = FIRECRACKER;
+            p.character.items[6] = SPRITE_WORLD_KEY;
+            let pos = p.pos;
+            let block = (solid.into_iter()).find_map(|kind| w.spawn_entity(kind, pos, vec![]).ok());
+            block.context("nothing solid fits on the tile")?;
+            Ok(pos)
+        })
+        .await
+        .unwrap();
+    for (slot, kind) in [(5, FIRECRACKER), (6, SPRITE_WORLD_KEY)] {
+        let mut using = Writer::new();
+        using.i32(1).i32(player).u8(slot).i16(kind as i16);
+        using.f32(pos.x).f32(pos.y);
+        let body = using.0;
+        socket.send(Packet { id: 30, body }).await;
+        assert_refusal(
+            socket.receive_one_of(&[wire::TEXT, 0, 39]).await,
+            "There is no room for that here.",
+        );
+        let result = socket.receive(4).await;
+        assert_eq!(result.body, 1i32.to_be_bytes(), "the client puts it back");
+    }
+    let held = (app.world)
+        .directory(move |d| Ok(d.worlds[&-2].players[&player].character.items.clone()))
+        .await
+        .unwrap();
+    assert_eq!(held[5..7], [FIRECRACKER, SPRITE_WORLD_KEY]);
+    assert!(app.owners.lock().unwrap().contains_key(&account));
+    drop(socket);
+    server.abort();
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}

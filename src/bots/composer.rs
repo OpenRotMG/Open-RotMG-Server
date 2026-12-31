@@ -204,7 +204,7 @@ impl Brain {
 
     /// Drops a half typed line that no person waits for, when a person is to be answered.
     pub(super) async fn make_way(&mut self, app: &crate::server::App) -> Result<()> {
-        let trade = self.mind.market.telling().is_none();
+        let trade = !self.mind.market.answering();
         let idle = |d: &Draft| d.source == Source::Chatter || d.source == Source::Market && trade;
         if self.draft.as_ref().is_some_and(idle) {
             self.close_composition(app, false).await?;

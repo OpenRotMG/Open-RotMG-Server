@@ -214,7 +214,9 @@ impl Market {
                 "market incoming exchange refused"
             );
             // Footage, 2011-2013: most sellers closed a bad window without a word; some said "nty".
-            if self.people.contains(&g.player) || style(&self.name) % 5 < 2 {
+            if self.may_write(&g.name)
+                && (self.people.contains(&g.player) || style(&self.name) % 5 < 2)
+            {
                 self.queue(
                     format!("nty need {}", goods_text(&q[1], c)?),
                     Channel::Local,
