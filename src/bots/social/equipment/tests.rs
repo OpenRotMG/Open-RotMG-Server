@@ -30,6 +30,7 @@ fn fixture() -> (Content, PlayerView, Market, Policy) {
             current_goal: None,
             willingness: 6.,
             available: true,
+            asked: None,
             bonds: BTreeMap::new(),
         },
     )

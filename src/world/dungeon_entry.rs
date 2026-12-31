@@ -255,9 +255,11 @@ impl Directory {
             delivered += 1;
         }
         tracing::info!(
+            target: crate::lag_log::OUTCOME,
             player,
             source = witness.source,
             portal = witness.portal,
+            kind = witness.kind,
             entrant = witness.entrant,
             account = witness.account,
             delivered,
