@@ -246,7 +246,7 @@ pub(super) async fn market(
         .market
         .outgoing
         .clone()
-        .filter(|_| v.elapsed_ms >= brain.mind.market.next_message_ms)
+        .filter(|_| v.elapsed_ms >= brain.mind.market.next_message_ms && !v.lifecycle.busy)
     {
         if !brain
             .mind
@@ -299,7 +299,6 @@ pub(super) async fn market(
                     let public = matches!(message.channel, pursuits::market::Channel::Local);
                     let id = v.session.player;
                     let session = [v.session.world, id, v.session.character];
-                    let revision = v.character.inventory_revision;
                     let market = brain.mind.market.clone();
                     let content = app.content.clone();
                     let future = brain.mind.future_class;
@@ -311,7 +310,6 @@ pub(super) async fn market(
                             let current = d.player_view(id)?;
                             ensure!(
                                 [current.session.world, id, current.session.character] == session
-                                    && current.character.inventory_revision == revision
                                     && market
                                         .message_current(&message, &current, &content, future)?,
                                 "market speech state changed before publication"

@@ -1183,7 +1183,7 @@ impl Market {
             let peer = (peer.id, account, name);
             let call = Called::new(v, offers, peer, text, (near, ready, private));
             // Live, Dec 28 2026: every repeat of an offer started the wait for an answer again.
-            if self.called.0.as_ref().is_none_or(|old| !old.repeats(&call)) {
+            if self.called.0.as_mut().is_none_or(|old| !old.repeats(&call)) {
                 self.called.0 = Some(call);
             }
             return Ok(true);
@@ -1223,9 +1223,9 @@ impl Market {
             tracing::info!(account = v.session.account, peer = peer.account, ?asked, value = ?c.item_values.get(asked.kind), reason = "underpriced_gear_withheld", "market request for own gear refused");
             return Ok(true);
         }
-        // A person is answered even while the next ad is being typed.
+        // A person is answered even while a line to someone else is being typed.
         let free = if person {
-            !matches!(&self.outgoing, Some(m) if m.channel != Channel::Local)
+            !self.answering()
         } else {
             // Everyone hears a counter now, and answering it with another would never end.
             counter.is_none()

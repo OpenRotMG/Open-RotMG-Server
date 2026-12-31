@@ -7,6 +7,7 @@ use crate::bots::{
 
 /// The program's line for a trade that falls through, worded like every other one.
 pub(in crate::bots) const SORRY: &str = "sry cant";
+const BUSY: &str = "sry already trading";
 pub(super) const STANDBY_MS: u64 = 60_000;
 /// By then every bot in earshot has had its first turn.
 const WEIGHING_MS: u64 = 5000;
@@ -27,6 +28,7 @@ pub(super) struct Called {
     /// Written to this player alone, so it answers whatever it decides.
     private: bool,
     due: u64,
+    /// Counted from the last time they said it.
     until: u64,
     /// Nobody had the very thing by its first turn, so something close to it may do.
     settles: bool,
@@ -60,8 +62,12 @@ impl Called {
             .map(|(_, ad)| Some(format!("{:?}", ad.as_ref()?)));
         Some(ads.collect::<Option<Vec<_>>>()?.join(" or "))
     }
-    pub(super) fn repeats(&self, other: &Self) -> bool {
-        (self.account, &self.text) == (other.account, &other.text)
+    pub(super) fn repeats(&mut self, again: &Self) -> bool {
+        let same = (self.account, &self.text) == (again.account, &again.text);
+        if same {
+            self.until = again.until;
+        }
+        same
     }
 }
 
@@ -208,6 +214,15 @@ impl Market {
         let current = self.outgoing.as_ref() == Some(&reply.message);
         let (player, account, name) = &reply.peer;
         (current && self.people.contains(player)).then(|| (*account, name.clone()))
+    }
+    /// Whether it is writing to a person right now.
+    pub(in crate::bots) fn answering(&self) -> bool {
+        self.telling().is_some() || self.outgoing.as_ref().is_some_and(|m| m.text == SORRY)
+    }
+    /// Nothing takes the place of a line a person is waiting for, except the next line to them.
+    pub(super) fn may_write(&self, name: &str) -> bool {
+        let to = self.outgoing.as_ref().map(|m| &m.channel);
+        !self.answering() || to == Some(&Channel::Tell(name.into()))
     }
     /// The price told to `account` can be read now, so a "k" and the wait for it count from here.
     pub(in crate::bots) fn price_read(&mut self, account: i32, now: u64) {
@@ -377,7 +392,9 @@ impl Market {
     }
     pub(super) fn excuse(&mut self, account: i32, name: String) {
         self.released = Some(account);
-        self.queue(SORRY.into(), Channel::Tell(name));
+        if self.may_write(&name) {
+            self.queue(SORRY.into(), Channel::Tell(name));
+        }
     }
     pub(in crate::bots) fn excuse_window(&mut self) {
         let window = self.incoming.as_ref();
@@ -413,13 +430,21 @@ impl Market {
         if self.promised().is_none() {
             society.end_terms(me);
         }
-        let Some(mut call) = self.called.0.take_if(|call| now >= call.due) else {
+        // One person after the other.
+        let answering = self.answering();
+        let Some(mut call) = (self.called.0).take_if(|call| now >= call.due && !answering) else {
             return Ok(());
         };
         let taken = society.dealer(call.account, &call.text, now);
         let said = taken.and_then(|deal| deal.said.clone());
         let taken = taken.map(|deal| deal.bot);
-        if taken.is_some_and(|bot| bot != me) {
+        // Nobody else steps in for what a busy bot had on offer, but whoever asks again after its no may get it elsewhere.
+        let refused = said.as_ref().filter(|(line, _)| line.ends_with(BUSY));
+        let again = refused.map(|(_, at)| call.until - STANDBY_MS > *at);
+        if taken.is_some_and(|bot| bot != me) && again != Some(true) {
+            if again.is_some() {
+                return Ok(());
+            }
             call.due = now + 2000;
             self.called.0 = Some(call).filter(|call| call.due < call.until);
             return Ok(());
@@ -444,10 +469,9 @@ impl Market {
             && self.locked()
             && self.advertised(v).is_some()
             && call.offers.iter().all(|(_, ad)| ad.is_none())
-            && self.outgoing.is_none()
         {
             let mut next = self.clone();
-            let no = ReplyKind::No("sry already trading".into());
+            let no = ReplyKind::No(BUSY.into());
             next.respond(v, (call.peer, call.account, call.name.clone()), no, c)?;
             best = Some((false, next));
         }
