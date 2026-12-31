@@ -5,6 +5,8 @@ use super::*;
 const SPEED_POTION_UNITS: f32 = 3.;
 /// Below this, a quest is not worth a detour for someone with reasons to choose.
 const INTERESTING: f32 = 50.;
+/// Above farming gods and walking on, below a fight or good loot at hand.
+pub(super) const RUSH: f32 = 90.;
 
 /// Expected priced drops in Speed potions from compiled attempt-item probabilities (before thresholds/min/max).
 /// Unpriced items count nothing: the price table is all a bot knows of worth.
@@ -45,6 +47,7 @@ pub(super) struct Appeal {
     pub event: bool,
     pub habit: Option<&'static str>,
     pub wants: Option<u16>,
+    pub rush: bool,
 }
 impl Appeal {
     pub fn interesting(&self) -> bool {
@@ -52,7 +55,8 @@ impl Appeal {
     }
     /// Quest hunters follow the arrow; Godlands farmers leave only for an event they or a crowd can take on.
     pub fn joins(&self, solo: bool) -> bool {
-        self.interesting() && (self.habit.is_some() || self.event && (solo || self.crowd >= 3))
+        self.interesting()
+            && (self.habit.is_some() || self.rush || self.event && (solo || self.crowd >= 3))
     }
 }
 
@@ -94,6 +98,7 @@ pub(super) fn appeal(
         event,
         habit,
         wants,
+        rush: false,
     }
 }
 

@@ -38,7 +38,7 @@ impl Crowd {
             .filter(|u| (2.5..=12.).contains(&u.x.hypot(u.y)))
     }
     /// Other players this player can locate: the whole minimap for those who read it, otherwise the screen.
-    fn markers<'a>(&self, v: &'a PlayerView) -> impl Iterator<Item = &'a PlayerMarker> {
+    pub fn markers<'a>(&self, v: &'a PlayerView) -> impl Iterator<Item = &'a PlayerMarker> {
         let minimap = self.knows_minimap;
         v.player_markers
             .iter()
@@ -189,7 +189,7 @@ impl Crowd {
             .iter()
             .filter(|p| {
                 // Live: landing within 16 tiles killed level 20s within 2 seconds; Cube God minions reach that far.
-                (20. ..=30.).contains(&p.position.distance(objective))
+                (16. ..=30.).contains(&p.position.distance(objective))
                     && p.position.distance(objective) + 16. < own
                     && self.bands.teleportable(v, p.position)
                     && eligible(p.position)
