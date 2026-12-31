@@ -88,9 +88,10 @@ impl Refusals {
         heard.answered = true;
         let said = heard.best.as_ref()?.2.choose(rng)?.clone();
         tracing::info!(
+            target: crate::lag_log::OUTCOME,
             account = bot,
             person = key.0,
-            said,
+            length = said.len(),
             "bot said why nobody came"
         );
         Some(said)

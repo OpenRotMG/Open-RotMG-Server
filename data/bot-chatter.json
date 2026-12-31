@@ -28,17 +28,10 @@
 {"id":"junk_drop","on":"loot","turns":[
   {"by":"opener","when":{"range":{"tier":[0,3],"level":[10,20]}},"chance":0.4,"say":["t{tier} ty game","{item} wow","{item}.. so rich now"]},
   {"by":"other","say":["pro loot","dont spend it all","jackpot"]}]},
-{"id":"rip","on":"death","turns":[
-  {"by":"opener","when":{"range":{"victim_level":[1,19]}},"say":["rip {victim}","rip","bye {victim}","lol {victim}","ouch"]},
-  {"by":"other","say":["{killer} lol","rip","nub","only {victim_level}","ez reroll"]}]},
-{"id":"rip_twenty","on":"death","turns":[
-  {"by":"opener","when":{"range":{"victim_level":[20,20]}},"say":["omg {victim}","rip {victim}","{victim} nooo","damn {victim}"]},
-  {"by":"other","say":["to {killer}..","{killer} op","that hurts","rip"]},
-  {"by":"third","chance":0.6,"say":["nexus ppl","thats why u nexus","lag","sad"]}]},
-{"id":"grave_robber","on":"death","turns":[
-  {"by":"opener","chance":0.5,"say":["did {victim} drop anything","any loot from {victim}","{victim} left me stuff right"]},
-  {"by":"other","say":["u cant loot ppl nub","doesnt work like that","so cold"]},
-  {"by":"opener","chance":0.7,"say":["worth asking","lame","shouldve been a feature"]}]},
+{"id":"mourning","on":"death","turns":[
+  {"by":"opener"},{"by":"other","chance":0.6},{"by":"third","chance":0.5},{"by":"opener","chance":0.4}]},
+{"id":"mourning_two","on":"death","turns":[
+  {"by":"opener"},{"by":"other","chance":0.6},{"by":"opener","chance":0.5},{"by":"other","chance":0.4}]},
 {"id":"low_hp","on":"close_call","turns":[
   {"by":"opener","when":{"range":{"hp":[1,80]}},"say":["{hp} hp lol","{hp} hp..","omg {hp} hp","saw {hp} hp there"]},
   {"by":"other","say":["pro","living dangerously","nexus next time","so brave","lol nub"]},
@@ -514,84 +507,6 @@
   {"by":"opener","chance":0.8,"say":["i had a job he died","my last job killed me","in this economy","i have no experience"]}]},
 {"id":"reborn_eulogy","on":"reborn","turns":[
   {"by":"opener","when":{"range":{"old_level":[5,20]}},"chance":0.6,"say":["he was a good {old_class}. ok he wasnt","{old_class} is retired. forever","dear {old_class}: my bad","{old_class} is in a better place. a rock"]}]},
-{"id":"death_by_pirate","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["pirate","piratess","cave pirate brawler","cave pirate sailor","cave pirate veteran","cave pirate cabin boy","cave pirate moll","cave pirate hunchback"]}},"say":["a {killer}. really","{killer}?? seriously","how do u lose to a {killer}","a {killer} did that. wow"]},
-  {"by":"other","say":["they hit hard ok","dont laugh it happens","its harder than it looks","{killer} is op"]},
-  {"by":"opener","chance":0.7,"say":["it got u too huh","personal experience?","how many times {other}","sounds like u know"]},
-  {"by":"other","chance":0.6,"say":["shut up","..maybe","moving on","next topic"]}]},
-{"id":"death_by_bunny","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["enraged bunny","easily enraged bunny"]}},"say":["the bunny did it","a bunny. an actual bunny","killed by a bunny lol","who dies to a bunny"]},
-  {"by":"other","say":["it was enraged","its always the cute ones","did u see its teeth","it had its reasons"]},
-  {"by":"third","chance":0.6,"say":["nobody make eye contact","act natural","is it still here","dont say its name"]}]},
-{"id":"death_by_jello","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["red gelatinous cube","green gelatinous cube","purple gelatinous cube"]}},"say":["killed by jello","jello won","beaten by dessert","{victim} lost to jello"]},
-  {"by":"other","say":["what flavor","ok but what flavor","which flavor tho","did anyone catch the flavor"]},
-  {"by":"opener","chance":0.8,"say":["sadness","defeat","regret","shame"]}]},
-{"id":"death_by_lava","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["lava","lava blend"]}},"say":["lava isnt a shortcut","{victim} found the lava","died to the floor","the floor got {victim}"]},
-  {"by":"other","say":["its literally glowing","its bright orange","how do u miss it","couldnt be more orange"]},
-  {"by":"opener","chance":0.5,"say":["maybe {victim} was cold","looks like a bath tho","colorblind maybe","maybe it looked cozy"]}]},
-{"id":"death_no_air","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["suffocation"]}},"say":["{victim} forgot to breathe","ran out of air lol","killed by no air","drowned. classic"]},
-  {"by":"other","say":["breathing is important","not a fish then","fish 1 {victim} 0","bubbles exist ppl"]},
-  {"by":"third","chance":0.6,"say":["wait do we all hold our breath irl","anyone else hold their breath irl","do u guys hold ur breath irl","pls say u hold ur breath irl too"]},
-  {"by":"other","chance":0.8,"say":["..no","thats just u","weirdo","u what"]}]},
-{"id":"death_by_medusa","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["medusa"]}},"say":["turned to stone lol","{victim} is a statue now","free statue","medusa made a statue"]},
-  {"by":"other","say":["thats a gravestone nub","thats just the grave","its a grave not a statue","wrong stone"]},
-  {"by":"opener","chance":0.7,"say":["still a rock","rock is rock","basically the same","same rock"]}]},
-{"id":"death_by_ghost","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["ghost god"]}},"say":["ghosts arent even real","killed by something not real","how does a ghost kill u","i dont believe in ghosts"]},
-  {"by":"other","say":["tell {victim} that","{victim} believes now","go explain it to the grave","{victim} would like a word"]},
-  {"by":"third","chance":0.5,"say":["now {victim} is one","thats how they make more","so now theres 2","circle of life"]}]},
-{"id":"death_by_brain","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["flying brain"]}},"say":["outsmarted","lost to a brain","a brain got {victim}","{victim} got outsmarted"]},
-  {"by":"other","say":["not a fair fight","well its 100% brain","its all brain what do u expect","never fight a brain"]},
-  {"by":"opener","chance":0.5,"say":["ur safe then {other}","it wont bother u then","least u have nothing to fear","good thing its not after u"]}]},
-{"id":"death_by_eye","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["beholder"]}},"say":["didnt see it coming","lost the staring contest","{victim} blinked first","it had its eye on {victim}"]},
-  {"by":"other","say":["dont start","no stop","too soon","no eye puns pls"]},
-  {"by":"opener","chance":0.8,"say":["eye cant","eye regret nothing","eye tried","eye have more"]}]},
-{"id":"death_by_slime","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["slime god"]}},"say":["just walk away from it","its a puddle just leave","who cant outrun slime","slime is so slow tho"]},
-  {"by":"other","say":["it slows u genius","u cant. it slows u","ya and then ur slower","read what slowed means"]},
-  {"by":"opener","chance":0.6,"say":["so leave earlier","so start walking yesterday","sounds like excuses","still"]}]},
-{"id":"death_not_me","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["medusa","beholder","flying brain","slime god","white demon","djinn","leviathan","sprite god","ghost god","ent god"]}},"chance":0.7,"say":["i wouldve dodged that","{killer}s are free xp","{killer}s dont even scare me","{killer} is easy tho"]},
-  {"by":"other","say":["go hug one then","say it closer to one","famous last words","put that on ur grave"]},
-  {"by":"third","chance":0.5,"say":["grave 2 incoming","spot next to {victim} is free","someone measure {name}","cant wait"]}]},
-{"id":"death_lag_alias","on":"death","turns":[
-  {"by":"opener","when":{"range":{"victim_level":[15,20]},"is":{"killer":["medusa","beholder","flying brain","slime god","white demon","djinn","leviathan","sprite god","ghost god","ent god","oryx","limon","stheno","arachna","septavius","archdemon malphas","cube god","skull shrine","grand sphinx"]}},"say":["had to be lag","prob lag right","tell me that was lag","only lag does that"]},
-  {"by":"other","say":["yea lag. aka {killer}","lag looked a lot like {killer}","lag goes by {killer} now","the {killer} kind of lag"]},
-  {"by":"opener","chance":0.4,"say":["let {victim} have it","be nice to {victim}","its called manners","not in front of the grave"]}]},
-{"id":"death_wrong_guy","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["limon","stheno","arachna","septavius","medusa","thessal","dr terrible","lord ruthven","davy jones"]}},"say":["{killer} got {victim}","{killer} strikes again","ugh {killer}","{killer} did that"]},
-  {"by":"other","when":{"range":{"my_level":[1,19]}},"say":["who is {killer}","reported {killer}","someone report {killer}","never trusted that {killer} guy"]},
-  {"by":"opener","chance":0.8,"say":["its a monster nub","thats a monster","not a player {other}","omg its a monster"]},
-  {"by":"other","chance":0.7,"say":["still reported","thats no excuse","sounds like a player name","ok but report it"]}]},
-{"id":"death_silence","on":"death","turns":[
-  {"by":"opener","when":{"range":{"victim_level":[15,20]}},"say":["moment of silence for {victim}","moment of silence pls","silence for {victim} pls","1 min of silence everyone"]},
-  {"by":"other","say":["ok","how long","is it over","can i talk yet"]},
-  {"by":"third","chance":0.7,"say":["everyone shh","omg shh","u had one job","quiet pls"]},
-  {"by":"other","chance":0.7,"say":["u talked too","ur talking now","thats also talking","now u ruined it"]}]},
-{"id":"death_nice_grave","on":"death","turns":[
-  {"by":"opener","chance":0.6,"say":["nice grave tho","grave looks good","good spot for a grave","thats a solid grave"]},
-  {"by":"other","say":["jealous?","u want one too?","theres room for u","10/10 would die"]}]},
-{"id":"death_blame_priest","on":"death","turns":[
-  {"by":"opener","when":{"is":{"class":["priest"]}},"say":["stop looking at me","dont blame the priest","why is everyone staring at me","its never the healers fault"]},
-  {"by":"other","say":["one job","u had 1 job {name}","ur book does what again","we didnt say anything. out loud"]},
-  {"by":"opener","chance":0.7,"say":["tome doesnt fix stupid","i dont do graves","take it up with {victim}","wheres my tip then"]}]},
-{"id":"death_less_sharing","on":"death","turns":[
-  {"by":"opener","chance":0.5,"say":["more loot for us","well less ppl to share with","1 less for the bags","more bags for me"]},
-  {"by":"other","say":["wow","thats cold","the grave can hear u","at least wait 5 sec"]},
-  {"by":"opener","chance":0.5,"say":["everyone grieves different","its what {victim} would want","this is me grieving","am i wrong tho"]}]},
-{"id":"death_even_twenties","on":"death","turns":[
-  {"by":"opener","when":{"range":{"victim_level":[20,20],"level":[1,12]}},"say":["wait 20s can die","even 20s die??","i thought 20 was safe","so 20s die too"]},
-  {"by":"other","when":{"range":{"my_level":[20,20]}},"say":["its all we do","daily","its our hobby","we die the best"]},
-  {"by":"opener","chance":0.8,"say":["why am i leveling then","then whats the point","so why level up","staying {level} then"]},
-  {"by":"other","chance":0.7,"say":["bigger grave","u lose nicer stuff","the grave is better","so it hurts more"]}]},
-{"id":"death_note","on":"death","turns":[
-  {"by":"opener","when":{"is":{"killer":["medusa","beholder","white demon","djinn","leviathan","sprite god","ghost god","ent god","lava","oryx","skull shrine","cube god","grand sphinx"]}},"chance":0.5,"say":["so thats what {killer} does","{killer} noted","ok avoid {killer} got it","thx for testing {killer} {victim}"]}]},
 {"id":"close_just_leaving","on":"close_call","turns":[
   {"by":"opener","when":{"place":["nexus"]},"say":["i wasnt scared","was leaving anyway","tactical retreat","just wanted to see the fountain"]},
   {"by":"other","say":["ur still shaking","then stop shaking","is that why ur shaking","why r u shaking then"]},

@@ -122,6 +122,11 @@ fn asked(text: &str) -> Option<(Ask, String)> {
     ((1..=5).contains(&words.len()) && about_items).then(|| (ask, words.join(" ")))
 }
 
+/// A question about a thing, not about what someone owns.
+pub(super) fn asks(text: &str) -> bool {
+    asked(text).is_some_and(|(ask, _)| ask != Ask::Own)
+}
+
 /// Everything a line names, as it was written, longest names first.
 fn topics(text: &str, c: &Content) -> Vec<(String, Topic)> {
     let question = asked(text);

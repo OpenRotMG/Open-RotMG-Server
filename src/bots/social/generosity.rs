@@ -40,6 +40,15 @@ impl Check {
 }
 impl Brain {
     pub(super) fn equipment_check(&self, v: &PlayerView, candidate: Option<&Candidate>) -> Check {
+        let asked = candidate.and_then(|g| Some((g.recipient_account, g.requested?)));
+        self.gift_check(v, candidate, asked)
+    }
+    fn gift_check(
+        &self,
+        v: &PlayerView,
+        candidate: Option<&Candidate>,
+        asked: Option<(i32, phrases::Gear)>,
+    ) -> Check {
         let mut market = self.mind.market.clone();
         // Only this offer's unchanged native window is exempt from its own stock lock.
         if let (Some(candidate), Some(t)) = (candidate, market.trade.as_ref())
@@ -55,14 +64,16 @@ impl Brain {
         {
             market.trade = None;
         }
-        let available = self.agreement.is_none()
+        // Whoever is asked gives to friends and company too.
+        let free = self.agreement.is_none()
             && self.companion.is_none()
             && self.group.is_none()
             && !self.proposing
             && self
                 .offered
                 .as_ref()
-                .is_none_or(|o| o.until <= v.elapsed_ms)
+                .is_none_or(|o| o.until <= v.elapsed_ms);
+        let available = (free || asked.is_some())
             && !market.reserves_stock()
             && self
                 .plan
@@ -75,6 +86,7 @@ impl Brain {
                 current_goal: self.mind.intentions.as_ref().and_then(|i| i.item_target()),
                 willingness: self.profile.companions,
                 available,
+                asked,
                 bonds: (v.objects.iter().filter_map(|o| o.account))
                     .map(|account| (account, self.mind.social.bond(account)))
                     .filter(|(_, bond)| *bond > 0)
@@ -99,6 +111,76 @@ impl Brain {
         let drop = self.rng.gen_ratio(1, 4);
         self.mind.social.offer_equipment(v, c, candidate, drop)?;
         Ok(true)
+    }
+    /// Takes gear someone offers by name when it is better than what this player wears.
+    pub(super) fn take_offered(
+        &mut self,
+        packet: &Packet,
+        v: &PlayerView,
+        c: &Content,
+    ) -> Result<bool> {
+        let Some(line) = conversation::spoken(packet)? else {
+            return Ok(false);
+        };
+        let words = phrases::addressed(&line.text, &self.mind.market.name);
+        let offered = words.and_then(|words| phrases::offered_item(&words));
+        let goods = offered.and_then(|item| pursuits::market::parse_goods(&item, c));
+        let Some(kind) = goods.filter(|g| g.quantity == 1).map(|g| g.kind) else {
+            return Ok(false);
+        };
+        let giver = (v.objects.iter()).find(|p| p.id == line.actor && p.name == line.name);
+        let better = progression::priority(v, c, kind, false, self.mind.future_class)?
+            == progression::WORN_AT_ONCE;
+        let Some(giver) = giver.filter(|_| {
+            better
+                && v.character.items[4..].contains(&-1)
+                && equipment::steady(v)
+                && !self.mind.social.gift_active()
+                && !self.mind.market.engaged()
+        }) else {
+            return Ok(false);
+        };
+        tracing::info!(
+            account = v.session.account,
+            giver = giver.account,
+            kind,
+            "offered gear accepted; not delivery"
+        );
+        (self.mind.social).take_gear(v, giver, kind, &self.holiday.humans)?;
+        Ok(true)
+    }
+    /// What this player would give someone who asks for gear, or why it gives nothing, for it to say.
+    pub(in crate::bots) fn gear_for(
+        &self,
+        v: &PlayerView,
+        c: &Content,
+        account: i32,
+        gear: phrases::Gear,
+    ) -> Result<std::result::Result<Candidate, &'static str>> {
+        if self.mind.social.giving_elsewhere(account) {
+            return Ok(Err("you already have a gift exchange going on"));
+        }
+        let check = self.gift_check(v, None, Some((account, gear)));
+        if let Some(candidate) = check.select(v, c)? {
+            return Ok(Ok(candidate));
+        }
+        let mut willing = check.policy.clone();
+        (willing.available, willing.willingness) = (true, 6.);
+        Ok(Err(if check.market.reserves_stock() {
+            "what you carry is for trading"
+        } else if v.character.hp * 4 < v.character.stats[0] * 3 {
+            "you are hurt and need a moment yourself"
+        } else if !equipment::steady(v)
+            || !matches!(v.map.template.as_deref(), Some("nexus" | "realm"))
+        {
+            "you won't stop to trade right now"
+        } else if equipment::select(v, c, &check.market, &willing)?.is_none() {
+            "you carry nothing spare that is better than theirs"
+        } else if check.policy.willingness < 6. {
+            "you keep your spare gear for yourself"
+        } else {
+            "you have something for them but are in the middle of something, so not right now"
+        }))
     }
 }
 
