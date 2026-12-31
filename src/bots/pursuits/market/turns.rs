@@ -7,6 +7,7 @@ use crate::bots::{
 
 /// The program's line for a trade that falls through, worded like every other one.
 pub(in crate::bots) const SORRY: &str = "sry cant";
+const BUSY: &str = "sry already trading";
 pub(super) const STANDBY_MS: u64 = 60_000;
 /// By then every bot in earshot has had its first turn.
 const WEIGHING_MS: u64 = 5000;
@@ -432,7 +433,13 @@ impl Market {
         let taken = society.dealer(call.account, &call.text, now);
         let said = taken.and_then(|deal| deal.said.clone());
         let taken = taken.map(|deal| deal.bot);
-        if taken.is_some_and(|bot| bot != me) {
+        // Nobody else steps in for what a busy bot had on offer, but whoever asks again after its no may get it elsewhere.
+        let refused = said.as_ref().filter(|(line, _)| line.ends_with(BUSY));
+        let again = refused.map(|(_, at)| call.until - STANDBY_MS > *at);
+        if taken.is_some_and(|bot| bot != me) && again != Some(true) {
+            if again.is_some() {
+                return Ok(());
+            }
             call.due = now + 2000;
             self.called.0 = Some(call).filter(|call| call.due < call.until);
             return Ok(());
@@ -459,7 +466,7 @@ impl Market {
             && call.offers.iter().all(|(_, ad)| ad.is_none())
         {
             let mut next = self.clone();
-            let no = ReplyKind::No("sry already trading".into());
+            let no = ReplyKind::No(BUSY.into());
             next.respond(v, (call.peer, call.account, call.name.clone()), no, c)?;
             best = Some((false, next));
         }
