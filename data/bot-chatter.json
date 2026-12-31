@@ -88,7 +88,7 @@
   {"by":"opener","when":{"range":{"level":[1,10],"old_level":[5,20]}},"say":["lvl {level} again","back to {level}","{old_level} to {level} lol","new {class} i guess"]},
   {"by":"other","say":["pirate cave time","welcome back nub","gl","dont die"]}]},
 {"id":"pirate_cave","on":"portal","turns":[
-  {"by":"opener","when":{"is":{"dungeon":["pc"]}},"chance":0.4,"say":["wow a pirate cave","pc lol","pirates yarr"]},
+  {"by":"opener","when":{"is":{"dungeon":["pcave"]}},"chance":0.4,"say":["wow a pirate cave","pcave lol","pirates yarr"]},
   {"by":"other","say":["so scary","legendary loot","bring 8/8s only"]}]},
 {"id":"harder_portal","on":"portal","turns":[
   {"by":"opener","when":{"is":{"dungeon":["snake","abyss","udl","sprite","tomb","ot","lab"]}},"chance":0.6,"say":["ooh {dungeon}","omg {dungeon}","oh hey {dungeon}"]},
@@ -619,7 +619,7 @@
   {"by":"other","say":["its in the name","read the name again","his reviews r bad","well hes terrible"]},
   {"by":"opener","chance":0.7,"say":["so cheap then","still better than my dentist","i just need a checkup","does he do teeth"]}]},
 {"id":"portal_pc_warning","on":"portal","turns":[
-  {"by":"opener","when":{"is":{"dungeon":["pc"]},"range":{"level":[1,7]}},"say":["is pc hard","how scary is pc","am i ready for pc","is pc the hard one"]},
+  {"by":"opener","when":{"is":{"dungeon":["pcave"]},"range":{"level":[1,7]}},"say":["is pcave hard","how scary is pcave","am i ready for pcave","is pcave the hard one"]},
   {"by":"other","when":{"range":{"my_level":[8,20]}},"say":["say bye to ur mom","tell ur family first","nobody comes back","hardest one in the game"]},
   {"by":"opener","chance":0.7,"say":["wait really","ur joking right","dont mess with me","omg why"]},
   {"by":"other","chance":0.8,"say":["the parrots","2 words. the parrots","dont trust the parrots","parrots"]}]},
