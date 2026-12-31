@@ -28,16 +28,11 @@ async fn composer_types_before_public_chat_v2_is_atomic_and_owned_ads_really_pas
             .await
             .is_err()
     );
-    let initial = app.world.player_view(id).await.unwrap().inputs.unwrap();
-    assert_eq!(
-        (initial.composition.phase, initial.composition.text.as_str()),
-        (1, "")
-    );
     let said = |p: &wire::Packet| {
         p.id == wire::TEXT && p.body.windows(text.len()).any(|w| w == text.as_bytes())
     };
     let mut observed = Vec::new();
-    for _ in 0..32 {
+    for _ in 0..400 {
         app.world
             .for_player(id)
             .call(move |w| {
@@ -48,6 +43,13 @@ async fn composer_types_before_public_chat_v2_is_atomic_and_owned_ads_really_pas
             .unwrap();
         view = app.world.player_view(id).await.unwrap();
         brain.advance_composition(&app, &view).await.unwrap();
+        if !brain.typing() {
+            brain
+                .compose(&app, &view, Source::Call, text)
+                .await
+                .unwrap();
+            continue;
+        }
         let current = app.world.player_view(id).await.unwrap();
         let input = current.inputs.as_ref().unwrap();
         assert!(input.keys == [0, 0] && !input.fire);
@@ -95,7 +97,7 @@ async fn composer_types_before_public_chat_v2_is_atomic_and_owned_ads_really_pas
             break;
         }
     }
-    assert!(observed.iter().any(|s| s == "w"));
+    assert!(observed[0].len() < text.len() && text.starts_with(&observed[0]));
     assert_eq!(observed.last().unwrap(), text);
     let received = app.world.clock.now();
     app.world
@@ -166,10 +168,11 @@ async fn composer_types_before_public_chat_v2_is_atomic_and_owned_ads_really_pas
             .unwrap()
             .composition
             .phase,
-        1
+        0,
+        "the body is free until the end of the line"
     );
     // Completing a genuinely typed owned ad populates only this bot's clipboard.
-    for _ in 0..32 {
+    for _ in 0..400 {
         app.world
             .for_player(id)
             .call(move |w| {
@@ -201,18 +204,6 @@ async fn composer_types_before_public_chat_v2_is_atomic_and_owned_ads_really_pas
             .await
             .unwrap()
     );
-    for _ in 0..2 {
-        app.world
-            .for_player(id)
-            .call(move |w| {
-                w.step();
-                Ok(())
-            })
-            .await
-            .unwrap();
-    }
-    view = app.world.player_view(id).await.unwrap();
-    brain.advance_composition(&app, &view).await.unwrap();
     let pasted = app
         .world
         .player_view(id)
@@ -310,11 +301,14 @@ async fn a_pending_dungeon_call_cannot_hold_a_retreat_potion_or_escape_while_typ
                 );
             }
             if typing {
+                let since = brain.compose_since(&app, &v, Source::Call, "coming", 0);
+                since.await.unwrap();
+                brain.attention.spent += 60_000;
                 brain
                     .compose(&app, &v, Source::Call, "coming")
                     .await
                     .unwrap();
-                assert!(brain.draft.is_some());
+                assert!(brain.typing());
             }
             if queued {
                 brain.remark = Some(("bag full".into(), v.time_ms + 5000));
@@ -417,11 +411,15 @@ async fn company_never_holds_up_a_dodge_a_potion_or_an_escape() {
                     finished: false,
                     guest: Some(50),
                     host: v.session.account,
+                    looks: (0, 0),
                 });
                 brain.escort(&v);
             }
             if company != "alone" {
                 brain.remark = Some(("over here".into(), v.time_ms + 5000));
+                let since = brain.compose_since(&app, &v, source, "this one", 0);
+                since.await.unwrap();
+                brain.attention.spent += 1000;
                 (brain.compose(&app, &v, source, "this one").await).unwrap();
                 assert!(brain.draft.is_some());
             }
@@ -429,13 +427,13 @@ async fn company_never_holds_up_a_dodge_a_potion_or_an_escape() {
             let d = d.expect("nothing social goes before a dodge");
             revision = brain.mind.revision;
             public_call(&app, &mut brain, &v, &d).await.unwrap();
-            // A shot alone stops a remark; a reply weighs it against how long the person has waited.
-            let finishes = source == Source::Dialogue && company != "alone" && !emergency;
-            assert_eq!(brain.draft.is_some(), finishes, "{company} at {hp} hp");
-            assert_eq!(brain.activity == Activity::Survive, emergency, "{company}");
-            assert!(
-                company == "alone" || brain.hands_full() && hold_reply(&app, &brain, &mut None)
+            assert!(!brain.typing(), "{company} at {hp} hp keeps typing");
+            assert_eq!(
+                brain.draft.is_none(),
+                company == "alone" || emergency && source == Source::Call
             );
+            assert_eq!(brain.activity == Activity::Survive, emergency, "{company}");
+            assert!(company == "alone" || hold_reply(&app, &mut brain, &mut None).await.unwrap());
             let actions = format!("{:?} {:?} {:?}", d.movement, d.item, d.journey);
             if emergency {
                 assert_eq!(alone.get_or_insert(actions.clone()), &actions, "{company}");
@@ -447,6 +445,189 @@ async fn company_never_holds_up_a_dodge_a_potion_or_an_escape() {
             }
         }
     }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Seconds from a line said beside a bot, or written to it, until its answer is out, and how long it stood still for it.
+async fn answered_in(
+    app: &App,
+    brain: &mut Brain,
+    reply: &str,
+    (whisper, model_ms): (bool, u64),
+    mut busy: impl FnMut(&mut Brain, u64),
+) -> [f32; 2] {
+    let id = brain.session.1;
+    let peer = app.world.directory(|d| Ok(d.online("Asker"))).await;
+    app.world
+        .for_player(id)
+        .call(|w| {
+            w.step();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut view = app.world.player_view(id).await.unwrap();
+    brain.advance_composition(app, &view).await.unwrap();
+    let peer = peer.unwrap().unwrap().0;
+    brain.holiday.humans = [peer].into();
+    let mut out = wire::Writer::new();
+    out.utf("Asker")
+        .i32(peer)
+        .i32(0)
+        .u8(5)
+        .utf("")
+        .utf("Trader def where")
+        .utf("");
+    let packet = Packet {
+        id: wire::TEXT,
+        body: out.0,
+    };
+    let mut request = brain
+        .dialogue_request(
+            &packet,
+            &view,
+            &app.content,
+            &mut app.society.lock().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    request.whisper = whisper;
+    let reply = dialogue::Reply {
+        intent: dialogue::Intent::Talk,
+        reply: reply.into(),
+    };
+    let mut ready = Some((request, reply, "test".to_owned()));
+    let mut waiting = None;
+    let mut still = 0;
+    for tick in 1..1200 {
+        app.world
+            .for_player(id)
+            .call(|w| {
+                w.step();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        view = app.world.player_view(id).await.unwrap();
+        busy(brain, tick);
+        brain.advance_composition(app, &view).await.unwrap();
+        if tick * 50 >= model_ms && ready.is_some() {
+            waiting = ready.take();
+        }
+        answer(app, brain, &view, &mut waiting).await.unwrap();
+        still += u32::from(brain.typing());
+        if ready.is_none() && waiting.is_none() {
+            return [tick as f32 / 20., still as f32 / 20.];
+        }
+    }
+    panic!("never answered");
+}
+
+#[tokio::test]
+async fn an_answer_takes_as_long_as_its_bot_needs_to_read_and_type_it() {
+    let (dir, app) = server::test_app();
+    app.world.clock.set_paused(true);
+    let (_owner, id, _output, mut brain) = tests::actor(&app, "typist", "Trader", [-1; 8]).await;
+    let (_owner, _, mut heard, _) = tests::actor(&app, "asker", "Asker", [-1; 8]).await;
+    let long = "gods in the middle drop it";
+    let names = || (0..500).map(|n| format!("typist {n}"));
+    let speed = |name: &String| composer::typing_speed(name);
+    let mut speeds: Vec<_> = names().map(|n| speed(&n)).collect();
+    speeds.sort_by(f32::total_cmp);
+    let ordinary = speeds.iter().filter(|s| (3. ..5.7).contains(*s)).count();
+    assert!(speeds[0] < 2.7 && speeds[499] > 6. && ordinary > 350);
+    let slow = names().filter(|name| composer::slow(name)).count();
+    assert!((50..150).contains(&slow), "{slow} of 500 keep it short");
+
+    // Small talk nobody waits for gives way to an answer, which would be too late after it.
+    brain.profile.identity = names().find(|n| speed(n) == speeds[0]).unwrap().leak();
+    let view = app.world.player_view(id).await.unwrap();
+    while heard.try_recv().is_ok() {}
+    let idle = "does anyone here know how many sheep there are";
+    assert!(
+        !brain
+            .compose(&app, &view, composer::Source::Chatter, idle)
+            .await
+            .unwrap()
+    );
+    let seconds = answered_in(&app, &mut brain, "gods drop it", (false, 0), |_, _| {}).await[0];
+    assert!(seconds < 10., "{seconds}");
+    assert!(std::iter::from_fn(|| heard.try_recv().ok()).any(|p| p.id == wire::TEXT));
+
+    let mut took = Vec::new();
+    for (n, pick) in [f32::min as fn(f32, f32) -> f32, f32::max]
+        .into_iter()
+        .enumerate()
+    {
+        let target = speeds.iter().copied().reduce(pick).unwrap();
+        let typist = names().find(|name| speed(name) == target).unwrap();
+        brain.profile.identity = typist.leak();
+        for reply in ["k", long] {
+            let [seconds, still] =
+                answered_in(&app, &mut brain, reply, (n == 1, 0), |_, _| {}).await;
+            println!(
+                "{target:.1} characters a second: {reply:?} after {seconds} s, still {still} s"
+            );
+            let read = 1.6..3.4;
+            let typing = reply.len() as f32 / target;
+            assert!(read.contains(&(seconds - typing)), "{reply}: {seconds}");
+            assert!(still <= 1.2, "{reply}: {still}");
+            took.push(seconds);
+        }
+    }
+    assert!(took[0] < 4. && took[2] < 4. && took[1] > took[3] + 3.);
+
+    let whispered = (true, 0);
+    let mut average = async |busy: fn(&mut Brain, u64), case| {
+        let mut sum = 0.;
+        for _ in 0..6 {
+            sum += answered_in(&app, &mut brain, long, case, busy).await[0];
+        }
+        sum / 6.
+    };
+    let calm = average(|_, _| {}, whispered).await;
+    let model = average(|_, _| {}, (true, 4000)).await;
+    assert!(
+        (model - calm).abs() < 1.,
+        "the model's time counts: {model} {calm}"
+    );
+    let fight = average(|b, _| b.goal = Goal::Fight(1), whispered).await;
+    assert!(fight > calm * 1.7, "{fight} {calm}");
+    average(|b, _| b.goal = Goal::Wait, whispered).await;
+    let saved = average(
+        |b, tick| {
+            b.activity = if tick < 100 {
+                Activity::Survive
+            } else {
+                Activity::Adventure
+            }
+        },
+        whispered,
+    )
+    .await;
+    assert!(
+        (saved - calm - 5.).abs() < 1.,
+        "danger first: {saved} {calm}"
+    );
+
+    // Under fire the body never stops for the chat box; the line goes out in the first lull.
+    brain.profile.identity = names().find(|n| speed(n) == speeds[499]).unwrap().leak();
+    let [seconds, still] = answered_in(&app, &mut brain, long, (false, 0), |b, tick| {
+        assert!(!b.pressed || !b.typing(), "typing under fire");
+        b.pressed = tick < 300;
+    })
+    .await;
+    assert!(
+        (15. ..16.).contains(&seconds) && still < 0.5,
+        "{seconds} {still}"
+    );
+    assert!(std::iter::from_fn(|| heard.try_recv().ok()).any(|p| p.id == wire::TEXT));
+    lifecycle::finalize(&app, id, CloseReason::Controller)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
