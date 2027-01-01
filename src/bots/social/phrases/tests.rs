@@ -54,6 +54,12 @@ fn bots_type_differently_and_never_repeat_themselves_at_once() {
 }
 
 #[test]
+fn pirate_caves_are_called_the_2012_way() {
+    assert_eq!(usual(Call(Activity::Dungeon(0x717))), Some("pcave here"));
+    assert_eq!(dungeon("pc"), Some((0x717, "pirate cave")));
+}
+
+#[test]
 fn people_are_understood_however_they_put_it() {
     for (text, meaning) in [
         ("hp", AskHealth),
@@ -74,6 +80,8 @@ fn people_are_understood_however_they_put_it() {
         ("k", Accept),
         ("wat r you selling?", AskOffer),
         ("how much for the robe", AskOffer),
+        ("pcave tp", Call(Activity::Dungeon(0x717))),
+        ("pc here", Call(Activity::Dungeon(0x717))),
     ] {
         assert_eq!(understand(text), Some(meaning), "{text}");
     }

@@ -345,7 +345,7 @@ const PEOPLE: &[(Meaning, &[&str])] = &[
 ];
 
 const DUNGEONS: &[(u16, &[&str])] = &[
-    (0x717, &["pc", "pirate cave"]),
+    (0x717, &["pcave", "pirate cave"]),
     (0x718, &["snake", "snakes", "snake pit"]),
     (0x71b, &["abyss"]),
     (0x71a, &["udl", "undead lair"]),
@@ -358,7 +358,10 @@ const DUNGEON_CALLS: [&str; 5] = ["{} here", "{}", "{} tp", "tp {}", "{} open"];
 
 /// The portal and full name of a dungeon, by any name for it.
 pub(in crate::bots) fn dungeon(name: &str) -> Option<(u16, &'static str)> {
-    let (portal, names) = DUNGEONS.iter().find(|(_, names)| names.contains(&name))?;
+    let name = plain(name);
+    let (portal, names) = DUNGEONS
+        .iter()
+        .find(|(_, names)| names.contains(&name.as_str()))?;
     Some((*portal, *names.last()?))
 }
 
@@ -399,6 +402,7 @@ const WORDS: &[(&str, &[&str])] = &[
     ("tp", &["teleport", "tele"]),
     ("gods", &["god", "godlands"]),
     ("sphinx", &["sphynx", "sphynix"]),
+    ("pcave", &["pc"]),
 ];
 const FILLER: &[&str] = &[
     "a", "an", "the", "any", "some", "1", "one", "spare", "extra", "pot", "pots", "potion",
