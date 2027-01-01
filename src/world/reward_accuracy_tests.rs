@@ -639,6 +639,42 @@ async fn kage_kami_and_flying_brain_defeats_birth_their_portal_through_the_termi
     }
 }
 
+/// Live, Jan 1 2027: whoever dropped an item in a Realm with 128 bags was logged out, and kills there gave no bag.
+#[tokio::test]
+async fn a_realm_full_of_bags_still_takes_drops_and_loot() {
+    let (mut w, _store, owners) = reward_world().await;
+    let damage = [(owners[0].1, w.content.objects[&0x651].hp)];
+    let seed = (0..256)
+        .find(|seed| {
+            defeat(&mut w, 0x651, &damage, *seed);
+            !w.bag_expiry.is_empty()
+        })
+        .unwrap();
+    clear_bags(&mut w);
+    for _ in 0..200 {
+        w.loot_bag(Pos { x: 8.5, y: 8.5 }, None, vec![0xa22])
+            .unwrap();
+    }
+
+    let god = w
+        .spawn_entity(0x651, Pos { x: 3.5, y: 3.5 }, vec![])
+        .unwrap();
+    w.entities.get_mut(&god).unwrap().damage = damage.into_iter().collect();
+    w.rng = rand::rngs::StdRng::seed_from_u64(seed);
+    w.defeat_entity(god).unwrap();
+    crate::world::xml::tests::drain_events(&mut w).unwrap();
+    assert!(w.bag_expiry.len() > 200, "the kill gave no bag");
+
+    let player = *w.players.keys().next().unwrap();
+    w.players.get_mut(&player).unwrap().character.items[5] = 0xa22;
+    let slot = Slot {
+        object: player,
+        slot: 5,
+        kind: 0xa22,
+    };
+    w.drop_item(player, slot).unwrap();
+}
+
 #[tokio::test]
 async fn god_potion_and_equipment_bags_do_not_stack() {
     let (mut w, _store, owners) = reward_world().await;

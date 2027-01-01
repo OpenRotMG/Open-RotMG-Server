@@ -7011,10 +7011,6 @@ impl World {
     }
     fn loot_bag(&mut self, pos: Pos, owner: Option<i32>, mut items: Vec<i32>) -> Result<i32> {
         ensure!(!items.is_empty(), "loot bag requires at least one item");
-        ensure!(
-            self.bag_expiry.len() < 128,
-            "transient loot bag limit reached"
-        );
         let mut appearance = 0;
         for item in &items {
             let kind = u16::try_from(*item).context("loot item outside selected identity range")?;
