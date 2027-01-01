@@ -249,6 +249,8 @@ async fn an_item_with_no_room_on_its_tile_is_kept_and_its_owner_told() {
     const FIRECRACKER: i32 = 0xc2b;
     const SPRITE_WORLD_KEY: i32 = 0x71f;
     let (dir, app) = account_actions::tests::fixture();
+    // A sheep's "baa" would be read as the refusal.
+    app.world.clock.set_paused(true);
     let guid = "no-room-owner";
     let account = app.store.list(guid.into()).await.unwrap().id;
     let character = (app.store)
