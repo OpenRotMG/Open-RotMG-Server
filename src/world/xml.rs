@@ -92,7 +92,6 @@ pub(super) struct Runtime {
     pub(super) terminal_allocations: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) terminal_leases: BTreeMap<i32, (terminal::Permit, Option<String>)>,
     pub(super) deliveries: BTreeMap<String, crate::store::world_events::Event>,
-    pub(super) blocked_deliveries: BTreeSet<String>,
     pub(super) bag_entitlements:
         BTreeMap<(i32, usize), (String, usize, crate::loot::evaluator::Owner, u64)>,
     pub(super) terminal_publications: BTreeSet<String>,
@@ -161,7 +160,6 @@ impl Runtime {
             terminal_allocations: Arc::default(),
             terminal_leases: BTreeMap::new(),
             deliveries: BTreeMap::new(),
-            blocked_deliveries: BTreeSet::new(),
             bag_entitlements: BTreeMap::new(),
             terminal_publications: BTreeSet::new(),
             runnable: BTreeSet::new(),

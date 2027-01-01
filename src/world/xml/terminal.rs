@@ -7,7 +7,7 @@ use crate::{
 // Per World: one batched IMMEDIATE drain commits ~9,200 events/s vs ~1,060 serial (release, journal-batch-throughput,
 // Qc297a364); permits only bound plan memory, which the server-wide allocation bound below already caps.
 // Each defeat holds its permit until its bags are picked up or expire; live Nov 27 a busy Realm filled 64 and
-// refused every killing blow. Above the 128 live-bag cap, so bag backpressure binds first.
+// refused every killing blow.
 pub(crate) const PENDING_LIMIT: usize = 256;
 // Server-wide: 8 retained maximum plans fit 64 MiB (journal test), whichever worlds retain them.
 pub(crate) const PENDING_ALLOCATION_LIMIT: usize = 8 * LIMITS.max_allocations.get();
@@ -197,7 +197,6 @@ impl World {
         let evidence = serde_json::json!({"world":self.xml.instance,"event":event.id,"first_unplaced_ordinal":ordinal,"since_ms":since,"failed_ms":self.now,"disposition":"physical_effect_abandoned","preflight":format!("{error:#}")});
         tracing::error!(event=%event.id, %evidence, "entitlement bags still unplaceable after retry window; committed entitlements stay unpicked for operator reconciliation, permit released");
         self.xml.delivery_since.remove(&event.id);
-        self.xml.blocked_deliveries.remove(&event.id);
         self.xml.deliveries.remove(&event.id);
         self.release_terminal_event(&event.id);
         Ok(())
@@ -1031,15 +1030,8 @@ impl World {
                             .is_ok()
             });
         if rows.is_empty() {
-            self.xml.blocked_deliveries.remove(&event.id);
             self.xml.deliveries.remove(&event.id);
             self.release_terminal_event(&event.id);
-            return Ok(());
-        }
-        if self.bag_expiry.len() >= 128 {
-            if self.xml.blocked_deliveries.insert(event.id.clone()) {
-                tracing::warn!(event=%event.id,live_bags=self.bag_expiry.len(),"native bag backpressure; exact undelivered suffix retained");
-            }
             return Ok(());
         }
         let mut groups: BTreeMap<Owner, Vec<crate::store::world_events::Entitlement>> =
@@ -1064,16 +1056,9 @@ impl World {
         let mut batches = 0;
         for (_, rows) in groups {
             for chunk in rows.chunks(8) {
-                if self.bag_expiry.len() >= 128 {
-                    if self.xml.blocked_deliveries.insert(event.id.clone()) {
-                        tracing::warn!(event=%event.id,live_bags=self.bag_expiry.len(),"native bag backpressure; exact undelivered suffix retained");
-                    }
-                    return Ok(());
-                }
                 if batches >= 4 {
                     return Ok(());
                 }
-                self.xml.blocked_deliveries.remove(&event.id);
                 let bag = match self.loot_bag(
                     bag_position(pos, &event.id, chunk[0].ordinal),
                     chunk[0].account,

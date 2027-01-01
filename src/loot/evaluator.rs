@@ -95,7 +95,7 @@ impl AllocationPlan {
         &self.content_fingerprint
     }
 
-    /// Exact sampled item demand. Native packing/reservation/8-slot and 128-live-bag limits
+    /// Exact sampled item demand. Native packing/reservation/8-slot limits
     /// belong to the coordinator; low availability must retain this plan, not redraw it.
     pub fn demand(&self) -> BTreeMap<Owner, usize> {
         let mut counts = BTreeMap::new();
