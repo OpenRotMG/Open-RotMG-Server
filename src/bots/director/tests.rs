@@ -14,6 +14,31 @@ fn blue_heavy_targets_keep_all_slots_and_class_relative_boundaries() {
 }
 
 #[tokio::test]
+async fn the_door_opens_before_every_bot_is_in() {
+    let (dir, mut app) = crate::server::test_app();
+    (app.bot_population, app.max_players) = (10, 10 + HUMAN_HEADROOM);
+    app.shore_bots = true;
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bind = free.local_addr().unwrap();
+    drop(free);
+    let server = tokio::spawn(crate::server::serve(app, bind, dir.clone(), false));
+    let client = reqwest::Client::new();
+    let health = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            assert!(!server.is_finished(), "server stopped while starting");
+            if let Ok(answer) = client.get(format!("http://{bind}/health")).send().await {
+                return answer.json::<serde_json::Value>().await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(health["bots"].as_u64().unwrap() < 10, "{health}");
+    server.abort();
+}
+
+#[tokio::test]
 async fn population_uses_persisted_ranks_and_never_fills_missing_bands_with_veterans() {
     for exhausted in [false, true] {
         let (_dir, mut app) = crate::server::test_app();

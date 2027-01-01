@@ -4020,7 +4020,13 @@ pub async fn serve(a: App, bind: SocketAddr, client: PathBuf, desktop: bool) -> 
         None => None,
     };
     if a.shore_bots {
-        crate::bots::start(&a).await?;
+        // Ninety logins one after another held every player at a closed door for 40 s on Jan 1 2027.
+        let bots = a.clone();
+        a.world.supervisor.spawn_finite_on(
+            &tokio::runtime::Handle::current(),
+            "bot-start",
+            async move { crate::bots::start(&bots).await },
+        );
     }
     let app = routes(&a, client);
     tracing::info!(address=%bind,origin=%a.origin,max_players=a.max_players,behind_proxy=a.behind_proxy,"game frontdoor listening");
